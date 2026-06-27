@@ -68,20 +68,49 @@ func InitScheduler(mgr *source.Manager, db *gorm.DB) *core.Scheduler {
 // RunWithLogging. Returns ok=false if the name is not recognized —
 // callers should log a warning and skip.
 //
+// All jobs take a source.Source (not Manager). We hand each one the
+// primary source; if the primary fails permanently, the err
+// propagates to job_log as a failure. Fallback across providers is
+// a future refinement — for now we keep the call shape symmetric so
+// tests can pass a mock source directly.
+//
 // Add new jobs here.
 func buildJobFunc(name string, mgr *source.Manager, db *gorm.DB) (func(), bool) {
+	primary := mgr.Primary()
 	switch name {
 	case "stock_list_sync":
-		// jobs.StockListSync takes a source.Source (not Manager) so it
-		// doesn't know about fallback. We hand it the primary; if the
-		// primary's FetchStockList fails permanently, the job's err
-		// propagates to job_log as a failure. Future work: pass the
-		// Manager and let jobs reuse trySources.
 		return jobs.RunWithLogging(db, name,
-			jobs.StockListSync(mgr.Primary(), db, global.AH_LOG)), true
+			jobs.StockListSync(primary, db, global.AH_LOG)), true
 
-	// financial_sync, index_list_sync, industry_sync, kline_sync,
-	// quote_sync, model_training_sync — to be added in G4-G6.
+	case "kline_sync":
+		// Daily 16:30 Asia/Shanghai — pull last 30 days EOD bars for
+		// every active stock. ON CONFLICT (ts_code, trade_date) DO
+		// UPDATE keeps the table idempotent across re-runs.
+		return jobs.RunWithLogging(db, name,
+			jobs.KlineSync(primary, db, global.AH_LOG)), true
+
+	case "quote_sync":
+		// Per-minute during trading hours (09:30-11:30 + 13:00-15:00
+		// Asia/Shanghai) — append fresh snapshot rows. quote_realtime
+		// has no unique constraint on (ts_code, snapshot_time) so we
+		// plain INSERT, not upsert.
+		return jobs.RunWithLogging(db, name,
+			jobs.QuoteSync(primary, db, global.AH_LOG)), true
+
+	case "index_list_sync":
+		// Weekly Monday 00:30 — refresh index_basic catalog. ON
+		// CONFLICT (ts_code) DO UPDATE keeps name / market / publisher
+		// / category in sync.
+		return jobs.RunWithLogging(db, name,
+			jobs.IndexListSync(primary, db, global.AH_LOG)), true
+
+	case "industry_sync":
+		// Weekly Monday 01:00 — refresh industry tree. ON CONFLICT
+		// (code) DO UPDATE keeps level + parent_code + name in sync.
+		return jobs.RunWithLogging(db, name,
+			jobs.IndustrySync(primary, db, global.AH_LOG)), true
+
+	// financial_sync, model_training_sync — to be added in G5-G6.
 
 	default:
 		return nil, false

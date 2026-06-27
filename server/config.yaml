@@ -55,10 +55,35 @@ scheduler:
   timezone: "Asia/Shanghai"
   warmup_on_start: false  # 启动时是否立即跑一次 warmup
   jobs:
+    # ---- 行情数据（G4）----
     - name: "stock_list_sync"
-      # 每周日 00:00 跑一次
+      # 每周日 00:00 跑一次（A 股 5400+ 只股票目录刷新）
       spec: "0 0 0 * * 0"
       enabled: true
+    - name: "kline_sync"
+      # 每日 16:30 拉日 K 线（盘后 30 分钟，避开 15:00 收盘瞬时尖峰）
+      spec: "0 30 16 * * *"
+      enabled: true
+    - name: "quote_sync"
+      # 交易时段每分钟拉一次实时行情
+      # 周一至周五 09:00-15:59（覆盖完整交易时段；非交易时段会调用但 source 会返空）
+      # robfig/cron 配 WithSeconds()，spec 是 6 字段 (sec min hour dom mon dow)
+      spec: "* * 9-15 * * 1-5"
+      enabled: true
+    # 临时保留：兜底全市场每分钟一次（用于测试或非交易时段观察）
+    # 实际触发频率取决于 cron 表达式：注释掉启用 quote_v2 后再开
+    # - name: "quote_sync"
+    #   spec: "* * * * * *"
+    #   enabled: false
+    - name: "index_list_sync"
+      # 每周一 00:30 拉指数列表（沪深 300 / 中证 500 / 等）
+      spec: "0 30 0 * * 1"
+      enabled: true
+    - name: "industry_sync"
+      # 每周一 01:00 拉行业分类（申万 / 中证 树形结构）
+      spec: "0 0 1 * * 1"
+      enabled: true
+    # ---- 基本面（G5）----
     - name: "financial_sync"
       # 季度首日 01:00（财报披露后第二天拉取）
       spec: "0 0 1 1,4,7,10 *"

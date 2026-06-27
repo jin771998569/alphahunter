@@ -45,6 +45,22 @@ func main() {
 		global.AH_SCHED = sched
 		if sched != nil {
 			sched.Start()
+			// Optional one-shot pass: drain every enabled job once at
+			// boot so the catalog tables are populated before the first
+			// cron tick. Useful for dev / smoke tests where the natural
+			// cron schedule wouldn't fire inside the test window.
+			if global.AH_CONFIG.Scheduler.WarmupOnStart {
+				for _, j := range global.AH_CONFIG.Scheduler.Jobs {
+					if !j.Enabled {
+						continue
+					}
+					if !sched.Run(j.Name) {
+						global.AH_LOG.Warn("warmup: unknown job, skipped",
+							zap.String("name", j.Name),
+						)
+					}
+				}
+			}
 		}
 	}
 

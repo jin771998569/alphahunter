@@ -25,10 +25,13 @@ type JobSnapshot struct {
 
 // registeredJob is the internal record we keep alongside cron.EntryID
 // so we can recover the human-readable spec on Snapshot() — robfig/cron
-// itself doesn't expose the spec string after AddFunc.
+// itself doesn't expose the spec string after AddFunc. We also stash
+// the function so Run(name) can fire a job on demand (used by the
+// warmup_on_start boot path).
 type registeredJob struct {
 	spec string
 	id   cron.EntryID
+	fn   func()
 }
 
 // Scheduler wraps robfig/cron with named-job tracking and a small
@@ -69,12 +72,29 @@ func (s *Scheduler) Register(name, spec string, fn func()) error {
 	if err != nil {
 		return err
 	}
-	s.jobs[name] = registeredJob{spec: spec, id: id}
+	s.jobs[name] = registeredJob{spec: spec, id: id, fn: fn}
 	s.log.Info("job registered",
 		zap.String("name", name),
 		zap.String("spec", spec),
 	)
 	return nil
+}
+
+// Run fires the registered job once, synchronously, on the calling
+// goroutine. Used by warmup_on_start to drain a one-shot pass at boot
+// before the cron timer would naturally tick.
+//
+// Returns false if no job is registered under that name. The function
+// itself is responsible for its own job_log write (jobs.RunWithLogging
+// does this in our default wiring).
+func (s *Scheduler) Run(name string) bool {
+	rj, ok := s.jobs[name]
+	if !ok || rj.fn == nil {
+		return false
+	}
+	s.log.Info("job fired on demand", zap.String("name", name))
+	rj.fn()
+	return true
 }
 
 // Start begins firing jobs. Non-blocking.

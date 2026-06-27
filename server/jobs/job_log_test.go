@@ -121,11 +121,14 @@ func TestRunWithLogging_RunningRowCreatedFirst(t *testing.T) {
 	if log.StartedAt.IsZero() {
 		t.Error("StartedAt should be set")
 	}
-	// Compare at second granularity (MySQL DATETIME precision).
+	// Compare at second granularity (MySQL DATETIME precision). MySQL
+	// rounds sub-second values to the nearest second on insert
+	// (DATETIME without fractional seconds precision), so allow up to
+	// a 1s forward drift between captured StartedAt and fn's time.Now().
 	logSec := log.StartedAt.Truncate(time.Second)
 	fnSec := startedBefore.Truncate(time.Second)
-	if logSec.After(fnSec) {
-		t.Errorf("StartedAt (%v) should be <= fn start time (%v)", logSec, fnSec)
+	if logSec.After(fnSec.Add(time.Second)) {
+		t.Errorf("StartedAt (%v) should be <= fn start time +1s rounding drift (%v)", logSec, fnSec)
 	}
 }
 
