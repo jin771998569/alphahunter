@@ -319,8 +319,11 @@ func TestSource_StubsReturnErrNotImplemented(t *testing.T) {
 			if !errors.Is(err, source.ErrNotImplemented) {
 				t.Fatalf("%s should wrap ErrNotImplemented, got %v", c.name, err)
 			}
-			if source.IsTransient(err) {
-				t.Fatalf("%s should be PERMANENT (not transient), got %v", c.name, err)
+			// G3.1: ErrNotImplemented is transient (Manager falls back to
+			// tushare when akshare can't do a method). So these stubs
+			// should now trigger fallback behavior.
+			if !source.IsTransient(err) {
+				t.Fatalf("%s should be TRANSIENT (so Manager falls back), got %v", c.name, err)
 			}
 		})
 	}

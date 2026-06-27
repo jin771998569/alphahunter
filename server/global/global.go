@@ -13,6 +13,8 @@ import (
 	"gorm.io/gorm"
 
 	"alphahunter/config"
+	"alphahunter/core"
+	"alphahunter/source"
 )
 
 var (
@@ -30,4 +32,13 @@ var (
 
 	// AH_REDIS is the go-redis client (cache).
 	AH_REDIS *redis.Client
+
+	// AH_SOURCE_MGR is the data-source Manager, wired at boot after
+	// config + log + db are up. Used by jobs/ and api/ to fetch data
+	// without knowing which provider serves them.
+	AH_SOURCE_MGR *source.Manager
+
+	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
+	// disabled in config. Set in main.go after InitScheduler.
+	AH_SCHED *core.Scheduler
 )

@@ -48,11 +48,21 @@ type DataSource struct {
 	TushareToken string `mapstructure:"tushare_token"`
 }
 
-// Scheduler block — populated when jobs/ is wired up.
+// SchedulerJob is one registered job entry. Spec is a 5- or 6-field
+// cron expression (with seconds, since robfig/cron is configured with
+// WithSeconds()). Enabled=false skips registration entirely.
+type SchedulerJob struct {
+	Name    string `mapstructure:"name"`
+	Spec    string `mapstructure:"spec"`
+	Enabled bool   `mapstructure:"enabled"`
+}
+
+// Scheduler block — drives core/scheduler.go at boot.
 type Scheduler struct {
-	Enabled       bool   `mapstructure:"enabled"`
-	Timezone      string `mapstructure:"timezone"`
-	WarmupOnStart bool   `mapstructure:"warmup_on_start"`
+	Enabled       bool           `mapstructure:"enabled"`
+	Timezone      string         `mapstructure:"timezone"`
+	WarmupOnStart bool           `mapstructure:"warmup_on_start"`
+	Jobs          []SchedulerJob `mapstructure:"jobs"`
 }
 
 // Config is the top-level struct that mirrors config.yaml.

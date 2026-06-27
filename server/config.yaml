@@ -49,8 +49,17 @@ data_source:
   tushare_token: ""
   # akshare 无需 token；tushare 需要
 
-# 调度器（Phase G+ 启用）
+# 调度器
 scheduler:
   enabled: true
   timezone: "Asia/Shanghai"
   warmup_on_start: false  # 启动时是否立即跑一次 warmup
+  jobs:
+    - name: "stock_list_sync"
+      # 每周日 00:00 跑一次
+      spec: "0 0 0 * * 0"
+      enabled: true
+    - name: "financial_sync"
+      # 季度首日 01:00（财报披露后第二天拉取）
+      spec: "0 0 1 1,4,7,10 *"
+      enabled: false  # G3.1 stub，默认关闭

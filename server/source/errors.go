@@ -68,10 +68,16 @@ func IsRetryable(err error) bool {
 // Equal to IsRetryable today; kept as a separate name because callers
 // often want to ask "should I try the fallback?" rather than "should I
 // retry the same source?". Semantics can diverge later.
+//
+// ErrNotImplemented is included: another source might implement the
+// method even if this one doesn't. Permanent per-call errors that are
+// NOT transient: ErrBadRequest (wrong URL/params) and ErrNoData
+// (request succeeded but no rows — another source won't change that).
 func IsTransient(err error) bool {
 	return errors.Is(err, ErrSourceUnavailable) ||
 		errors.Is(err, ErrRateLimited) ||
-		errors.Is(err, ErrInvalidResponse)
+		errors.Is(err, ErrInvalidResponse) ||
+		errors.Is(err, ErrNotImplemented)
 }
 
 // _ keeps context imported even if no source uses it directly yet

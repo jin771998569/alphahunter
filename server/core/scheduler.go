@@ -1,0 +1,135 @@
+// Package core holds infrastructure primitives that aren't tied to a
+// specific domain (jobs/ business logic lives in jobs/, not here).
+//
+// Currently:
+//   - Scheduler — thin robfig/cron wrapper with named-job tracking.
+package core
+
+import (
+	"context"
+	"sort"
+	"time"
+
+	"github.com/robfig/cron/v3"
+	"go.uber.org/zap"
+)
+
+// JobSnapshot is the JSON-shaped view of one registered job, used by
+// /api/v1/system/scheduler for ops diagnostics.
+type JobSnapshot struct {
+	Name    string    `json:"name"`
+	Spec    string    `json:"spec"`
+	NextRun time.Time `json:"next_run"`
+	PrevRun time.Time `json:"prev_run"`
+}
+
+// registeredJob is the internal record we keep alongside cron.EntryID
+// so we can recover the human-readable spec on Snapshot() — robfig/cron
+// itself doesn't expose the spec string after AddFunc.
+type registeredJob struct {
+	spec string
+	id   cron.EntryID
+}
+
+// Scheduler wraps robfig/cron with named-job tracking and a small
+// helper surface (Snapshot, RunNow).
+type Scheduler struct {
+	cron *cron.Cron
+	log  *zap.Logger
+	jobs map[string]registeredJob // name -> job metadata
+}
+
+// NewScheduler builds a Scheduler. tz is the timezone for cron
+// interpretation (Asia/Shanghai in production). log may be nil.
+func NewScheduler(tz *time.Location, log *zap.Logger) *Scheduler {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	if tz == nil {
+		tz = time.UTC
+	}
+	return &Scheduler{
+		cron: cron.New(
+			cron.WithSeconds(),      // 6-field spec (sec min hour dom mon dow)
+			cron.WithLocation(tz),
+		),
+		log:  log,
+		jobs: make(map[string]registeredJob),
+	}
+}
+
+// Register adds a named job. spec is a 6-field cron expression.
+// Re-registering the same name overwrites the previous entry.
+//
+// fn runs synchronously inside the cron goroutine; if it blocks for
+// long, the next tick may overlap. Each call is wrapped at the call
+// site with jobs.RunWithLogging so failures are recorded.
+func (s *Scheduler) Register(name, spec string, fn func()) error {
+	id, err := s.cron.AddFunc(spec, fn)
+	if err != nil {
+		return err
+	}
+	s.jobs[name] = registeredJob{spec: spec, id: id}
+	s.log.Info("job registered",
+		zap.String("name", name),
+		zap.String("spec", spec),
+	)
+	return nil
+}
+
+// Start begins firing jobs. Non-blocking.
+func (s *Scheduler) Start() {
+	s.cron.Start()
+	s.log.Info("scheduler started", zap.Int("jobs", len(s.jobs)))
+}
+
+// Stop blocks until all running jobs complete, then disables future
+// triggers. Honors ctx for a max wait; returns ctx.Err() on timeout.
+func (s *Scheduler) Stop(ctx context.Context) error {
+	stopCtx := s.cron.Stop()
+	select {
+	case <-stopCtx.Done():
+		s.log.Info("scheduler stopped cleanly")
+		return nil
+	case <-ctx.Done():
+		s.log.Warn("scheduler stop timed out", zap.Error(ctx.Err()))
+		return ctx.Err()
+	}
+}
+
+// Snapshot returns all registered jobs sorted by name with their next
+// and previous run times. Used by /api/v1/system/scheduler.
+//
+// robfig/cron only populates Entry.Next after Start(); before that,
+// Entry.Next is the zero time. We compute Next ourselves via the
+// schedule so Snapshot works whether or not the scheduler has been
+// started yet.
+func (s *Scheduler) Snapshot() []JobSnapshot {
+	now := time.Now()
+	out := make([]JobSnapshot, 0, len(s.jobs))
+	for name, j := range s.jobs {
+		entry := s.cron.Entry(j.id)
+		next := entry.Next
+		if next.IsZero() {
+			next = entry.Schedule.Next(now)
+		}
+		out = append(out, JobSnapshot{
+			Name:    name,
+			Spec:    j.spec,
+			NextRun: next,
+			PrevRun: entry.Prev,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// JobNames returns the list of registered job names (sorted).
+func (s *Scheduler) JobNames() []string {
+	out := make([]string, 0, len(s.jobs))
+	for name := range s.jobs {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}

@@ -31,6 +31,7 @@ func InitRouter() *gin.Engine {
 	apiV1 := r.Group("/api/v1")
 	{
 		apiV1.GET("/stock/count", v1.StockCountHandler)
+		apiV1.GET("/system/scheduler", v1.SchedulerHandler)
 	}
 
 	return r
