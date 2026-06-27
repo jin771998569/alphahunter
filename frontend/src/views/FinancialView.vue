@@ -4,12 +4,13 @@ import { computed, onMounted, ref } from 'vue'
 import {
   fetchFinancial,
   fetchFinancialHistory,
+  type FinancialHistoryItem,
   type FinancialSnapshot,
 } from '@/api/fundamental'
 
 const tsCode = ref('600519.SH')
 const snapshot = ref<FinancialSnapshot | null>(null)
-const history = ref<Array<Record<string, unknown>>>([])
+const history = ref<FinancialHistoryItem[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
 
