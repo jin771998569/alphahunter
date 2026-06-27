@@ -163,13 +163,14 @@ Go 重启后的阶段划分（2026-06-27 起）：
 ## 5. 必读章节（agent 第一次接手必看）
 
 1. `docs/ARCHITECTURE.md` —— Go 重启后待重写，旧版（Python 时代）作 history
-2. `server/main.go` —— 入口模板
-3. `server/config.yaml` —— 配置 schema
-4. `server/README.md` —— Go server 启动说明
-5. `server/Makefile` —— 常用 make target
-6. `frontend/src/main.ts` —— 前端入口
-7. `frontend/src/api/http.ts` —— Axios 封装
-8. `frontend/vite.config.ts` —— Vite 代理配置（联调后端用）
+2. `docs/GOTCHAS.md` —— 项目级 gotcha 集中地（GORM zero-value default / source.Manager 注入等踩过的坑）
+3. `server/main.go` —— 入口模板
+4. `server/config.yaml` —— 配置 schema
+5. `server/README.md` —— Go server 启动说明
+6. `server/Makefile` —— 常用 make target
+7. `frontend/src/main.ts` —— 前端入口
+8. `frontend/src/api/http.ts` —— Axios 封装
+9. `frontend/vite.config.ts` —— Vite 代理配置（联调后端用）
 
 ---
 
