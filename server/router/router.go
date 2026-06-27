@@ -30,8 +30,23 @@ func InitRouter() *gin.Engine {
 	// API v1 group
 	apiV1 := r.Group("/api/v1")
 	{
+		// Diagnostics
 		apiV1.GET("/stock/count", v1.StockCountHandler)
 		apiV1.GET("/system/scheduler", v1.SchedulerHandler)
+
+		// Market data (Phase G4.2). All DB-first via service.MarketService;
+		// the daily kline endpoint falls through to source.Manager on
+		// DB miss and writes the result back.
+		apiV1.GET("/stocks", v1.ListStocksHandler)
+		apiV1.GET("/stocks/:code", v1.GetStockHandler)
+		apiV1.GET("/stocks/:code/kline", v1.GetKlineHandler)
+		apiV1.GET("/stocks/:code/quote", v1.GetQuoteHandler)
+		// Batch quote endpoint. Distinct from /stocks/:code/quote above
+		// (static "/stocks/quote" vs wildcard ":code") so Gin routes
+		// them independently — verified by e2e smoke test.
+		apiV1.GET("/stocks/quote", v1.GetQuotesBatchHandler)
+		apiV1.GET("/indices", v1.ListIndicesHandler)
+		apiV1.GET("/industries", v1.ListIndustriesHandler)
 	}
 
 	return r

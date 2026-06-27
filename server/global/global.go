@@ -14,6 +14,7 @@ import (
 
 	"alphahunter/config"
 	"alphahunter/core"
+	"alphahunter/service"
 	"alphahunter/source"
 )
 
@@ -33,10 +34,15 @@ var (
 	// AH_REDIS is the go-redis client (cache).
 	AH_REDIS *redis.Client
 
-	// AH_SOURCE_MGR is the data-source Manager, wired at boot after
+// AH_SOURCE_MGR is the data-source Manager, wired at boot after
 	// config + log + db are up. Used by jobs/ and api/ to fetch data
-	// without knowing which provider serves them.
+	// without knowing which provider actually served them.
 	AH_SOURCE_MGR *source.Manager
+
+	// AH_MARKET_SVC is the read-side market service (Phase G4.2).
+	// Built in initialize/source_manager.go right after the Manager
+	// is wired. api/v1/market.go reads this directly.
+	AH_MARKET_SVC *service.MarketService
 
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.
