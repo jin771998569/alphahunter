@@ -1,0 +1,224 @@
+package source
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"go.uber.org/zap"
+
+	"alphahunter/model"
+)
+
+// Manager holds a primary Source and an ordered list of fallback
+// Sources. Higher-level callers (service / jobs / api) only ever see
+// the Manager; they don't know which provider actually served them.
+//
+// Strategy:
+//   - All Fetch* calls go to the primary first.
+//   - On IsTransient(err) failure, the manager walks the fallback list
+//     in order, returning the first successful result.
+//   - On permanent failure (ErrNoData / ErrNotImplemented) the primary
+//     error is returned — fallback won't help.
+//
+// Concurrency: Manager is safe for concurrent use. Each call uses its
+// own context and the underlying Sources are expected to be thread-safe.
+type Manager struct {
+	primary  Source
+	fallback []Source
+	log      *zap.Logger
+}
+
+// NewManager builds a Manager with one primary source and N fallbacks.
+// At minimum, primary must be non-nil; fallbacks may be empty.
+func NewManager(primary Source, fallbacks []Source, log *zap.Logger) *Manager {
+	if primary == nil {
+		panic("source.Manager: primary is required")
+	}
+	if log == nil {
+		log = zap.NewNop()
+	}
+	names := make([]string, 0, len(fallbacks))
+	for _, f := range fallbacks {
+		names = append(names, f.Name())
+	}
+	log.Info("source manager initialized",
+		zap.String("primary", primary.Name()),
+		zap.Strings("fallbacks", names),
+	)
+	return &Manager{primary: primary, fallback: fallbacks, log: log}
+}
+
+// Primary returns the configured primary source (for /health).
+func (m *Manager) Primary() Source { return m.primary }
+
+// Fallbacks returns the configured fallback sources (read-only view).
+func (m *Manager) Fallbacks() []Source { return m.fallback }
+
+// HealthReport summarizes primary + fallbacks liveness.
+type HealthReport struct {
+	Primary  string `json:"primary"`
+	Fallback []struct {
+		Name string `json:"name"`
+		OK   bool   `json:"ok"`
+		Err  string `json:"error,omitempty"`
+	} `json:"fallback"`
+}
+
+// HealthReport pings every source and returns aggregated status.
+func (m *Manager) HealthReport(ctx context.Context) HealthReport {
+	r := HealthReport{Primary: m.primary.Name()}
+	for _, f := range m.fallback {
+		entry := struct {
+			Name string `json:"name"`
+			OK   bool   `json:"ok"`
+			Err  string `json:"error,omitempty"`
+		}{Name: f.Name()}
+		if err := f.HealthCheck(ctx); err != nil {
+			entry.Err = err.Error()
+		} else {
+			entry.OK = true
+		}
+		r.Fallback = append(r.Fallback, entry)
+	}
+	return r
+}
+
+// ---- fallback helper ----
+
+// trySources runs op on primary, then fallbacks in order.
+//
+// Returns:
+//   - first successful result, OR
+//   - first permanent error (ErrNoData / ErrNotImplemented), OR
+//   - error wrapping the primary's last transient error if all fail.
+func trySources[T any](
+	ctx context.Context,
+	opName string,
+	primary Source,
+	fallbacks []Source,
+	log *zap.Logger,
+	op func(ctx context.Context, s Source) (T, error),
+) (T, error) {
+	var zero T
+	res, err := op(ctx, primary)
+	if err == nil {
+		return res, nil
+	}
+	if !IsTransient(err) {
+		log.Warn("source op failed (permanent)",
+			zap.String("op", opName),
+			zap.String("source", primary.Name()),
+			zap.Error(err),
+		)
+		return zero, err
+	}
+	log.Warn("source op failed (transient), trying fallbacks",
+		zap.String("op", opName),
+		zap.String("source", primary.Name()),
+		zap.Error(err),
+	)
+	for i, fb := range fallbacks {
+		res, err := op(ctx, fb)
+		if err == nil {
+			log.Info("source op succeeded via fallback",
+				zap.String("op", opName),
+				zap.Int("idx", i),
+				zap.String("source", fb.Name()),
+			)
+			return res, nil
+		}
+		if !IsTransient(err) {
+			log.Warn("fallback failed (permanent)",
+				zap.String("op", opName),
+				zap.Int("idx", i),
+				zap.String("source", fb.Name()),
+				zap.Error(err),
+			)
+			return zero, err
+		}
+	}
+	return zero, fmt.Errorf("source op %s exhausted all sources, last err from primary: %w", opName, err)
+}
+
+// ---- public Fetch* methods (mirror the Source interface) ----
+
+// FetchStockList forwards to Source.FetchStockList with fallback.
+func (m *Manager) FetchStockList(ctx context.Context) ([]model.Stock, error) {
+	return trySources(ctx, "FetchStockList", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.Stock, error) {
+			return s.FetchStockList(ctx)
+		})
+}
+
+// FetchIndexList forwards to Source.FetchIndexList with fallback.
+func (m *Manager) FetchIndexList(ctx context.Context) ([]model.IndexBasic, error) {
+	return trySources(ctx, "FetchIndexList", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.IndexBasic, error) {
+			return s.FetchIndexList(ctx)
+		})
+}
+
+// FetchIndustryList forwards to Source.FetchIndustryList with fallback.
+func (m *Manager) FetchIndustryList(ctx context.Context) ([]model.Industry, error) {
+	return trySources(ctx, "FetchIndustryList", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.Industry, error) {
+			return s.FetchIndustryList(ctx)
+		})
+}
+
+// FetchKlineDaily forwards to Source.FetchKlineDaily with fallback.
+func (m *Manager) FetchKlineDaily(ctx context.Context, tsCode string, start, end time.Time) ([]model.KlineDaily, error) {
+	return trySources(ctx, "FetchKlineDaily", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.KlineDaily, error) {
+			return s.FetchKlineDaily(ctx, tsCode, start, end)
+		})
+}
+
+// FetchKline30M forwards to Source.FetchKline30M with fallback.
+func (m *Manager) FetchKline30M(ctx context.Context, tsCode string, tradeDate time.Time) ([]model.Kline30M, error) {
+	return trySources(ctx, "FetchKline30M", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.Kline30M, error) {
+			return s.FetchKline30M(ctx, tsCode, tradeDate)
+		})
+}
+
+// FetchQuoteRealtime forwards to Source.FetchQuoteRealtime with fallback.
+func (m *Manager) FetchQuoteRealtime(ctx context.Context, tsCodes []string) ([]model.QuoteRealtime, error) {
+	return trySources(ctx, "FetchQuoteRealtime", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.QuoteRealtime, error) {
+			return s.FetchQuoteRealtime(ctx, tsCodes)
+		})
+}
+
+// FetchFinancialBalance forwards to Source.FetchFinancialBalance with fallback.
+func (m *Manager) FetchFinancialBalance(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialBalance, error) {
+	return trySources(ctx, "FetchFinancialBalance", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.FinancialBalance, error) {
+			return s.FetchFinancialBalance(ctx, tsCode, period)
+		})
+}
+
+// FetchFinancialCashflow forwards to Source.FetchFinancialCashflow with fallback.
+func (m *Manager) FetchFinancialCashflow(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialCashflow, error) {
+	return trySources(ctx, "FetchFinancialCashflow", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.FinancialCashflow, error) {
+			return s.FetchFinancialCashflow(ctx, tsCode, period)
+		})
+}
+
+// FetchFinancialIncome forwards to Source.FetchFinancialIncome with fallback.
+func (m *Manager) FetchFinancialIncome(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIncome, error) {
+	return trySources(ctx, "FetchFinancialIncome", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.FinancialIncome, error) {
+			return s.FetchFinancialIncome(ctx, tsCode, period)
+		})
+}
+
+// FetchFinancialIndicator forwards to Source.FetchFinancialIndicator with fallback.
+func (m *Manager) FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIndicator, error) {
+	return trySources(ctx, "FetchFinancialIndicator", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.FinancialIndicator, error) {
+			return s.FetchFinancialIndicator(ctx, tsCode, period)
+		})
+}

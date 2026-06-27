@@ -1,0 +1,76 @@
+// Package source defines the data-source abstraction for alphahunter.
+//
+// A Source is anything that can serve market + financial data for A 股:
+// akshare (HTTP scraping of eastmoney / sina), tushare (paid REST API),
+// or a deterministic mock for tests. All implementations live under
+// subpackages (source/akshare, source/tushare, source/mock).
+//
+// Higher layers (service/, jobs/, api/) depend on this interface, never
+// on a concrete source — that lets us swap providers without touching
+// business logic.
+package source
+
+import (
+	"context"
+	"time"
+
+	"alphahunter/model"
+)
+
+// Source is the contract every market-data provider must satisfy.
+//
+// All Fetch* methods take a context.Context for cancellation / timeout,
+// return slices of the corresponding model.* entity, and wrap errors
+// with the typed sentinels in this package (ErrUnavailable, ErrRateLimited,
+// ErrNoData, ErrInvalidResponse).
+//
+// Implementations should be safe for concurrent use — a single Source
+// may be called from many API handlers and cron jobs in parallel.
+type Source interface {
+	// Name returns a short identifier (e.g. "akshare", "tushare", "mock").
+	Name() string
+
+	// HealthCheck pings the upstream and returns nil if reachable.
+	// Cheap; should not perform any heavy data fetch.
+	HealthCheck(ctx context.Context) error
+
+	// ---- market domain ----
+
+	// FetchStockList returns the full A-share stock catalog (~5400 rows).
+	// Implementations may page internally and aggregate.
+	FetchStockList(ctx context.Context) ([]model.Stock, error)
+
+	// FetchIndexList returns the index catalog (沪深300 / 中证500 / etc.).
+	FetchIndexList(ctx context.Context) ([]model.IndexBasic, error)
+
+	// FetchIndustryList returns the industry classification tree
+	// (typically 申万 levels 1-3).
+	FetchIndustryList(ctx context.Context) ([]model.Industry, error)
+
+	// FetchKlineDaily returns end-of-day bars for ts_code in [start, end].
+	// start / end are inclusive. If end is zero, returns up to today.
+	FetchKlineDaily(ctx context.Context, tsCode string, start, end time.Time) ([]model.KlineDaily, error)
+
+	// FetchKline30M returns 30-minute intraday bars for ts_code on tradeDate.
+	// tradeDate is treated as a calendar date in Asia/Shanghai.
+	FetchKline30M(ctx context.Context, tsCode string, tradeDate time.Time) ([]model.Kline30M, error)
+
+	// FetchQuoteRealtime returns the latest snapshots for the given codes.
+	// Implementations should batch (chunk size ~50) to avoid upstream limits.
+	FetchQuoteRealtime(ctx context.Context, tsCodes []string) ([]model.QuoteRealtime, error)
+
+	// ---- financial domain ----
+
+	// FetchFinancialBalance returns balance sheets for ts_code at the
+	// given period end. period is the report_date (e.g. 2025-03-31).
+	FetchFinancialBalance(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialBalance, error)
+
+	// FetchFinancialCashflow returns cashflow statements.
+	FetchFinancialCashflow(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialCashflow, error)
+
+	// FetchFinancialIncome returns income statements.
+	FetchFinancialIncome(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIncome, error)
+
+	// FetchFinancialIndicator returns pre-computed ratios (roe / pe / etc.).
+	FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIndicator, error)
+}

@@ -1,0 +1,81 @@
+package tushare
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"alphahunter/model"
+	"alphahunter/source"
+)
+
+// Source implements alphahunter/source.Source against tushare.pro.
+//
+// In G2.3 only the four FetchFinancial* methods are wired. Market
+// methods (FetchStockList, FetchKline*, FetchQuoteRealtime) return
+// source.ErrNotImplemented because akshare already handles those.
+//
+// Use Manager to combine: primary = akshare (market), fallbacks =
+// [tushare] — tushare only takes over when akshare's market method
+// returns ErrNotImplemented (which it does, by design, for financial
+// methods) and vice versa.
+type Source struct {
+	client *Client
+	log    *zap.Logger
+}
+
+var _ source.Source = (*Source)(nil)
+
+// New builds a tushare source. token must be non-empty (callers should
+// read from config.AH_CONFIG.DataSource.TushareToken).
+func New(token string, log *zap.Logger) *Source {
+	return &Source{
+		client: NewClient(DefaultClientConfig(token), log),
+		log:    log,
+	}
+}
+
+// NewWithConfig allows custom base URL / timeout (mainly for tests).
+func NewWithConfig(cfg ClientConfig, log *zap.Logger) *Source {
+	return &Source{
+		client: NewClient(cfg, log),
+		log:    log,
+	}
+}
+
+// Name returns "tushare".
+func (s *Source) Name() string { return "tushare" }
+
+// HealthCheck pings tushare by calling stock_basic with limit=1.
+// Empty token surfaces as ErrBadRequest immediately.
+func (s *Source) HealthCheck(ctx context.Context) error {
+	_, err := s.client.Call(ctx, "stock_basic", map[string]any{"limit": 1}, "")
+	return err
+}
+
+// ---- stubs (akshare handles these) ----
+
+func (s *Source) FetchStockList(ctx context.Context) ([]model.Stock, error) {
+	return nil, source.Wrap("FetchStockList", source.ErrNotImplemented)
+}
+
+func (s *Source) FetchIndexList(ctx context.Context) ([]model.IndexBasic, error) {
+	return nil, source.Wrap("FetchIndexList", source.ErrNotImplemented)
+}
+
+func (s *Source) FetchIndustryList(ctx context.Context) ([]model.Industry, error) {
+	return nil, source.Wrap("FetchIndustryList", source.ErrNotImplemented)
+}
+
+func (s *Source) FetchKlineDaily(ctx context.Context, tsCode string, start, end time.Time) ([]model.KlineDaily, error) {
+	return nil, source.Wrap("FetchKlineDaily", source.ErrNotImplemented)
+}
+
+func (s *Source) FetchKline30M(ctx context.Context, tsCode string, tradeDate time.Time) ([]model.Kline30M, error) {
+	return nil, source.Wrap("FetchKline30M", source.ErrNotImplemented)
+}
+
+func (s *Source) FetchQuoteRealtime(ctx context.Context, tsCodes []string) ([]model.QuoteRealtime, error) {
+	return nil, source.Wrap("FetchQuoteRealtime", source.ErrNotImplemented)
+}
