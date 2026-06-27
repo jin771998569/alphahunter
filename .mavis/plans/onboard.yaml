@@ -1,0 +1,138 @@
+version: 1
+plan:
+  name: 'alphahunter-team 首次集结 — 3 个 rein 各出 onboarding 报告'
+  max_concurrency: 3
+  max_consecutive_failures: 2
+  max_cycles: 6
+  auto_reject_retries: 1
+  verifier_config:
+    default_verifiers: [verifier]
+    audit_sample_rate: 0.0
+tasks:
+  # ── PM：路线图 + 第一迭代建议 ────────────────────────────────
+  - id: pm-onboard
+    title: '产品经理 onboarding — Phase 路线图细化 + 第一迭代建议'
+    prompt: |
+      你是 alphahunter 项目的**产品经理 rein**（agentName: users-smurf-documents-code-python-alphahunter--alphahunter-pm，
+      目录 .harness/reins/alphahunter-pm/）。这是你以 rein 身份第一次为这个项目工作。
+
+      ## 必读
+      1. 项目根 `AGENTS.md` —— 重点看 §0 项目速查、§4 阶段与边界、§5 必读章节
+      2. 项目根 `README.md`
+      3. `docs/` 目录里有什么
+
+      ## 现状摸底命令（自己跑）
+      - `git worktree list`
+      - `ls docs/`
+      - `ls .worktrees/<active-branch>/docs/ 2>/dev/null`（看每个活 worktree 的 docs）
+      - `git log --all --oneline | head -30` 看历史脉络
+
+      ## 交付物
+      写到 `/Users/smurf/Documents/code/python/alphahunter/.mavis/plans/pm-onboard.md`，
+      **最终回复里也贴完整内容**（orchestrator 要汇总给 owner）。中文 Markdown。
+
+      必须包含 5 个章节：
+      1. **现状盘点**：活 worktree 列表（按 AGENTS.md：`g0-go-scaffold` / `g1-market-equity-analysis` / `g2-data-source` 等），
+         每个对应哪个 Phase + 进度判断（看最近 commit message）。历史 worktree（phase0-11 系列）按 AGENTS.md 视为 archive，**不动**。
+      2. **Phase 路线图细化**：G0-G7+ 已有阶段 + 缺失阶段（G3 调度器？G4 行情？G5 基本面？G6 技术分析？G7 用户/组合/回测？）。
+         每阶段 1-2 句 user story 雏形 + AC 雏形。
+      3. **第一迭代建议（必须给推荐项，不列 pros & cons 让 owner 选）**：
+         - 推荐从哪个 Phase 开始 + 1 句理由
+         - 这一刀切多大（建议 worktree 名 / 拆几个 commit）
+      4. **协作注意事项**：
+         - RD 在 worktree 上的边界（避免越界做后续 Phase）
+         - QA 介入时机（每块 commit 后验？还是 Phase 收工再验？）
+      5. **风险点 / TODO**
+
+      ## Stop when
+      - 5 个章节齐全
+      - 第一迭代建议明确给出**单一推荐项** + 理由
+      - 引用了具体文件路径（不是泛泛说）
+    assigned_to: users-smurf-documents-code-python-alphahunter--alphahunter-pm
+    verify_skip_reason: 'PM 输出是建议性路线图报告，由 owner 金亚峰直接 review；机器无客观 PASS/FAIL 标准。'
+    max_retries: 1
+
+  # ── RD：worktree 盘点 + 第一个 feature 评估 ───────────────────
+  - id: rd-onboard
+    title: '研发专家 onboarding — worktree 状态盘点 + 第一个 feature 工作量评估'
+    prompt: |
+      你是 alphahunter 项目的**研发专家 rein**（agentName: users-smurf-documents-code-python-alphahunter--alphahunter-rd，
+      目录 .harness/reins/alphahunter-rd/）。这是你以 rein 身份第一次为这个项目工作。
+
+      ## 必读
+      1. 项目根 `AGENTS.md` —— 重点看 §1 分支与 worktree 习惯、§3 命令速查、§4 阶段与边界
+      2. 项目根 `README.md`
+
+      ## 现状摸底命令（自己跑）
+      - `git worktree list`
+      - `ls server/ frontend/ docker/ docs/`
+      - 对每个活 worktree（g0/g1/g2 系列）：`cd .worktrees/<branch> && git log -3 --oneline && ls server/` 看进度
+      - **必跑基线**：`cd server && go build ./... 2>&1 | tee /tmp/rd-build.log`
+        （如失败，把报错摘要贴报告里 —— 这就是现状）
+      - 顺手：`cd frontend && ls node_modules 2>/dev/null || echo "node_modules 不在（正常，没装过）"`
+      - 看最近 commit：`git log -5 --stat` 看最近 5 个 commit 改了什么文件
+
+      ## 交付物
+      写到 `/Users/smurf/Documents/code/python/alphahunter/.mavis/plans/rd-onboard.md`，
+      **最终回复里也贴完整内容**。中文 Markdown。
+
+      必须包含 5 个章节：
+      1. **现有 worktree 盘点**：完整 `git worktree list` 输出 + 注释（活 / 历史 archive）
+      2. **代码现状**：server/ 和 frontend/ 的目录树（关键文件），最近 5 个 commit 改了什么
+      3. **基线编译状态**：`go build ./...` 实际跑了什么结果（成功？失败？报错？）
+      4. **第一个 feature 工作量评估**（PM 可能会让从 Phase G3 调度器开始）：
+         - 预估人天 / commit 数
+         - worktree 拆分支计划（遵循 `g<N>-<scope>`）
+         - commit 拆分建议（按 AGENTS.md"分块迭代"原则）
+      5. **已知痛点 / TODO**：从代码注释 + git log 里看哪些是半成品
+
+      ## Stop when
+      - 5 个章节齐全
+      - go build 状态明确（成功/失败 + 失败原因摘要）
+      - 第一 feature 评估有具体数字（不是"看情况"）
+    assigned_to: users-smurf-documents-code-python-alphahunter--alphahunter-rd
+    verify_skip_reason: 'RD 输出是工程盘点 + 工作量评估，由 owner 金亚峰直接 review。'
+    max_retries: 1
+
+  # ── QA：测试基建 + 覆盖率 + 优先级 ───────────────────────────
+  - id: qa-onboard
+    title: '测试专家 onboarding — 测试基建状态 + 覆盖率基线 + 优先级建议'
+    prompt: |
+      你是 alphahunter 项目的**测试专家 rein**（agentName: users-smurf-documents-code-python-alphahunter--alphahunter-qa，
+      目录 .harness/reins/alphahunter-qa/）。这是你以 rein 身份第一次为这个项目工作。
+
+      ## 必读
+      1. 项目根 `AGENTS.md` —— 重点看 §3 命令速查、§4 阶段与边界
+      2. `frontend/vitest.config.ts`（如果有）—— 注意 AGENTS.md 提到的"故意不引入 AutoImport / Components 插件"
+      3. `server/Makefile`（如果有）
+
+      ## 现状摸底命令（自己跑）
+      - `find server -name '*_test.go' | head -20`（backend 是否有现成测试）
+      - `ls frontend/tests/ 2>/dev/null`（frontend 是否有现成测试）
+      - `cat frontend/vitest.config.ts 2>/dev/null` 或 `cat frontend/vite.config.ts` 看测试配置
+      - **必跑基线**：
+        - `cd server && go test ./... 2>&1 | tee /tmp/qa-server-test.log`（允许 hang：用 perl alarm 包超时，或者直接 timeout 60 跑）
+        - `cd frontend && ls node_modules 2>/dev/null && npm test -- --run 2>&1 | tee /tmp/qa-frontend-test.log`（如果没装 node_modules 就跳过，明确说明）
+      - 覆盖率（可选）：`cd server && go test ./... -cover 2>&1 | tail -20`
+
+      ## 交付物
+      写到 `/Users/smurf/Documents/code/python/alphahunter/.mavis/plans/qa-onboard.md`，
+      **最终回复里也贴完整内容**。中文 Markdown。
+
+      必须包含 5 个章节：
+      1. **测试基建盘点**：backend（_test.go 数量 + 覆盖率数字如果有）+ frontend（tests/ 内容 + vitest 配置）+ CI 配置（Makefile / .github/）
+      2. **基线测试结果**：两条测试命令的实际输出摘要（PASS / FAIL / 报错）
+      3. **覆盖率基线**：当前覆盖率数字（如有）+ 距目标 80% 的差距
+      4. **第一迭代 Phase 验收 checklist 模板**：5-10 条 checklist，第一交付 Phase 时该验什么
+      5. **优先级建议**：
+         - 第一迭代该补哪些测试（哪些文件必须覆盖）
+         - 哪些可以延后
+         - E2E（playwright）要不要现在搭起来？
+
+      ## Stop when
+      - 5 个章节齐全
+      - 两条测试命令的实际输出贴在报告里（即使 hang 也记录现象）
+      - 验收 checklist ≥ 5 条
+    assigned_to: users-smurf-documents-code-python-alphahunter--alphahunter-qa
+    verify_skip_reason: 'QA 输出是测试基建评估报告，由 owner 金亚峰直接 review。'
+    max_retries: 1

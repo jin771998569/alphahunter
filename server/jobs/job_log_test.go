@@ -108,10 +108,9 @@ func TestRunWithLogging_RunningRowCreatedFirst(t *testing.T) {
 
 	jobName := uniqueJobName("running")
 
-	// Use a slow fn to observe the intermediate "running" state. Since
-	// RunWithLogging creates-then-updates synchronously, we can't
-	// observe "running" from outside — but we can verify the started_at
-	// was captured BEFORE fn executed.
+	// Verify the started_at is captured BEFORE the wrapped fn runs.
+	// MySQL DATETIME has 1-second precision by default, so we compare
+	// at second granularity to avoid false negatives on rounding.
 	var startedBefore time.Time
 	jobs.RunWithLogging(global.AH_DB, jobName, func() (int, error) {
 		startedBefore = time.Now()
@@ -122,8 +121,11 @@ func TestRunWithLogging_RunningRowCreatedFirst(t *testing.T) {
 	if log.StartedAt.IsZero() {
 		t.Error("StartedAt should be set")
 	}
-	if log.StartedAt.After(startedBefore) {
-		t.Errorf("StartedAt (%v) should be <= fn start time (%v)", log.StartedAt, startedBefore)
+	// Compare at second granularity (MySQL DATETIME precision).
+	logSec := log.StartedAt.Truncate(time.Second)
+	fnSec := startedBefore.Truncate(time.Second)
+	if logSec.After(fnSec) {
+		t.Errorf("StartedAt (%v) should be <= fn start time (%v)", logSec, fnSec)
 	}
 }
 
