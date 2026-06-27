@@ -296,15 +296,14 @@ func TestSource_StubsReturnErrNotImplemented(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 
+	// As of Phase G4.1 only the four financial_* methods remain
+	// unimplemented (tushare is the expected fallback for those in
+	// Phase G5). The five market-data fetches (kline/quote/index/
+	// industry/stock list) are all real implementations.
 	cases := []struct {
 		name string
 		call func() error
 	}{
-		{"FetchIndexList", func() error { _, e := s.FetchIndexList(ctx); return e }},
-		{"FetchIndustryList", func() error { _, e := s.FetchIndustryList(ctx); return e }},
-		{"FetchKlineDaily", func() error { _, e := s.FetchKlineDaily(ctx, "x", now, now); return e }},
-		{"FetchKline30M", func() error { _, e := s.FetchKline30M(ctx, "x", now); return e }},
-		{"FetchQuoteRealtime", func() error { _, e := s.FetchQuoteRealtime(ctx, []string{"x"}); return e }},
 		{"FetchFinancialBalance", func() error { _, e := s.FetchFinancialBalance(ctx, "x", now); return e }},
 		{"FetchFinancialCashflow", func() error { _, e := s.FetchFinancialCashflow(ctx, "x", now); return e }},
 		{"FetchFinancialIncome", func() error { _, e := s.FetchFinancialIncome(ctx, "x", now); return e }},

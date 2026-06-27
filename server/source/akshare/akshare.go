@@ -14,9 +14,18 @@ import (
 // eastmoney / sina / cls HTTP endpoints directly (the same ones the
 // Python akshare SDK wraps).
 //
-// In G2.2 only FetchStockList is wired up; all other Fetch* methods
-// return source.ErrNotImplemented so callers can fall back to another
-// source (e.g. tushare) when akshare is missing a method.
+// Coverage in G4.1:
+//   - FetchStockList    (stock.go)      — full A-share catalog
+//   - FetchKlineDaily   (kline.go)      — EOD bars, fwd-adjusted
+//   - FetchKline30M     (kline.go)      — 30-min intraday bars
+//   - FetchQuoteRealtime(quote.go)      — batch live snapshots
+//   - FetchIndexList    (index.go)      — SH+SZ index catalog
+//   - FetchIndustryList (industry.go)   — 申万一级 industries
+//
+// FetchFinancial* (balance / cashflow / income / indicator) still
+// return source.ErrNotImplemented — they're Phase G5's concern and
+// akshare's free HTTP endpoints don't have all four; tushare will
+// fill the gap.
 type Source struct {
 	client *Client
 	log    *zap.Logger
@@ -42,51 +51,37 @@ func (s *Source) HealthCheck(ctx context.Context) error {
 	return err
 }
 
-// FetchStockList is implemented in stock.go.
+// ---- market Fetch* (implemented in per-domain files) ----
 
-// ---- stubs (G2.3+ will fill these in) ----
+// FetchStockList     is implemented in stock.go
+// FetchKlineDaily    is implemented in kline.go
+// FetchKline30M      is implemented in kline.go
+// FetchQuoteRealtime is implemented in quote.go
+// FetchIndexList     is implemented in index.go
+// FetchIndustryList  is implemented in industry.go
 
-// FetchIndexList is not yet implemented in the Go akshare client.
-func (s *Source) FetchIndexList(ctx context.Context) ([]model.IndexBasic, error) {
-	return nil, source.Wrap("FetchIndexList", source.ErrNotImplemented)
-}
+// ---- financial Fetch* (Phase G5+; not yet implemented) ----
+//
+// akshare's free HTTP endpoints don't reliably cover all 4
+// financial statements; tushare (via Manager fallback) is the
+// expected source for these in G5.
 
-// FetchIndustryList is not yet implemented in the Go akshare client.
-func (s *Source) FetchIndustryList(ctx context.Context) ([]model.Industry, error) {
-	return nil, source.Wrap("FetchIndustryList", source.ErrNotImplemented)
-}
-
-// FetchKlineDaily is not yet implemented in the Go akshare client.
-func (s *Source) FetchKlineDaily(ctx context.Context, tsCode string, start, end time.Time) ([]model.KlineDaily, error) {
-	return nil, source.Wrap("FetchKlineDaily", source.ErrNotImplemented)
-}
-
-// FetchKline30M is not yet implemented in the Go akshare client.
-func (s *Source) FetchKline30M(ctx context.Context, tsCode string, tradeDate time.Time) ([]model.Kline30M, error) {
-	return nil, source.Wrap("FetchKline30M", source.ErrNotImplemented)
-}
-
-// FetchQuoteRealtime is not yet implemented in the Go akshare client.
-func (s *Source) FetchQuoteRealtime(ctx context.Context, tsCodes []string) ([]model.QuoteRealtime, error) {
-	return nil, source.Wrap("FetchQuoteRealtime", source.ErrNotImplemented)
-}
-
-// FetchFinancialBalance is not yet implemented (use tushare fallback).
-func (s *Source) FetchFinancialBalance(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialBalance, error) {
+// FetchFinancialBalance is not yet implemented in the Go akshare client.
+func (s *Source) FetchFinancialBalance(ctx context.Context, tsCode string, period time.Time) (out []model.FinancialBalance, err error) {
 	return nil, source.Wrap("FetchFinancialBalance", source.ErrNotImplemented)
 }
 
-// FetchFinancialCashflow is not yet implemented (use tushare fallback).
-func (s *Source) FetchFinancialCashflow(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialCashflow, error) {
+// FetchFinancialCashflow is not yet implemented in the Go akshare client.
+func (s *Source) FetchFinancialCashflow(ctx context.Context, tsCode string, period time.Time) (out []model.FinancialCashflow, err error) {
 	return nil, source.Wrap("FetchFinancialCashflow", source.ErrNotImplemented)
 }
 
-// FetchFinancialIncome is not yet implemented (use tushare fallback).
-func (s *Source) FetchFinancialIncome(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIncome, error) {
+// FetchFinancialIncome is not yet implemented in the Go akshare client.
+func (s *Source) FetchFinancialIncome(ctx context.Context, tsCode string, period time.Time) (out []model.FinancialIncome, err error) {
 	return nil, source.Wrap("FetchFinancialIncome", source.ErrNotImplemented)
 }
 
-// FetchFinancialIndicator is not yet implemented (use tushare fallback).
-func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIndicator, error) {
+// FetchFinancialIndicator is not yet implemented in the Go akshare client.
+func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) (out []model.FinancialIndicator, err error) {
 	return nil, source.Wrap("FetchFinancialIndicator", source.ErrNotImplemented)
 }
