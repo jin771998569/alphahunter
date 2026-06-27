@@ -1,0 +1,77 @@
+// Package initialize wires up the app's subsystems in dependency order.
+//
+// Order of calls from main() must be:
+//
+//	InitConfig → InitLogger → InitGorm → InitRedis → InitRouter (Phase G0.3)
+//
+// Config is first because everything else reads from global.AH_CONFIG.
+// Logger is second so subsequent initializers can log progress.
+package initialize
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/fsnotify/fsnotify"
+	"github.com/spf13/viper"
+
+	"alphahunter/global"
+)
+
+// InitConfig loads server/config.yaml into global.AH_CONFIG and keeps
+// the Viper instance on global.AH_VP for hot-reload and env-var binding.
+//
+// Behavior:
+//   - Reads config.yaml from the working directory (cwd must be server/).
+//   - Merges config.local.yaml if present (gitignored, dev overrides).
+//   - Watches the file via fsnotify and re-unmarshals on change.
+//   - Exposes env vars under the ALPHAHUNTER_ prefix, replacing `.` with `_`.
+//
+// Examples:
+//
+//	ALPHAHUNTER_SERVER__PORT=9000  ->  cfg.Server.Port = 9000
+//	ALPHAHUNTER_DB__DSN="..."      ->  cfg.DB.DSN
+//
+// Note: env-var binding uses the standard Viper prefix semantics; the
+// double-underscore in the env var name is preserved as a single
+// underscore via the replacer below.
+func InitConfig() {
+	v := viper.New()
+	v.SetConfigName("config")
+	v.SetConfigType("yaml")
+	v.AddConfigPath(".") // cwd == server/
+
+	// Env var overrides. Nested keys: ALPHAHUNTER_<SECTION>_<FIELD>
+	v.SetEnvPrefix("ALPHAHUNTER")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "__"))
+	v.AutomaticEnv()
+
+	if err := v.ReadInConfig(); err != nil {
+		panic(fmt.Errorf("read config.yaml failed (cwd should be server/): %w", err))
+	}
+
+	// Optional local override (gitignored).
+	v.SetConfigName("config.local")
+	if err := v.MergeInConfig(); err != nil {
+		// config.local.yaml is optional — only complain about non-NotFound errors.
+		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+			panic(fmt.Errorf("merge config.local.yaml failed: %w", err))
+		}
+	}
+
+	if err := v.Unmarshal(&global.AH_CONFIG); err != nil {
+		panic(fmt.Errorf("unmarshal config failed: %w", err))
+	}
+	global.AH_VP = v
+
+	// Hot reload: re-unmarshal on change.
+	v.WatchConfig()
+	v.OnConfigChange(func(e fsnotify.Event) {
+		fmt.Printf("[config] %s changed, reloading\n", e.Name)
+		if err := v.Unmarshal(&global.AH_CONFIG); err != nil {
+			fmt.Printf("[config] reload failed: %v\n", err)
+		}
+	})
+
+	fmt.Println("[config] loaded")
+}

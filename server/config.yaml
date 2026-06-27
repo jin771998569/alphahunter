@@ -1,0 +1,56 @@
+# alphahunter server config (Gin + GORM + Viper + Zap)
+# 运行时通过环境变量覆盖（如 SERVER_PORT=8888 覆盖 server.port）
+# 启动顺序：config → log → db (gorm) → redis → router → http
+
+server:
+  # HTTP listen address
+  host: "0.0.0.0"
+  port: 8888
+  # Gin 运行模式：debug / release / test
+  mode: "debug"
+  # CORS 允许来源（dev 默认开 vite 5173/5174，生产收紧到前端域名）
+  cors_origins:
+    - "http://localhost:5173"
+    - "http://localhost:5174"
+    - "http://127.0.0.1:5173"
+    - "http://127.0.0.1:5174"
+
+# 日志（zap）
+log:
+  level: "info"          # debug / info / warn / error
+  format: "console"      # console / json
+  director: "logs"       # 日志文件目录（生产用）
+
+# 数据库（GORM + MySQL 8）
+db:
+  type: "mysql"
+  # 本地 Docker MySQL 8.0（容器名: mysql8_dev）
+  dsn: "root:smurf@tcp(127.0.0.1:3306)/alphahunter?charset=utf8mb4&parseTime=True&loc=Local"
+  # 高级选项
+  max_idle_conns: 10
+  max_open_conns: 100
+  log_mode: "info"       # silent / error / warn / info
+
+# 缓存（go-redis）
+redis:
+  # 本地 docker redis（如未启动，app 启动会 warn 但不阻塞）
+  addr: "127.0.0.1:6379"
+  password: ""
+  db: 0
+
+# JWT（Phase G+ 启用，先占位）
+jwt:
+  signing_key: "alphahunter-change-me-in-prod"
+  expires_time: 86400     # 秒，24h
+  issuer: "alphahunter"
+
+# 数据源 token（tushare 等）
+data_source:
+  tushare_token: ""
+  # akshare 无需 token；tushare 需要
+
+# 调度器（Phase G+ 启用）
+scheduler:
+  enabled: true
+  timezone: "Asia/Shanghai"
+  warmup_on_start: false  # 启动时是否立即跑一次 warmup

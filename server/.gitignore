@@ -1,0 +1,22 @@
+# Go build artifacts
+bin/
+alphahunter         # `go build .` 默认产物（与 module 名同名）
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test artifacts
+*.test
+*.out
+
+# Coverage
+coverage.out
+coverage.html
+
+# IDE
+.idea/
+.vscode/
+
+# Local override（默认走 config.yaml；本文件仅做本地覆盖）
+config.local.yaml

@@ -1,0 +1,88 @@
+package model
+
+import (
+	"database/sql"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+// User mirrors the `user` table (6 columns).
+//
+// Standard login model. Username and email are unique. password_hash
+// stores bcrypt or argon2 hash (never plaintext).
+type User struct {
+	ID           int64     `gorm:"column:id;primaryKey;autoIncrement"                       json:"id"`
+	Username     string    `gorm:"column:username;size:32;uniqueIndex;not null"            json:"username"`
+	Email        *string   `gorm:"column:email;size:128;uniqueIndex"                        json:"email,omitempty"`
+	PasswordHash string    `gorm:"column:password_hash;size:255;not null"                   json:"-"`
+	IsActive     int       `gorm:"column:is_active;not null;default:1"                      json:"is_active"`
+	CreatedAt    time.Time `gorm:"column:created_at;autoCreateTime"                         json:"created_at"`
+}
+
+func (User) TableName() string { return "user" }
+
+// Watchlist mirrors the `watchlist` table (7 columns).
+//
+// Per-user stock watchlist with optional grouping (`group_name`) and
+// free-form note. Indexed by user_id since the common query is
+// "give me this user's watchlist".
+type Watchlist struct {
+	ID        int64     `gorm:"column:id;primaryKey;autoIncrement"                                json:"id"`
+	UserID    int64     `gorm:"column:user_id;not null;index:idx_wl_user"                         json:"user_id"`
+	TSCode    string    `gorm:"column:ts_code;size:16;not null"                                    json:"ts_code"`
+	GroupName string    `gorm:"column:group_name;size:32;not null"                                 json:"group_name"`
+	SortOrder int       `gorm:"column:sort_order;not null;default:0"                               json:"sort_order"`
+	Note      *string   `gorm:"column:note;size:255"                                               json:"note,omitempty"`
+	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime"                                  json:"created_at"`
+}
+
+func (Watchlist) TableName() string { return "watchlist" }
+
+// Portfolio mirrors the `portfolio` table (5 columns).
+//
+// A user can have multiple portfolios (paper-trade, real-trade, etc.).
+// `initial_cash` is the starting bankroll.
+type Portfolio struct {
+	ID          int64           `gorm:"column:id;primaryKey;autoIncrement"                  json:"id"`
+	UserID      int64           `gorm:"column:user_id;not null"                             json:"user_id"`
+	Name        string          `gorm:"column:name;size:64;not null"                        json:"name"`
+	InitialCash decimal.Decimal `gorm:"column:initial_cash;type:decimal(20,4);not null"     json:"initial_cash"`
+	CreatedAt   time.Time       `gorm:"column:created_at;autoCreateTime"                    json:"created_at"`
+}
+
+func (Portfolio) TableName() string { return "portfolio" }
+
+// Position mirrors the `position` table (6 columns).
+//
+// A holding within a portfolio. `avg_cost` is volume-weighted average.
+// Composite unique on (portfolio_id, ts_code) — one position per stock
+// per portfolio.
+type Position struct {
+	ID          int64           `gorm:"column:id;primaryKey;autoIncrement"                                                       json:"id"`
+	PortfolioID int64           `gorm:"column:portfolio_id;not null;uniqueIndex:uk_pos_port_code,priority:1"                   json:"portfolio_id"`
+	TSCode      string          `gorm:"column:ts_code;size:16;not null;uniqueIndex:uk_pos_port_code,priority:2"                 json:"ts_code"`
+	Shares      int             `gorm:"column:shares;not null"                                                                   json:"shares"`
+	AvgCost     decimal.Decimal `gorm:"column:avg_cost;type:decimal(12,4);not null"                                              json:"avg_cost"`
+	OpenDate    *time.Time      `gorm:"column:open_date;type:date"                                                              json:"open_date,omitempty"`
+}
+
+func (Position) TableName() string { return "position" }
+
+// JobLog mirrors the `job_log` table (7 columns).
+//
+// One row per scheduled-job execution. `status` is one of
+// "running" / "success" / "failed". Composite index on
+// (job_name, started_at) for "give me recent runs of job X" queries.
+// Created in Phase 1 alembic, used by Phase G3 scheduler.
+type JobLog struct {
+	ID              int            `gorm:"column:id;primaryKey;autoIncrement"                                                  json:"id"`
+	JobName         string         `gorm:"column:job_name;size:64;not null;index:idx_jl_job_time,priority:1"                 json:"job_name"`
+	Status          string         `gorm:"column:status;size:16;not null"                                                      json:"status"`
+	StartedAt       time.Time      `gorm:"column:started_at;not null;index:idx_jl_job_time,priority:2"                       json:"started_at"`
+	FinishedAt      *time.Time     `gorm:"column:finished_at"                                                                  json:"finished_at,omitempty"`
+	RecordsAffected int            `gorm:"column:records_affected;not null;default:0"                                         json:"records_affected"`
+	ErrorMessage    sql.NullString `gorm:"column:error_message;type:text"                                                       json:"error_message,omitempty"`
+}
+
+func (JobLog) TableName() string { return "job_log" }
