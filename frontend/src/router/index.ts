@@ -1,0 +1,69 @@
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: '/',
+    name: 'dashboard',
+    component: () => import('@/views/DashboardView.vue'),
+    meta: { title: '行情看板' },
+  },
+  {
+    path: '/stocks/:code?',
+    name: 'stock',
+    component: () => import('@/views/StockDetailView.vue'),
+    meta: { title: '个股详情' },
+  },
+  {
+    path: '/industry/:code?',
+    name: 'industry',
+    component: () => import('@/views/IndustryView.vue'),
+    meta: { title: '行业分析' },
+  },
+  {
+    path: '/forecast/:code?',
+    name: 'forecast',
+    component: () => import('@/views/ForecastView.vue'),
+    meta: { title: 'AI 预测' },
+  },
+  {
+    path: '/financial/:code?',
+    name: 'financial',
+    component: () => import('@/views/FinancialView.vue'),
+    meta: { title: '基本面' },
+  },
+  {
+    path: '/portfolio',
+    name: 'portfolio',
+    component: () => import('@/views/PortfolioView.vue'),
+    meta: { title: '投资组合' },
+  },
+  {
+    path: '/backtest',
+    name: 'backtest',
+    component: () => import('@/views/BacktestView.vue'),
+    meta: { title: '策略回测' },
+  },
+  {
+    path: '/about',
+    name: 'about',
+    component: () => import('@/views/AboutView.vue'),
+    meta: { title: '关于' },
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    component: () => import('@/views/NotFoundView.vue'),
+  },
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+})
+
+router.afterEach((to) => {
+  const title = (to.meta.title as string) || 'alphahunter'
+  document.title = `${title} · alphahunter`
+})
+
+export default router

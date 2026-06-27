@@ -1,0 +1,56 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+Thumbs.db
+desktop.ini
+ehthumbs.db
+
+# Logs / tmp
+*.log
+logs/
+tmp/
+*.tmp
+
+# Coverage
+coverage/
+htmlcov/
+.coverage
+coverage.xml
+*.cover
+
+# Test artifacts
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+
+# Venv / build (子项目里也有 .gitignore 兜底，这里双保险)
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# Worktrees 不入仓根（每个 worktree 自己有 .git）
+.worktrees/
+
+# 环境
+.env
+.env.local
+.env.*.local
+
+# OS generated
+.fseventsd/
+.Trashes/
+.Spotlight-V100/

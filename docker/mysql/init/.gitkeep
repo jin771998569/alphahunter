@@ -1,0 +1,2 @@
+# MySQL init scripts（首次启动时执行一次）
+# Phase 1 起补：建表 SQL、初始化种子数据等。
