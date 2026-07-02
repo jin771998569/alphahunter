@@ -56,6 +56,11 @@ var (
 	// LLM providers are disabled — handlers respond 503 in that case.
 	AH_ANALYSIS_SVC *service.AnalysisService
 
+	// AH_NEWS_AGG is the news aggregator (Phase G10.6). Implements
+	// service.NewsProvider and is injected into AnalysisService at
+	// construction. nil if config.news.enabled=false.
+	AH_NEWS_AGG *service.NewsAggregator
+
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.
 	AH_SCHED *core.Scheduler

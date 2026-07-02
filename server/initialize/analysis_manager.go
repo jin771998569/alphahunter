@@ -24,7 +24,7 @@ func InitAnalysisService() *service.AnalysisService {
 		global.AH_DB,
 		global.AH_LLM_MGR,
 		global.AH_MARKET_SVC,
-		nil, // NewsProvider: wired in G10.6
+		global.AH_NEWS_AGG, // Phase G10.6
 		global.AH_LOG,
 	)
 	global.AH_ANALYSIS_SVC = svc

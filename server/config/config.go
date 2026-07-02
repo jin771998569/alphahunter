@@ -94,6 +94,13 @@ type Scheduler struct {
 	Jobs          []SchedulerJob `mapstructure:"jobs"`
 }
 
+// News block (Phase G10.6). Toggles the news aggregator and (later)
+// provider-specific config. Default-enabled so analysis runs get
+// news context out of the box.
+type News struct {
+	Enabled bool `mapstructure:"enabled"`
+}
+
 // Config is the top-level struct that mirrors config.yaml.
 type Config struct {
 	Server     Server     `mapstructure:"server"`
@@ -104,4 +111,5 @@ type Config struct {
 	DataSource DataSource `mapstructure:"data_source"`
 	LLM        LLM        `mapstructure:"llm"`
 	Scheduler  Scheduler  `mapstructure:"scheduler"`
+	News       News       `mapstructure:"news"`
 }

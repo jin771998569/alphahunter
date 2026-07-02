@@ -105,3 +105,7 @@ scheduler:
       # 季度首日 01:00（财报披露后第二天拉取）
       spec: "0 0 1 1,4,7,10 *"
       enabled: false  # G3.1 stub，默认关闭
+
+# 新闻聚合（Phase G10.6）
+news:
+  enabled: true   # 关掉后 AnalysisService 走空 news context

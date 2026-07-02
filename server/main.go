@@ -43,8 +43,12 @@ func main() {
 	if _, err := initialize.InitLLMManager(); err != nil {
 		global.AH_LOG.Fatal("llm manager init failed", zap.Error(err))
 	}
+	// News aggregator (Phase G10.6). Independent of LLM/DB; nil if
+	// config.news.enabled=false.
+	initialize.InitNews()
 	// Analysis service (Phase G10.2). Depends on LLM Manager + DB +
-	// (optional) MarketService. Returns nil if LLM is disabled.
+	// (optional) MarketService + NewsAggregator. Returns nil if LLM
+	// is disabled.
 	initialize.InitAnalysisService()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
