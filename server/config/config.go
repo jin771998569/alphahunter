@@ -109,11 +109,16 @@ type DailyAnalysis struct {
 
 // NotifyChannel is one enabled webhook target. Empty WebhookURL
 // disables the channel at boot (returned channels slice filters it).
+//
+// Extra holds type-specific fields (bot_token for telegram, smtp_*
+// for email, channel for slack) — keeps the schema flat without
+// one struct per channel type. Empty string is fine for unused keys.
 type NotifyChannel struct {
-	Name       string `mapstructure:"name"`
-	Type       string `mapstructure:"type"` // "wechat" / "feishu"
-	WebhookURL string `mapstructure:"webhook_url"`
-	Enabled    bool   `mapstructure:"enabled"`
+	Name       string            `mapstructure:"name"`
+	Type       string            `mapstructure:"type"` // wechat / feishu / telegram / discord / slack / email
+	WebhookURL string            `mapstructure:"webhook_url"`
+	Enabled    bool              `mapstructure:"enabled"`
+	Extra      map[string]string `mapstructure:"extra"`
 }
 
 // Notify block (Phase G10.3). Registry of push channels.

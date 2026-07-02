@@ -119,14 +119,48 @@ news:
 daily_analysis:
   stocks: "600519.SH,000001.SZ"   # 逗号分隔；config.local.yaml 覆盖
 
-# 推送通道（Phase G10.3）— 多通道并发推送
+# 推送通道（Phase G10.3 + G10.7）— 多通道并发推送
 notify:
   channels:
     - name: wechat_default
       type: wechat
       enabled: false   # 没填 webhook_url 别开
       webhook_url: ""
+      extra: {}
     - name: feishu_default
       type: feishu
       enabled: false
       webhook_url: ""
+      extra: {}
+    # Telegram 需要 bot_token + chat_id（webhook_url 留空）
+    - name: telegram_default
+      type: telegram
+      enabled: false
+      webhook_url: ""
+      extra:
+        bot_token: ""
+        chat_id: ""
+    # Discord / Slack 走 webhook_url
+    - name: discord_default
+      type: discord
+      enabled: false
+      webhook_url: ""
+      extra: {}
+    - name: slack_default
+      type: slack
+      enabled: false
+      webhook_url: ""
+      extra:
+        channel: "#stock-alerts"
+    # Email 走 SMTP；端口 587 通用
+    - name: email_default
+      type: email
+      enabled: false
+      webhook_url: ""
+      extra:
+        smtp_host: ""
+        smtp_port: "587"
+        smtp_user: ""
+        smtp_password: ""
+        from: ""
+        to: ""
