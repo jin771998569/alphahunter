@@ -48,6 +48,35 @@ type DataSource struct {
 	TushareToken string `mapstructure:"tushare_token"`
 }
 
+// LLM block — Phase G10.0. Registry of LLM providers + which one is
+// the default. Only Enabled providers are constructed; DefaultProvider
+// must reference an enabled one or the manager refuses to start.
+//
+// Provider type today:
+//   - "mock"               — deterministic echo, no network
+//   - "openai_compatible"  — POST /chat/completions (Bearer auth)
+//
+// See source/llm/manager.go for how this gets mapped.
+type LLM struct {
+	DefaultProvider string                 `mapstructure:"default_provider"`
+	Providers       []LLMProviderConfig    `mapstructure:"providers"`
+}
+
+// LLMProviderConfig is one entry under llm.providers. The fields
+// beyond Name/Type/Enabled are interpreted by the type-specific
+// constructor (e.g. openai_compatible reads BaseURL/APIKey/Model/Timeout).
+type LLMProviderConfig struct {
+	Name    string `mapstructure:"name"`
+	Type    string `mapstructure:"type"`
+	Enabled bool   `mapstructure:"enabled"`
+
+	// OpenAI-compatible specific (ignored for type=mock):
+	BaseURL string `mapstructure:"base_url"`
+	APIKey  string `mapstructure:"api_key"`
+	Model   string `mapstructure:"model"`
+	Timeout int    `mapstructure:"timeout"`
+}
+
 // SchedulerJob is one registered job entry. Spec is a 5- or 6-field
 // cron expression (with seconds, since robfig/cron is configured with
 // WithSeconds()). Enabled=false skips registration entirely.
@@ -73,5 +102,6 @@ type Config struct {
 	Redis      Redis      `mapstructure:"redis"`
 	JWT        JWT        `mapstructure:"jwt"`
 	DataSource DataSource `mapstructure:"data_source"`
+	LLM        LLM        `mapstructure:"llm"`
 	Scheduler  Scheduler  `mapstructure:"scheduler"`
 }

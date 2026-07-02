@@ -36,6 +36,10 @@ func main() {
 	initialize.InitGorm()
 	initialize.InitRedis()
 	mgr := initialize.InitSourceManager()
+	// LLM (Phase G10.0): independent of DB/Redis, but after config + log.
+	// Returns nil + nil if no providers are enabled (Phase G10.1+
+	// features will refuse to operate in that case).
+	_, _ = initialize.InitLLMManager()
 	r := initialize.InitRouter()
 
 	// ---- scheduler (optional) ----

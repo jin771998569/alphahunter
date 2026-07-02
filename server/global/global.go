@@ -16,6 +16,7 @@ import (
 	"alphahunter/core"
 	"alphahunter/service"
 	"alphahunter/source"
+	"alphahunter/source/llm"
 )
 
 var (
@@ -38,6 +39,12 @@ var (
 	// config + log + db are up. Used by jobs/ and api/ to fetch data
 	// without knowing which provider actually served them.
 	AH_SOURCE_MGR *source.Manager
+
+	// AH_LLM_MGR is the LLM provider registry, wired at boot after
+	// config + log are up. Used by service/ (decision reports) and
+	// future api/v1/agent.go chat endpoints. nil if no providers are
+	// enabled (caller should fall back to mock explicitly).
+	AH_LLM_MGR *llm.Manager
 
 	// AH_MARKET_SVC is the read-side market service (Phase G4.2).
 	// Built in initialize/source_manager.go right after the Manager

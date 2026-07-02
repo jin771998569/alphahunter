@@ -49,6 +49,23 @@ data_source:
   tushare_token: ""
   # akshare 无需 token；tushare 需要
 
+# LLM providers (Phase G10.0)
+# 默认 mock，零成本跑；想用真模型把对应 provider enabled=true 并填 api_key。
+llm:
+  default_provider: mock
+  providers:
+    - name: mock
+      type: mock
+      enabled: true
+    # 真模型按需开启（OpenAI 兼容：OpenAI / Anspire / DeepSeek / 通义千问 / Ollama-openai-shim 都吃这个 schema）
+    - name: openai_default
+      type: openai_compatible
+      enabled: false   # 没填 api_key 别开
+      base_url: "https://api.openai.com/v1"
+      api_key: ""
+      model: "gpt-4o-mini"
+      timeout: 60
+
 # 调度器
 scheduler:
   enabled: true
