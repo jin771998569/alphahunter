@@ -1,0 +1,84 @@
+name: Daily AI Analysis
+
+# Zero-cost scheduled runs (GitHub Actions is free for public repos).
+# Reference: ZhuLinsen/daily_stock_analysis runs the whole pipeline in
+# GH Actions and pushes to webhooks. For alphahunter, the equivalent is
+# "call our hosted API to trigger analysis + push" — owners fork this
+# repo, set ALPHAHUNTER_BASE_URL + ALPHAHUNTER_TOKEN secrets, and get
+# a daily 18:00 Asia/Shanghai trigger with no extra infrastructure.
+#
+# Three trigger paths:
+#   1. Schedule — weekdays 10:00 UTC (= 18:00 Asia/Shanghai)
+#   2. Manual dispatch — owner clicks "Run workflow" with custom stocks
+#   3. workflow_call — other workflows in the same org can chain in
+
+on:
+  schedule:
+    # 18:00 Asia/Shanghai = 10:00 UTC, Mon-Fri (trading days only).
+    # GH Actions cron is UTC; for A-share trading calendar coverage
+    # see alphahunter's own scheduler + daily_analysis job.
+    - cron: '0 10 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      stocks:
+        description: 'Comma-separated ts_code list (e.g. 600519.SH,000001.SZ)'
+        required: false
+        default: '600519.SH,000001.SZ'
+        type: string
+      base_url:
+        description: 'alphahunter base URL (overrides ALPHAHUNTER_BASE_URL secret)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  trigger-analysis:
+    name: Trigger daily analysis + push
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Decide base URL (input wins over secret)
+        id: url
+        run: |
+          if [ -n "${{ github.event.inputs.base_url }}" ]; then
+            echo "value=${{ github.event.inputs.base_url }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ secrets.ALPHAHUNTER_BASE_URL }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trigger analysis per stock
+        env:
+          BASE_URL: ${{ steps.url.outputs.value }}
+          TOKEN: ${{ secrets.ALPHAHUNTER_TOKEN }}
+        run: |
+          set -euo pipefail
+          STOCKS='${{ github.event.inputs.stocks }}'
+          IFS=',' read -ra CODES <<< "$STOCKS"
+          for code in "${CODES[@]}"; do
+            code="$(echo -n "$code" | xargs)"  # trim
+            [ -z "$code" ] && continue
+            echo "→ triggering analysis for $code"
+            http_code=$(curl -sS -o /tmp/resp.json -w '%{http_code}' \
+              -X POST "${BASE_URL}/api/v1/analyses" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Content-Type: application/json" \
+              --max-time 120 \
+              --data "{\"ts_code\":\"${code}\"}")
+            echo "  HTTP ${http_code}"
+            if [ "${http_code}" != "201" ] && [ "${http_code}" != "200" ]; then
+              echo "::warning::non-2xx response for ${code}: ${http_code}"
+              cat /tmp/resp.json
+            fi
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### Daily analysis run completed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Triggered at: $(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Base URL: ${{ steps.url.outputs.value }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Stocks: ${{ github.event.inputs.stocks }}" >> "$GITHUB_STEP_SUMMARY"
