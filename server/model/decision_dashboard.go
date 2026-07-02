@@ -97,6 +97,26 @@ type AnalysisReport struct {
 
 func (AnalysisReport) TableName() string { return "analysis_reports" }
 
+// AgentConversation is one persistent chat thread (Phase G10.9).
+//
+// Messages is a JSON-encoded []llm.ChatMessage — keeping history as a
+// single TEXT/JSON column simplifies writes (one Save per turn) and
+// reads (one SELECT + Unmarshal). For long threads we may want to
+// move to a child table; defer until we have signal.
+//
+// Index on (ts_code, id desc) for the "recent conversations for this
+// stock" list query.
+type AgentConversation struct {
+	ID        uint64    `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	TSCode    string    `gorm:"column:ts_code;size:16;not null;index:idx_ac_code_id,priority:1" json:"ts_code"`
+	Strategy  string    `gorm:"column:strategy;size:32;not null" json:"strategy"`
+	Messages  string    `gorm:"column:messages;type:json"        json:"messages"`
+	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
+	UpdatedAt time.Time `gorm:"column:updated_at;autoUpdateTime;index:idx_ac_code_id,priority:2" json:"updated_at"`
+}
+
+func (AgentConversation) TableName() string { return "agent_conversations" }
+
 // AnalysisReport status values (kept as constants so jobs/handlers
 // don't typo them).
 const (

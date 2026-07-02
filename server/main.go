@@ -53,6 +53,9 @@ func main() {
 	// (optional) MarketService + NewsAggregator. Returns nil if LLM
 	// is disabled.
 	analysisSvc := initialize.InitAnalysisService()
+	// Agent chat service (Phase G10.9). Same dependencies as
+	// AnalysisService (LLM + DB + optional market).
+	initialize.InitAgentService()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone.
@@ -68,6 +71,8 @@ func main() {
 		&model.Prediction{},
 		// AI analysis (G10.2)
 		&model.AnalysisReport{},
+		// Agent chat (G10.9)
+		&model.AgentConversation{},
 	)
 	if migrateErr != nil {
 		global.AH_LOG.Fatal("automigrate failed", zap.Error(migrateErr))

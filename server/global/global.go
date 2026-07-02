@@ -15,6 +15,7 @@ import (
 	"alphahunter/config"
 	"alphahunter/core"
 	"alphahunter/service"
+	"alphahunter/service/agent"
 	"alphahunter/source"
 	"alphahunter/source/llm"
 	"alphahunter/source/notify"
@@ -66,6 +67,11 @@ var (
 	// dashboard messages to all enabled webhook channels (wechat /
 	// feishu / etc). nil if no channels are configured.
 	AH_NOTIFY_MGR *notify.Manager
+
+	// AH_AGENT_SVC is the multi-turn Agent chat service (Phase
+	// G10.9). Built in initialize/agent_manager.go. nil if LLM
+	// providers are disabled.
+	AH_AGENT_SVC *agent.Service
 
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.

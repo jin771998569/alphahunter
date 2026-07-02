@@ -53,6 +53,12 @@ func InitRouter() *gin.Engine {
 		apiV1.POST("/analyses", v1.CreateAnalysisHandler)
 		apiV1.GET("/analyses", v1.ListAnalysesHandler)
 		apiV1.GET("/analyses/:id", v1.GetAnalysisHandler)
+
+		// Agent chat (Phase G10.9). Reads global.AH_AGENT_SVC.
+		apiV1.GET("/agent/strategies", v1.ListStrategiesHandler)
+		apiV1.POST("/agent/chat", v1.AgentChatHandler)
+		apiV1.GET("/agent", v1.ListAgentConversationsHandler)
+		apiV1.GET("/agent/:id", v1.GetAgentConversationHandler)
 	}
 
 	return r
