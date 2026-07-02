@@ -51,6 +51,11 @@ var (
 	// is wired. api/v1/market.go reads this directly.
 	AH_MARKET_SVC *service.MarketService
 
+	// AH_ANALYSIS_SVC is the LLM-driven decision-dashboard service
+	// (Phase G10.2). Built in initialize/analysis_manager.go. nil if
+	// LLM providers are disabled — handlers respond 503 in that case.
+	AH_ANALYSIS_SVC *service.AnalysisService
+
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.
 	AH_SCHED *core.Scheduler

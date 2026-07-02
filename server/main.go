@@ -27,6 +27,7 @@ import (
 	"alphahunter/core"
 	"alphahunter/global"
 	"alphahunter/initialize"
+	"alphahunter/model"
 )
 
 func main() {
@@ -39,7 +40,32 @@ func main() {
 	// LLM (Phase G10.0): independent of DB/Redis, but after config + log.
 	// Returns nil + nil if no providers are enabled (Phase G10.1+
 	// features will refuse to operate in that case).
-	_, _ = initialize.InitLLMManager()
+	if _, err := initialize.InitLLMManager(); err != nil {
+		global.AH_LOG.Fatal("llm manager init failed", zap.Error(err))
+	}
+	// Analysis service (Phase G10.2). Depends on LLM Manager + DB +
+	// (optional) MarketService. Returns nil if LLM is disabled.
+	initialize.InitAnalysisService()
+	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
+	// safe to run on every boot; creates tables / columns that don't
+	// exist, leaves existing ones alone.
+	migrateErr := global.AH_DB.AutoMigrate(
+		// Catalog / market (G1)
+		&model.Stock{}, &model.IndexBasic{}, &model.Industry{},
+		&model.KlineDaily{}, &model.QuoteRealtime{},
+		// Financial (G5; listed here so they're created at boot even
+		// before G5 handlers are wired)
+		&model.FinancialBalance{}, &model.FinancialCashflow{},
+		&model.FinancialIncome{}, &model.FinancialIndicator{},
+		// Forecast (G6)
+		&model.Prediction{},
+		// AI analysis (G10.2)
+		&model.AnalysisReport{},
+	)
+	if migrateErr != nil {
+		global.AH_LOG.Fatal("automigrate failed", zap.Error(migrateErr))
+	}
+	global.AH_LOG.Info("automigrate complete")
 	r := initialize.InitRouter()
 
 	// ---- scheduler (optional) ----

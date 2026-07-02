@@ -47,6 +47,12 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/stocks/quote", v1.GetQuotesBatchHandler)
 		apiV1.GET("/indices", v1.ListIndicesHandler)
 		apiV1.GET("/industries", v1.ListIndustriesHandler)
+
+		// AI analysis (Phase G10.2). Reads global.AH_ANALYSIS_SVC;
+		// returns 503 if LLM providers are not configured.
+		apiV1.POST("/analyses", v1.CreateAnalysisHandler)
+		apiV1.GET("/analyses", v1.ListAnalysesHandler)
+		apiV1.GET("/analyses/:id", v1.GetAnalysisHandler)
 	}
 
 	return r
