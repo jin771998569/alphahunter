@@ -44,6 +44,18 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '策略回测' },
   },
   {
+    path: '/analyses',
+    name: 'analyses',
+    component: () => import('@/views/AnalysesView.vue'),
+    meta: { title: 'AI 决策' },
+  },
+  {
+    path: '/analyses/:id',
+    name: 'analysis-detail',
+    component: () => import('@/views/AnalysisDetailView.vue'),
+    meta: { title: '决策详情' },
+  },
+  {
     path: '/about',
     name: 'about',
     component: () => import('@/views/AboutView.vue'),
