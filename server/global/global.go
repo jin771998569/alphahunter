@@ -17,6 +17,7 @@ import (
 	"alphahunter/service"
 	"alphahunter/source"
 	"alphahunter/source/llm"
+	"alphahunter/source/notify"
 )
 
 var (
@@ -60,6 +61,11 @@ var (
 	// service.NewsProvider and is injected into AnalysisService at
 	// construction. nil if config.news.enabled=false.
 	AH_NEWS_AGG *service.NewsAggregator
+
+	// AH_NOTIFY_MGR is the notify Manager (Phase G10.3). Routes
+	// dashboard messages to all enabled webhook channels (wechat /
+	// feishu / etc). nil if no channels are configured.
+	AH_NOTIFY_MGR *notify.Manager
 
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.

@@ -10,7 +10,9 @@ import (
 	"alphahunter/core"
 	"alphahunter/global"
 	"alphahunter/jobs"
+	"alphahunter/service"
 	"alphahunter/source"
+	"alphahunter/source/notify"
 )
 
 // InitScheduler builds a *core.Scheduler and registers all enabled
@@ -18,7 +20,11 @@ import (
 //
 // Each registered job is wrapped in jobs.RunWithLogging so every
 // execution (success or failure) writes a job_log row.
-func InitScheduler(mgr *source.Manager, db *gorm.DB) *core.Scheduler {
+//
+// analysisSvc and notifyMgr may be nil (when LLM providers / notify
+// channels are disabled) — daily_analysis registers only when both
+// are non-nil.
+func InitScheduler(mgr *source.Manager, db *gorm.DB, analysisSvc *service.AnalysisService, notifyMgr *notify.Manager) *core.Scheduler {
 	cfg := global.AH_CONFIG.Scheduler
 	if !cfg.Enabled {
 		global.AH_LOG.Info("scheduler disabled in config")
@@ -44,7 +50,7 @@ func InitScheduler(mgr *source.Manager, db *gorm.DB) *core.Scheduler {
 			continue
 		}
 
-		fn, ok := buildJobFunc(jobCfg.Name, mgr, db)
+		fn, ok := buildJobFunc(jobCfg.Name, mgr, db, analysisSvc, notifyMgr)
 		if !ok {
 			global.AH_LOG.Warn("unknown job name, skipping",
 				zap.String("name", jobCfg.Name),
@@ -68,14 +74,14 @@ func InitScheduler(mgr *source.Manager, db *gorm.DB) *core.Scheduler {
 // RunWithLogging. Returns ok=false if the name is not recognized —
 // callers should log a warning and skip.
 //
-// All jobs take a source.Source (not Manager). We hand each one the
-// primary source; if the primary fails permanently, the err
-// propagates to job_log as a failure. Fallback across providers is
-// a future refinement — for now we keep the call shape symmetric so
-// tests can pass a mock source directly.
+// All data-source jobs take a source.Source (not Manager). We hand
+// each one the primary source; if the primary fails permanently, the
+// err propagates to job_log as a failure. Fallback across providers
+// is a future refinement — for now we keep the call shape symmetric
+// so tests can pass a mock source directly.
 //
 // Add new jobs here.
-func buildJobFunc(name string, mgr *source.Manager, db *gorm.DB) (func(), bool) {
+func buildJobFunc(name string, mgr *source.Manager, db *gorm.DB, analysisSvc *service.AnalysisService, notifyMgr *notify.Manager) (func(), bool) {
 	primary := mgr.Primary()
 	switch name {
 	case "stock_list_sync":
@@ -110,7 +116,21 @@ func buildJobFunc(name string, mgr *source.Manager, db *gorm.DB) (func(), bool) 
 		return jobs.RunWithLogging(db, name,
 			jobs.IndustrySync(primary, db, global.AH_LOG)), true
 
-	// financial_sync, model_training_sync — to be added in G5-G6.
+	case "daily_analysis":
+		// Phase G10.3 — runs AI decision dashboard for every stock in
+		// config.daily_analysis.stocks and pushes to notify channels.
+		// Returns ok=false (and caller logs warning) when analysisSvc
+		// or notifyMgr are nil — running this without either would be
+		// a silent no-op or pure waste.
+		if analysisSvc == nil {
+			global.AH_LOG.Warn("daily_analysis: analysisSvc nil, skipping registration")
+			return nil, false
+		}
+		if notifyMgr == nil {
+			global.AH_LOG.Warn("daily_analysis: notifyMgr nil, will run but skip push")
+		}
+		return jobs.RunWithLogging(db, name,
+			jobs.DailyAnalysis(analysisSvc, notifyMgr, db, global.AH_LOG)), true
 
 	default:
 		return nil, false

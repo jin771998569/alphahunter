@@ -46,10 +46,13 @@ func main() {
 	// News aggregator (Phase G10.6). Independent of LLM/DB; nil if
 	// config.news.enabled=false.
 	initialize.InitNews()
+	// Notify manager (Phase G10.3). Independent of LLM/DB; nil if
+	// no notify channels are configured.
+	initialize.InitNotify()
 	// Analysis service (Phase G10.2). Depends on LLM Manager + DB +
 	// (optional) MarketService + NewsAggregator. Returns nil if LLM
 	// is disabled.
-	initialize.InitAnalysisService()
+	analysisSvc := initialize.InitAnalysisService()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone.
@@ -75,7 +78,7 @@ func main() {
 	// ---- scheduler (optional) ----
 	var sched *core.Scheduler
 	if global.AH_CONFIG.Scheduler.Enabled {
-		sched = initialize.InitScheduler(mgr, global.AH_DB)
+		sched = initialize.InitScheduler(mgr, global.AH_DB, analysisSvc, global.AH_NOTIFY_MGR)
 		global.AH_SCHED = sched
 		if sched != nil {
 			sched.Start()

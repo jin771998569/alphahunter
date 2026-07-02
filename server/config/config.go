@@ -101,6 +101,26 @@ type News struct {
 	Enabled bool `mapstructure:"enabled"`
 }
 
+// DailyAnalysis block (Phase G10.3). Stocks is a comma-separated
+// watchlist used by jobs/daily_analysis.go.
+type DailyAnalysis struct {
+	Stocks string `mapstructure:"stocks"`
+}
+
+// NotifyChannel is one enabled webhook target. Empty WebhookURL
+// disables the channel at boot (returned channels slice filters it).
+type NotifyChannel struct {
+	Name       string `mapstructure:"name"`
+	Type       string `mapstructure:"type"` // "wechat" / "feishu"
+	WebhookURL string `mapstructure:"webhook_url"`
+	Enabled    bool   `mapstructure:"enabled"`
+}
+
+// Notify block (Phase G10.3). Registry of push channels.
+type Notify struct {
+	Channels []NotifyChannel `mapstructure:"channels"`
+}
+
 // Config is the top-level struct that mirrors config.yaml.
 type Config struct {
 	Server     Server     `mapstructure:"server"`
@@ -109,7 +129,9 @@ type Config struct {
 	Redis      Redis      `mapstructure:"redis"`
 	JWT        JWT        `mapstructure:"jwt"`
 	DataSource DataSource `mapstructure:"data_source"`
-	LLM        LLM        `mapstructure:"llm"`
-	Scheduler  Scheduler  `mapstructure:"scheduler"`
-	News       News       `mapstructure:"news"`
+	LLM           LLM           `mapstructure:"llm"`
+	Scheduler     Scheduler     `mapstructure:"scheduler"`
+	News          News          `mapstructure:"news"`
+	Notify        Notify        `mapstructure:"notify"`
+	DailyAnalysis DailyAnalysis `mapstructure:"daily_analysis"`
 }

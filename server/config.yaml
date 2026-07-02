@@ -105,7 +105,28 @@ scheduler:
       # 季度首日 01:00（财报披露后第二天拉取）
       spec: "0 0 1 1,4,7,10 *"
       enabled: false  # G3.1 stub，默认关闭
+    # ---- AI 分析（G10.3）----
+    - name: "daily_analysis"
+      # 工作日 18:00 — 盘后跑当日决策仪表盘并推送
+      spec: "0 0 18 * * 1-5"
+      enabled: false   # 默认关闭；想跑就 enabled: true（watchlist 在 daily_analysis.stocks）
 
 # 新闻聚合（Phase G10.6）
 news:
   enabled: true   # 关掉后 AnalysisService 走空 news context
+
+# 每日分析（Phase G10.3）— 工作日 18:00 自动跑（cron 在 scheduler.jobs 里另配）
+daily_analysis:
+  stocks: "600519.SH,000001.SZ"   # 逗号分隔；config.local.yaml 覆盖
+
+# 推送通道（Phase G10.3）— 多通道并发推送
+notify:
+  channels:
+    - name: wechat_default
+      type: wechat
+      enabled: false   # 没填 webhook_url 别开
+      webhook_url: ""
+    - name: feishu_default
+      type: feishu
+      enabled: false
+      webhook_url: ""
