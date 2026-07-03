@@ -68,6 +68,15 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/analysis/:ts_code", v1.GetTechAnalysisHandler)
 		apiV1.POST("/analysis/batch", v1.PostBatchTechAnalysisHandler)
 
+		// Financial (Phase G5, wired in G12.9). Reads
+		// global.AH_FINANCIAL_SVC.
+		apiV1.GET("/stocks/:code/financial", v1.GetFinancialSnapshotHandler)
+		apiV1.GET("/stocks/:code/financial/history", v1.GetFinancialHistoryHandler)
+
+		// Industry (Phase G5, wired in G12.9). Reads
+		// global.AH_INDUSTRY_SVC.
+		apiV1.GET("/industry/:code/stocks", v1.ListIndustryStocksHandler)
+
 		// Backtest (Phase G12.3). Reads global.AH_BACKTEST_SVC.
 		apiV1.GET("/backtest/strategies", v1.ListBacktestStrategiesHandler)
 		apiV1.POST("/backtest/run", v1.RunBacktestHandler)

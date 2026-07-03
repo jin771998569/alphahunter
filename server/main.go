@@ -61,6 +61,10 @@ func main() {
 	initialize.InitTechAnalysisService()
 	// Backtest service (Phase G12.3). Depends on DB + MarketService.
 	initialize.InitBacktestService()
+	// Financial + industry services (Phase G5, wired in G12.9 to
+	// complete the missing handlers). Both depend only on db.
+	initialize.InitFinancialService()
+	initialize.InitIndustryService()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone.

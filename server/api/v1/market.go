@@ -50,9 +50,18 @@ type KlineListResponse struct {
 type QuoteSnapshotResponse = service.QuoteSnapshot
 
 // QuoteBatchResponse is the payload of GET /api/v1/stocks/quote.
+//
+// Skipped holds codes that were filtered out before the service
+// call (board codes like "BK0481", index codes like "sh.000300",
+// empty / whitespace, malformed formats). The dashboard frequently
+// mixes stock + index + board codes in one watchlist; failing the
+// whole batch because one entry is a board is worse UX than just
+// returning quotes for the valid subset and reporting which were
+// skipped.
 type QuoteBatchResponse struct {
-	Items []service.QuoteSnapshot `json:"items"`
-	Total int                     `json:"total"`
+	Items   []service.QuoteSnapshot `json:"items"`
+	Skipped []string                `json:"skipped,omitempty"`
+	Total   int                     `json:"total"`
 }
 
 // IndexListResponse is the payload of GET /api/v1/indices.
@@ -231,13 +240,25 @@ func GetQuotesBatchHandler(c *gin.Context) {
 	}
 	parts := strings.Split(raw, ",")
 	codes := make([]string, 0, len(parts))
+	invalid := make([]string, 0)
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
-		if p != "" {
-			codes = append(codes, p)
+		if p == "" {
+			continue
 		}
+		if err := service.ValidateTsCode(p); err != nil {
+			// Skip codes that don't match the stock format (e.g.
+			// BK0481 board indices, indices like sh.000300). The
+			// dashboard routinely mixes board + stock codes; failing
+			// the whole batch because one is a board hurts UX. The
+			// invalid ones are returned in `skipped` so the frontend
+			// can decide what to do (drop a row, log, etc.).
+			invalid = append(invalid, p)
+			continue
+		}
+		codes = append(codes, p)
 	}
-	if len(codes) == 0 {
+	if len(codes) == 0 && len(invalid) > 0 {
 		writeError(c, http.StatusBadRequest,
 			service.Wrap("codes:no-valid", service.ErrBadRequest))
 		return
@@ -249,8 +270,9 @@ func GetQuotesBatchHandler(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, QuoteBatchResponse{
-		Items: quotes,
-		Total: len(quotes),
+		Items:   quotes,
+		Skipped: invalid,
+		Total:   len(quotes),
 	})
 }
 

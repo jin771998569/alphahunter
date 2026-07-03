@@ -83,6 +83,16 @@ var (
 	// marketSvc aren't available.
 	AH_BACKTEST_SVC *service.BacktestService
 
+	// AH_FINANCIAL_SVC is the fundamental-data service (Phase G5,
+	// added in Phase G12.9 alongside the missing handler). nil
+	// when db isn't available.
+	AH_FINANCIAL_SVC *service.FinancialService
+
+	// AH_INDUSTRY_SVC is the industry-classification service (Phase
+	// G5, added in Phase G12.9 alongside the inverse-lookup handler).
+	// nil when db isn't available.
+	AH_INDUSTRY_SVC *service.IndustryService
+
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.
 	AH_SCHED *core.Scheduler

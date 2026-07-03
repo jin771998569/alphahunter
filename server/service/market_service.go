@@ -396,6 +396,12 @@ func (s *MarketService) ListIndustries(ctx context.Context) ([]Industry, error) 
 
 // ---- helpers ----
 
+// ValidateTsCode is the exported version of validateTsCode. Used by
+// the HTTP layer to filter user-supplied codes before they reach
+// the batch service (so a single bad code in a batch doesn't fail
+// the whole call).
+func ValidateTsCode(tsCode string) error { return validateTsCode(tsCode) }
+
 // validateTsCode rejects malformed ts_codes at the service boundary.
 func validateTsCode(tsCode string) error {
 	if tsCode == "" {
