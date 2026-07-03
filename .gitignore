@@ -54,3 +54,13 @@ build/
 .fseventsd/
 .Trashes/
 .Spotlight-V100/
+
+# Agent / harness runtime state (not for commit)
+# .harness/reins/<rein>/agent.md + opencode/ are tracked (config);
+# only the per-rein memory/ subdirectory is runtime state and stays local.
+.harness/reins/*/memory/
+# Mavis plan / scratch state
+# .mavis/plans/{onboard.yaml,pm-onboard.md,qa-onboard.md} are tracked
+# individually; the rest are local plan files that shouldn't leak.
+.mavis/plans/g4-market-data.yaml
+.mavis/plans/rd-onboard.md
