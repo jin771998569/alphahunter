@@ -70,13 +70,26 @@ type SignalSummary struct {
 // the frontend can re-render the chart without re-querying. Length
 // always equals len(bars) (NaN preserved for warmup bars).
 type IndicatorTail struct {
-	MA5    []float64 `json:"ma5"`
-	MA10   []float64 `json:"ma10"`
-	MA20   []float64 `json:"ma20"`
-	MACD   *MACDTail `json:"macd,omitempty"`
-	KDJ    *KDJTail  `json:"kdj,omitempty"`
-	BOLL   *BOLLTail `json:"boll,omitempty"`
-	RSI14  []float64 `json:"rsi14"`
+	Bars  []OhlcBar  `json:"bars,omitempty"`
+	MA5   []float64  `json:"ma5"`
+	MA10  []float64  `json:"ma10"`
+	MA20  []float64  `json:"ma20"`
+	MACD  *MACDTail  `json:"macd,omitempty"`
+	KDJ   *KDJTail   `json:"kdj,omitempty"`
+	BOLL  *BOLLTail  `json:"boll,omitempty"`
+	RSI14 []float64  `json:"rsi14"`
+}
+
+// OhlcBar is one OHLCV bar in the trailing indicator window. Used by
+// the K-line chart so the frontend can render candlesticks without
+// re-querying kline_daily.
+type OhlcBar struct {
+	Date  string  `json:"date"`            // YYYY-MM-DD
+	Open  float64 `json:"open"`
+	High  float64 `json:"high"`
+	Low   float64 `json:"low"`
+	Close float64 `json:"close"`
+	Vol   float64 `json:"vol"`
 }
 
 // MACDTail / KDJTail / BOLLTail trim the indicator result struct.
@@ -264,6 +277,7 @@ func (s *TechAnalysisService) RunPipeline(bars []KlineBar) (*TechAnalysisResult,
 	}
 
 	tail := &IndicatorTail{
+		Bars:  buildOhlcBars(bars),
 		MA5:   ma5,
 		MA10:  ma10,
 		MA20:  ma20,
@@ -419,4 +433,35 @@ func roundTo(f float64, places int) float64 {
 	}
 	mult := math.Pow(10, float64(places))
 	return math.Round(f*mult) / mult
+}
+
+// buildOhlcBars converts a slice of KlineBar to the slim OhlcBar
+// shape used in the API payload. Date is rendered as YYYY-MM-DD so
+// the frontend can use it directly as an xAxis category value
+// without timezone gymnastics. Zero values appear when the source
+// decimal was NULL — same convention as ExtractOHLC.
+func buildOhlcBars(bars []KlineBar) []OhlcBar {
+	out := make([]OhlcBar, 0, len(bars))
+	for _, b := range bars {
+		row := OhlcBar{
+			Date: b.TradeTime.Format("2006-01-02"),
+		}
+		if b.Open.Valid {
+			row.Open = b.Open.Decimal.InexactFloat64()
+		}
+		if b.High.Valid {
+			row.High = b.High.Decimal.InexactFloat64()
+		}
+		if b.Low.Valid {
+			row.Low = b.Low.Decimal.InexactFloat64()
+		}
+		if b.Close.Valid {
+			row.Close = b.Close.Decimal.InexactFloat64()
+		}
+		if b.Vol.Valid {
+			row.Vol = b.Vol.Decimal.InexactFloat64()
+		}
+		out = append(out, row)
+	}
+	return out
 }

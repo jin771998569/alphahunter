@@ -56,6 +56,15 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '决策详情' },
   },
   {
+    // Phase G11.5: tech-analysis K-line + indicators page. Distinct
+    // from /analyses (LLM dashboard) and /analyses/:id (LLM report
+    // detail) — this one shows the pure indicator pipeline output.
+    path: '/analysis/:ts_code',
+    name: 'tech-analysis',
+    component: () => import('@/views/TechAnalysisView.vue'),
+    meta: { title: '技术分析' },
+  },
+  {
     path: '/agent',
     name: 'agent',
     component: () => import('@/views/AgentChatView.vue'),
