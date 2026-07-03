@@ -78,6 +78,8 @@ func strategyFor(id string) (backtest.Strategy, error) {
 		return backtest.NewKDJStrategy(9), nil
 	case model.StrategyBOLlBreakout:
 		return backtest.NewBOLLStrategy(20, 2), nil
+	case model.StrategyG11Signal:
+		return NewG11SignalStrategy(5, 20), nil
 	default:
 		return nil, fmt.Errorf("unknown strategy: %s", id)
 	}
