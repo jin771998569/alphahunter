@@ -78,6 +78,11 @@ var (
 	// service could not be wired (db or marketSvc unavailable).
 	AH_TECH_SVC *service.TechAnalysisService
 
+	// AH_BACKTEST_SVC is the backtesting service (Phase G12.3).
+	// Built in initialize/backtest_manager.go. nil when db or
+	// marketSvc aren't available.
+	AH_BACKTEST_SVC *service.BacktestService
+
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.
 	AH_SCHED *core.Scheduler

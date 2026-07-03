@@ -59,6 +59,8 @@ func main() {
 	// Tech analysis service (Phase G11.4). Depends on DB + MarketService;
 	// no LLM dependency so it's always wired when those two are up.
 	initialize.InitTechAnalysisService()
+	// Backtest service (Phase G12.3). Depends on DB + MarketService.
+	initialize.InitBacktestService()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone.
@@ -78,6 +80,8 @@ func main() {
 		&model.AgentConversation{},
 		// Technical analysis (G11.4)
 		&model.TechAnalysisResult{}, &model.SignalPoint{},
+		// Backtest (G12.3)
+		&model.BacktestRun{}, &model.BacktestTrade{},
 	)
 	if migrateErr != nil {
 		global.AH_LOG.Fatal("automigrate failed", zap.Error(migrateErr))

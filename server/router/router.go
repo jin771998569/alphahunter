@@ -66,6 +66,12 @@ func InitRouter() *gin.Engine {
 		// structured indicators + signals + patterns without an LLM.
 		apiV1.GET("/analysis/:ts_code", v1.GetTechAnalysisHandler)
 		apiV1.POST("/analysis/batch", v1.PostBatchTechAnalysisHandler)
+
+		// Backtest (Phase G12.3). Reads global.AH_BACKTEST_SVC.
+		apiV1.GET("/backtest/strategies", v1.ListBacktestStrategiesHandler)
+		apiV1.POST("/backtest/run", v1.RunBacktestHandler)
+		apiV1.GET("/backtest/runs", v1.ListBacktestRunsHandler)
+		apiV1.GET("/backtest/runs/:id", v1.GetBacktestRunHandler)
 	}
 
 	return r
