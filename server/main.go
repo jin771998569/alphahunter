@@ -56,6 +56,9 @@ func main() {
 	// Agent chat service (Phase G10.9). Same dependencies as
 	// AnalysisService (LLM + DB + optional market).
 	initialize.InitAgentService()
+	// Tech analysis service (Phase G11.4). Depends on DB + MarketService;
+	// no LLM dependency so it's always wired when those two are up.
+	initialize.InitTechAnalysisService()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone.
@@ -73,6 +76,8 @@ func main() {
 		&model.AnalysisReport{},
 		// Agent chat (G10.9)
 		&model.AgentConversation{},
+		// Technical analysis (G11.4)
+		&model.TechAnalysisResult{}, &model.SignalPoint{},
 	)
 	if migrateErr != nil {
 		global.AH_LOG.Fatal("automigrate failed", zap.Error(migrateErr))

@@ -73,6 +73,11 @@ var (
 	// providers are disabled.
 	AH_AGENT_SVC *agent.Service
 
+	// AH_TECH_SVC is the technical-analysis service (Phase G11.4).
+	// Built in initialize/tech_analysis_manager.go. nil if the
+	// service could not be wired (db or marketSvc unavailable).
+	AH_TECH_SVC *service.TechAnalysisService
+
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.
 	AH_SCHED *core.Scheduler

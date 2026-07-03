@@ -59,6 +59,13 @@ func InitRouter() *gin.Engine {
 		apiV1.POST("/agent/chat", v1.AgentChatHandler)
 		apiV1.GET("/agent", v1.ListAgentConversationsHandler)
 		apiV1.GET("/agent/:id", v1.GetAgentConversationHandler)
+
+		// Technical analysis (Phase G11.4). Reads global.AH_TECH_SVC.
+		// Distinct from /analyses (the LLM dashboard service) —
+		// these endpoints run the pure indicator pipeline and return
+		// structured indicators + signals + patterns without an LLM.
+		apiV1.GET("/analysis/:ts_code", v1.GetTechAnalysisHandler)
+		apiV1.POST("/analysis/batch", v1.PostBatchTechAnalysisHandler)
 	}
 
 	return r
