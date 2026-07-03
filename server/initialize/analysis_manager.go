@@ -1,6 +1,8 @@
 package initialize
 
 import (
+	"go.uber.org/zap"
+
 	"alphahunter/global"
 	"alphahunter/service"
 )
@@ -10,7 +12,8 @@ import (
 // are enabled in config, and any analysis call would fail anyway.
 //
 // Call order: AFTER InitSourceManager (so MarketService is available)
-// and AFTER InitLLMManager (so the LLM Manager is available).
+// and AFTER InitLLMManager (so the LLM Manager is available) and
+// AFTER InitTechAnalysisService (Phase G11.6, optional dep).
 //
 // Failure mode: missing dependencies panic at boot. We don't want a
 // half-wired app where the first POST /analyses request blows up far
@@ -25,9 +28,12 @@ func InitAnalysisService() *service.AnalysisService {
 		global.AH_LLM_MGR,
 		global.AH_MARKET_SVC,
 		global.AH_NEWS_AGG, // Phase G10.6
+		global.AH_TECH_SVC, // Phase G11.6 (optional; nil-safe)
 		global.AH_LOG,
 	)
 	global.AH_ANALYSIS_SVC = svc
-	global.AH_LOG.Info("analysis service wired")
+	global.AH_LOG.Info("analysis service wired",
+		zap.Bool("tech_analysis", global.AH_TECH_SVC != nil),
+	)
 	return svc
 }

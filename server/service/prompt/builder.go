@@ -67,6 +67,36 @@ type AnalysisContext struct {
 	Indicators  map[string]float64 `json:"indicators,omitempty"`  // MA20 / RSI / etc.
 	Fundamentals *Fundamentals     `json:"fundamentals,omitempty"`
 	News        []NewsItem         `json:"news,omitempty"`
+	// TechAnalysis (Phase G11.6) is the slim view of the G11
+	// technical-analysis pipeline — composite score, recommendation,
+	// recent indicator values, signals, and patterns. The LLM should
+	// weight this heavily when present since it captures objective
+	// market structure that prose prompts can't easily express.
+	TechAnalysis *TechAnalysisPayload `json:"tech_analysis,omitempty"`
+}
+
+// TechAnalysisPayload is the prompt-side shape of the G11.4
+// TechAnalysisResult. Deliberately slimmer than the API response —
+// we ship only what helps the LLM reason (last-bar indicator
+// values + the trailing-window signal/pattern list), not the full
+// 60-bar indicator series that would blow the token budget.
+type TechAnalysisPayload struct {
+	CompositeScore float64            `json:"composite_score"`   // -100..+100
+	Recommendation string             `json:"recommendation"`    // buy / hold / sell
+	LastIndicators map[string]float64 `json:"last_indicators"`   // MA5/MA10/MA20/MACD DIF/DEA/HIST/KDJ K/D/J/RSI/BOLL mid/up/dn
+	Signals        []TechSignalItem   `json:"signals,omitempty"` // trailing-window indicator signals
+	Patterns       []TechSignalItem   `json:"patterns,omitempty"` // trailing-window chart patterns
+}
+
+// TechSignalItem is one signal or pattern entry passed to the LLM.
+// Mirrors the SignalSummary struct on the API side minus the source
+// tag (the field is denormalized into a separate slice on the LLM
+// payload so the model doesn't have to filter).
+type TechSignalItem struct {
+	Type      string  `json:"type"`
+	Direction string  `json:"direction"` // bullish / bearish / neutral
+	Strength  float64 `json:"strength"`  // 0..1
+	Note      string  `json:"note,omitempty"`
 }
 
 // QuoteSnapshot is a slim view used inside the prompt (we don't want

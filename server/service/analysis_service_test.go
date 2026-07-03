@@ -40,7 +40,7 @@ func newAnalysisSvc(t *testing.T, mock *llm.MockProvider) (*service.AnalysisServ
 	if err != nil {
 		t.Fatalf("mgr: %v", err)
 	}
-	return service.NewAnalysisService(db, mgr, nil, nil, nil), db
+	return service.NewAnalysisService(db, mgr, nil, nil, nil, nil), db
 }
 
 // ---- Analyze happy path ----
@@ -195,8 +195,8 @@ func TestList_FilterByStatus(t *testing.T) {
 	mgrSuccess, _ := llm.NewManagerFromProviders([]llm.Provider{successMock}, "mock", nil)
 	mgrFail, _ := llm.NewManagerFromProviders([]llm.Provider{failMock}, "mock", nil)
 
-	svcOk := service.NewAnalysisService(db, mgrSuccess, nil, nil, nil)
-	svcFail := service.NewAnalysisService(db, mgrFail, nil, nil, nil)
+	svcOk := service.NewAnalysisService(db, mgrSuccess, nil, nil, nil, nil)
+	svcFail := service.NewAnalysisService(db, mgrFail, nil, nil, nil, nil)
 
 	for i := 0; i < 2; i++ {
 		_, _ = svcOk.Analyze(context.Background(), service.AnalyzeRequest{TSCode: "A"})

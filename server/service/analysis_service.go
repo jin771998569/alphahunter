@@ -36,8 +36,9 @@ import (
 type AnalysisService struct {
 	db   *gorm.DB
 	llm  *llm.Manager
-	mkt  *MarketService // for context (quote / kline / etc.) — nullable
-	news NewsProvider   // injected; stubbed in tests
+	mkt  *MarketService          // for context (quote / kline / etc.) — nullable
+	news NewsProvider            // injected; stubbed in tests
+	tech *TechAnalysisService    // for the G11.6 prompt injection — nullable
 	log  *zap.Logger
 }
 
@@ -48,9 +49,18 @@ type NewsProvider interface {
 	RecentNews(ctx context.Context, tsCode string, since time.Time, limit int) ([]prompt.NewsItem, error)
 }
 
-// NewAnalysisService wires the service. db / llm are required; mkt
-// and news may be nil (calls degrade gracefully — empty context).
-func NewAnalysisService(db *gorm.DB, llmMgr *llm.Manager, mkt *MarketService, news NewsProvider, log *zap.Logger) *AnalysisService {
+// NewAnalysisService wires the service. db / llm are required; mkt,
+// news, and tech may be nil (calls degrade gracefully — empty
+// context). The tech dependency is the G11.6 add: when present, the
+// LLM prompt includes structured indicator signals + patterns.
+func NewAnalysisService(
+	db *gorm.DB,
+	llmMgr *llm.Manager,
+	mkt *MarketService,
+	news NewsProvider,
+	tech *TechAnalysisService,
+	log *zap.Logger,
+) *AnalysisService {
 	if db == nil {
 		panic("service.AnalysisService: db is required")
 	}
@@ -60,7 +70,7 @@ func NewAnalysisService(db *gorm.DB, llmMgr *llm.Manager, mkt *MarketService, ne
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &AnalysisService{db: db, llm: llmMgr, mkt: mkt, news: news, log: log}
+	return &AnalysisService{db: db, llm: llmMgr, mkt: mkt, news: news, tech: tech, log: log}
 }
 
 // AnalyzeRequest is the input to Analyze.
@@ -274,6 +284,25 @@ func (s *AnalysisService) buildContext(ctx context.Context, req AnalyzeRequest) 
 			s.log.Warn("news fetch failed; continuing without", zap.Error(err))
 		}
 	}
+
+	// tech analysis (G11.6). Runs the G11 indicator pipeline and
+	// injects a slim payload (last-bar indicators + signals +
+	// patterns) into the prompt. Optional — when s.tech is nil we
+	// skip this section entirely and the LLM only sees the raw kline.
+	if s.tech != nil {
+		techResult, terr := s.tech.Analyze(ctx, TechAnalyzeRequest{
+			TSCode: req.TSCode,
+			Days:   req.LookbackDays,
+		})
+		if terr != nil {
+			s.log.Warn("tech analysis fetch failed; continuing without",
+				zap.String("ts_code", req.TSCode),
+				zap.Error(terr))
+		} else {
+			out.TechAnalysis = ToTechAnalysisPayload(techResult)
+		}
+	}
+
 	return out
 }
 
