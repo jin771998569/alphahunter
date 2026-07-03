@@ -40,7 +40,7 @@ export interface QuoteListResp {
 }
 
 export async function fetchRealtime(codes: string[]): Promise<QuoteListResp> {
-  return get<QuoteListResp>('/v1/market/realtime', {
+  return get<QuoteListResp>('/v1/stocks/quote', {
     params: { codes: codes.join(',') },
   })
 }
@@ -61,7 +61,7 @@ export interface IndexListResp {
 }
 
 export async function fetchIndices(market?: string): Promise<IndexListResp> {
-  return get<IndexListResp>('/v1/market/indices', {
+  return get<IndexListResp>('/v1/indices', {
     params: market ? { market } : undefined,
   })
 }
@@ -78,7 +78,7 @@ export interface IndustryListResp {
 }
 
 export async function fetchSectors(level?: number): Promise<IndustryListResp> {
-  return get<IndustryListResp>('/v1/market/sectors', {
+  return get<IndustryListResp>('/v1/industries', {
     params: level != null ? { level } : undefined,
   })
 }
