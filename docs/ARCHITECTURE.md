@@ -1,8 +1,9 @@
-# alphahunter · 架构设计 v1.0
+# alphahunter · 架构设计 v2.0
 
 > 项目代号：`alphahunter`
-> 文档版本：v1.0
+> 文档版本：v2.0（Go era）
 > 适用人群：项目 owner / 后续协作者 / AI 编码 agent
+> 上一版本：[v1.0 Python era（已 archive）](#附录-v10-python-era-归档) —— 历史快照，跟当前代码已脱钩，请勿参考实现细节
 
 ---
 
@@ -11,12 +12,12 @@
 - §1 项目定位
 - §2 技术栈选型（带理由）
 - §3 系统架构图
-- §4 项目目录结构
-- §5 数据库 Schema（MySQL 核心表）
+- §4 项目目录结构（Go era 实际布局）
+- §5 数据库 Schema（24 张表）
 - §6 核心模块设计
-- §7 API 设计
+- §7 API 设计（Gin v1 实际路由）
 - §8 性能 / 安全
-- §9 实施路线图（分块迭代）
+- §9 实施路线图（G0-G12 已完成，G13+ TBD）
 - §10 风险 & 待确认事项
 - §11 交付物 & 文档链接
 
@@ -24,22 +25,25 @@
 
 ## 1. 项目定位
 
-| 维度       | 定位                                                     |
-| ---------- | -------------------------------------------------------- |
-| 类型       | **个人量化研究 + 投研辅助系统**（B 端量化平台、交易执行不在首期） |
-| 核心能力   | 数据采集、行业分析、AI 预测、回测、可视化、报告生成      |
-| 数据范围   | A 股为主，港股/美股/ETF/指数作扩展                       |
-| 用户       | 项目 owner 本人（个人研究）+ 后续可对外开放             |
+| 维度       | 定位                                                                  |
+| ---------- | --------------------------------------------------------------------- |
+| 类型       | **个人量化研究 + 投研辅助系统**（B 端量化平台、交易执行不在首期）      |
+| 核心能力   | 数据采集 · 行情分析 · AI 决策仪表盘 · Agent 策略问股 · 回测 · 多通道推送 |
+| 数据范围   | A 股为主，港股 / 美股 / ETF / 指数作扩展                              |
+| 用户       | 项目 owner 本人（个人研究）+ 后续可对外开放                          |
 
 **核心功能（首期）**：
-1. A 股全市场行情采集（实时 + 历史）
+1. A 股全市场行情采集（实时 + 历史，akshare 主 / tushare 备）
 2. 个股技术面 + 基本面综合分析
 3. 行业 / 板块分析
-4. AI 涨跌预测（短期 + 中期）
-5. 自选股 + 投资组合跟踪
-6. 策略回测
+4. LLM 驱动的 AI 决策仪表盘（评分 / 建议 / 趋势 / 风险 / 催化 / 操作清单）
+5. Agent 策略问股（6 策略模板 + 多轮对话持久化）
+6. 策略回测（事件驱动引擎 + 信号驱动策略）
+7. 自选股 + 投资组合跟踪（JWT 鉴权）
+8. 多通道推送（企微 / 飞书 / Telegram / Discord / Slack / Email）
+9. 零成本定时（GitHub Actions 公开仓库免费触发）
 
-**显式不在首期**：实盘交易接口（监管 + 合规复杂）、多账户、社交化、新闻舆情深度爬取。
+**显式不在首期**：实盘交易接口（监管 + 合规复杂）、多账户、社交化。
 
 ---
 
@@ -47,51 +51,48 @@
 
 ### 2.1 后端
 
-| 组件        | 选型                                                  | 理由                                                |
-| ----------- | ----------------------------------------------------- | --------------------------------------------------- |
-| 语言        | **Python 3.14**                                       | 项目已用                                            |
-| Web 框架    | **FastAPI**                                           | 异步高性能，自动 OpenAPI 文档                       |
-| ORM         | **SQLAlchemy 2.0（async）**                           | 项目已用                                            |
-| 迁移        | **alembic**                                           | 项目已用                                            |
-| 验证        | **Pydantic v2**                                       | 项目已用                                            |
-| 数据库      | **MySQL 8.0**                                         | 显式要求                                            |
-| 缓存        | **Redis 7**                                           | 行情快照 / 热点缓存 / 限流计数                     |
-| 任务调度    | **APScheduler 3.x**（轻量，首选）+ 预留 Celery 升级路径 | 单一服务起步，避免引入消息队列                      |
-| 数据源 SDK  | **akshare**（主）+ **tushare pro**（备）              | akshare 免费中文活跃；tushare 积分制更稳定         |
-| 实时推送    | **WebSocket**（FastAPI 原生 + 前端 ws）               | 行情实时性                                          |
-| AI / ML     | **scikit-learn**（基线 RF/XGB）+ **PyTorch**（LSTM/Transformer 进阶）<br>+ **pandas-ta**（技术指标库） | 分层：先用 sklearn 出活，PyTorch 做长期             |
-| LLM 增强    | **Mavis skill**（stock-investment-advisor / stock-financial-analysis） | 行业分析 + 报告生成，**不引入 LLM API 依赖**       |
-| 日志        | **loguru**                                            | 比 stdlib 简单                                      |
-| 配置        | **pydantic-settings**                                 | 类型安全，跟 FastAPI 一致                          |
-| HTTP 客户端 | **httpx**（async）                                    | 跟 FastAPI 异步一致                                 |
-| 测试        | **pytest + pytest-asyncio + httpx AsyncClient**       | 项目已用                                            |
-| 依赖管理    | **uv**（推荐）或 poetry                               | 2025 后 GitHub 增长最快的 Python 包管理器           |
+| 组件        | 选型                                                          | 理由                                                |
+| ----------- | ------------------------------------------------------------- | --------------------------------------------------- |
+| 语言        | **Go 1.22+**                                                  | 单二进制部署、高并发、静态类型安全                  |
+| Web 框架    | **Gin**（`github.com/gin-gonic/gin`）                          | 性能稳、生态熟、中间件链清晰                        |
+| ORM         | **GORM v2**（`gorm.io/gorm` + `gorm.io/driver/mysql`）         | AutoMigrate 友好、Hook 机制便于横切关注点           |
+| 配置        | **Viper**（`github.com/spf13/viper`）                          | YAML + env 双层覆盖（`config.local.yaml` gitignored） |
+| 日志        | **Zap**（`go.uber.org/zap`）                                   | 零分配、dev 期 console / prod 期 JSON 双模式       |
+| 缓存        | **go-redis v9**（`github.com/redis/go-redis/v9`）              | 行情快照 / 限流 / 热点缓存                          |
+| 任务调度    | **robfig/cron v3**                                             | 替代 Python 时代的 APScheduler；同步接口 + EntryID  |
+| HTTP 客户端 | **`net/http`** + 自封装 `source/akshare/client.go`            | 不绑死第三方 SDK，方便加超时 / 重试 / mock          |
+| 测试        | **`testing`** + `github.com/stretchr/testify`                 | 标准库 + 断言库足够；不引入 ginkgo / gomega         |
+| 依赖管理    | **go modules**                                                | Go 1.16+ 官方方案                                   |
+| 构建        | **Makefile** → `make build` → `./bin/alphahunter`             | 静态二进制，单文件部署                              |
+
+**已踩的坑**（细节见 [`docs/GOTCHAS.md`](./GOTCHAS.md)）：
+- GORM v2 zero-value 字段在 `Create()` 时会跳过 `default:X` tag → 历史 G4.2 `stock.is_active` 已命中
+- `analysis_reports.dashboard` 是 `type:json` 列，MySQL 8 strict mode 拒 `''` → 初始化要 `'{}'`
+- Vite dev proxy 默认指向 `:8000`（Python 时代遗留），Go 时代必须改 `:8888`
 
 ### 2.2 前端
 
 | 组件         | 选型                                                          | 理由                                        |
 | ------------ | ------------------------------------------------------------- | ------------------------------------------- |
-| 框架         | **Vue 3.5+ + TypeScript 5.x + Vite 6**                        | 项目已用                                    |
-| 状态管理     | **Pinia**                                                     | 项目已用                                    |
-| 路由         | **Vue Router 4**                                              | 标配                                        |
-| HTTP         | **Axios**（拦截器统一错误处理）                               | 业界标准                                    |
-| 实时         | **原生 WebSocket**（封装 composable）                         | 不引 socket.io 增加复杂度                  |
-| UI 库        | **Element Plus**（管理后台风格）                              | 生态最熟，跟 aiops-guard 一致              |
-| 图表         | **ECharts 5 + vue-echarts**                                   | 股票标配，K线 / 行业饼图 / 热力图全能      |
-| K 线         | **ECharts candlestick**（统一栈），KLineChart 作为备选         | 跟 ECharts 统一栈优先                      |
-| 工具         | **VueUse** + **dayjs** + **@vueuse/core**                     | 标配                                        |
-| 测试         | **vitest + @vue/test-utils**                                  | 项目已用                                    |
-| 类型检查     | **vue-tsc**                                                   | 项目已用                                    |
+| 框架         | **Vue 3.5+ + TypeScript 5.x + Vite 6**                        | 单文件组件 + 强类型 + 秒级 HMR             |
+| 状态管理     | **Pinia**                                                     | 替代 Vuex；TypeScript 友好                  |
+| 路由         | **Vue Router 4**                                              | 标配，13 条核心路由                         |
+| HTTP         | **Axios**（拦截器统一错误处理）                               | 业界标准；`src/api/http.ts` 单实例          |
+| UI 库        | **Element Plus**（按需自动注册）                              | 管理后台风格；走 `unplugin-vue-components` |
+| 图表         | **ECharts 5 + vue-echarts**                                   | 股票标配；K 线 / 净值曲线 / 热力图全能     |
+| 测试         | **vitest + @vue/test-utils + jsdom**                          | 与 Vite 共配置；`vitest.config.ts` 独立不 merge vite 插件 |
+| 类型检查     | **vue-tsc**                                                   | `npm run type-check` 全量检查              |
 
 ### 2.3 基础设施
 
 | 组件       | 选型                                |
 | ---------- | ----------------------------------- |
-| 部署       | Docker + docker-compose（首期）     |
-| 反向代理   | Nginx                               |
-| 监控       | Prometheus + Grafana（中期加）      |
-| 版本控制   | Git（worktree 分支隔离）            |
-| CI         | GitHub Actions（可选）              |
+| 部署       | Docker + docker-compose（多 profile） |
+| 反向代理   | Nginx（前端镜像内）                 |
+| CI         | GitHub Actions（`.github/workflows/ci.yml`） |
+| 零成本调度 | GitHub Actions（`.github/workflows/daily-analysis.yml`） |
+| 版本控制   | Git + worktree（`<repo>/.worktrees/<branch>/`） |
+| 数据库     | MySQL 8.0（生产 / docker） / SQLite（本地 dev / 单测） |
 
 ---
 
@@ -101,630 +102,514 @@
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│                    Frontend (Vue 3 + TS)                          │
-│   ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐         │
-│   │ 行情看板  │  │ 个股分析  │  │ 行业分析  │  │ 策略回测  │         │
-│   └─────┬────┘  └─────┬────┘  └─────┬────┘  └─────┬────┘         │
-│         │ HTTP/REST   │             │             │              │
-│         │ WebSocket   │             │             │              │
-└─────────┼─────────────┼─────────────┼─────────────┼───────────────┘
-          │             │             │             │
-          ▼             ▼             ▼             ▼
+│                   Frontend (Vue 3 + TS)                          │
+│  Dashboard · StockDetail · Industry · Forecast · Financial       │
+│  Portfolio · Backtest · Analyses · TechAnalysis · AgentChat      │
+│      │ HTTP/REST (axios)                                          │
+└──────┼───────────────────────────────────────────────────────────┘
+       │
+       ▼
 ┌──────────────────────────────────────────────────────────────────┐
-│                     FastAPI Application                           │
-│  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐   │
-│  │ Auth    │ │Market   │ │Analysis │ │Forecast │ │Portfolio│   │
-│  │ Module  │ │ Module  │ │ Module  │ │ Module  │ │ Module  │   │
-│  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └─────────┘   │
-│                                                                   │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │              Domain Services (业务逻辑层)                    │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│  ┌──────────────┐  ┌──────────────┐  ┌─────────────────────┐    │
-│  │ Data Ingest  │  │ Scheduler    │  │ AI/ML Pipeline      │    │
-│  │ Service      │  │ (APScheduler)│  │ (sklearn + PyTorch) │    │
-│  └──────┬───────┘  └──────┬───────┘  └──────────┬──────────┘    │
-└─────────┼─────────────────┼─────────────────────┼───────────────┘
-          │                 │                     │
-          ▼                 ▼                     ▼
-┌──────────────────┐ ┌──────────────┐ ┌──────────────────────────┐
-│ External APIs    │ │   Redis      │ │   Model Artifacts        │
-│ - akshare        │ │  - 行情快照  │ │   (model_registry/)      │
-│ - tushare pro    │ │  - 热点缓存  │ │                          │
-│                  │ │  - 限流计数  │ │                          │
-└──────────────────┘ └──────┬───────┘ └──────────────────────────┘
-                            │
-                            ▼
-                  ┌──────────────────┐
-                  │     MySQL 8.0    │
-                  │  - 元数据         │
-                  │  - K线历史        │
-                  │  - 财务数据       │
-                  │  - 预测结果       │
-                  │  - 任务日志       │
-                  └──────────────────┘
+│              Gin HTTP Server  (:8888, mode 走 config)             │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │  Middleware: ZapLogger → Recovery → Cors                 │   │
+│  └──────────────────────────────────────────────────────────┘   │
+│  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐    │
+│  │ /health │ │ market  │ │ analysis│ │ agent   │ │ backtest│    │
+│  │ /stock  │ │ /system │ │  (LLM)  │ │  (LLM)  │ │         │    │
+│  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └─────────┘    │
+└──────┬───────────────────────────────────────────────────────────┘
+       │ 读 / 写
+       ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                  Service Layer (业务编排)                          │
+│  MarketService · AnalysisService · AgentService                   │
+│  TechAnalysisService · BacktestService · NewsAggregator           │
+└──────┬──────────────┬─────────────────┬─────────────────┬────────┘
+       │              │                 │                 │
+       ▼              ▼                 ▼                 ▼
+┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+│ GORM DB      │ │ Source Mgr   │ │ LLM Mgr      │ │ Notify Mgr   │
+│ (MySQL/SQLite│ │ akshare/tush │ │ Mock/OpenAI  │ │ wechat/feishu│
+│  AutoMigrate)│ │ are/news     │ │ compatible   │ │ /tg/disc/sl  │
+│ 24 张表      │ │              │ │              │ │ /email       │
+└──────────────┘ └──────┬───────┘ └──────────────┘ └──────────────┘
+                        │
+                        ▼
+              ┌──────────────────┐
+              │  Scheduler       │
+              │  robfig/cron     │
+              │  + 7 jobs        │
+              │  + JobLog 表     │
+              └──────────────────┘
+                        │
+                        ▼
+                ┌──────────────────┐
+                │  Redis (可选)    │
+                │  - 行情快照       │
+                │  - 限流计数       │
+                └──────────────────┘
 ```
 
-### 3.2 数据流
-
-**实时数据流**：
-```
-akshare/tdx → 采集 Worker (asyncio) → Redis Pub/Sub
-                                    → FastAPI WebSocket → Frontend
-```
-
-**离线数据流**：
-```
-akshare → APScheduler(每日 15:30 收盘后) → MySQL → 特征工程 → ML 训练 → 模型产物
-```
-
-**预测流**：
-```
-用户请求 → FastAPI → 拉取实时行情 + 历史特征 → 模型推理 → 返回预测 + 解释
-```
-
----
-
-## 4. 项目目录结构
+### 3.2 启动顺序（`server/main.go`）
 
 ```
-alphahunter/                          # 项目根
-├── backend/                          # Python 后端
-│   ├── src/
-│   │   └── alphahunter/              # 主包（避免 import 冲突）
-│   │       ├── main.py               # FastAPI 入口
-│   │       ├── config.py             # pydantic-settings
-│   │       ├── core/                 # 基础设施
-│   │       │   ├── db.py             # SQLAlchemy async engine
-│   │       │   ├── redis.py          # Redis client
-│   │       │   ├── scheduler.py      # APScheduler
-│   │       │   ├── logging.py
-│   │       │   └── exceptions.py
-│   │       ├── models/               # SQLAlchemy ORM
-│   │       │   ├── base.py
-│   │       │   ├── stock.py          # 股票元数据
-│   │       │   ├── kline.py          # K 线
-│   │       │   ├── financial.py      # 财务
-│   │       │   ├── industry.py       # 行业
-│   │       │   ├── prediction.py     # 预测
-│   │       │   ├── portfolio.py      # 组合
-│   │       │   └── user.py           # 用户
-│   │       ├── schemas/              # Pydantic v2 schemas
-│   │       │   ├── stock.py
-│   │       │   ├── kline.py
-│   │       │   └── ...
-│   │       ├── api/                  # FastAPI 路由
-│   │       │   ├── v1/
-│   │       │   │   ├── auth.py
-│   │       │   │   ├── market.py
-│   │       │   │   ├── stock.py
-│   │       │   │   ├── analysis.py
-│   │       │   │   ├── forecast.py
-│   │       │   │   ├── portfolio.py
-│   │       │   │   └── backtest.py
-│   │       │   └── ws/
-│   │       │       └── market.py     # WebSocket
-│   │       ├── services/             # 业务服务
-│   │       │   ├── ingest/           # 数据采集
-│   │       │   │   ├── akshare_client.py
-│   │       │   │   ├── tushare_client.py
-│   │       │   │   └── sync_tasks.py
-│   │       │   ├── market/           # 行情服务
-│   │       │   ├── analysis/         # 分析服务
-│   │       │   │   ├── technical.py
-│   │       │   │   ├── fundamental.py
-│   │       │   │   └── industry.py
-│   │       │   ├── forecast/         # 预测服务
-│   │       │   │   ├── features.py
-│   │       │   │   ├── models/
-│   │       │   │   │   ├── baseline_rf.py
-│   │       │   │   │   └── lstm.py
-│   │       │   │   └── inference.py
-│   │       │   ├── backtest/         # 回测
-│   │       │   └── llm/              # LLM 增强
-│   │       │       └── advisor.py    # 调 stock-* skills
-│   │       └── utils/
-│   ├── alembic/                      # 数据库迁移
-│   │   ├── env.py
-│   │   └── versions/
-│   ├── tests/                        # pytest
-│   │   ├── conftest.py
-│   │   ├── test_api/
-│   │   ├── test_services/
-│   │   └── test_models/
-│   ├── scripts/                      # 运维脚本
-│   │   ├── init_db.py
-│   │   └── backfill_history.py
-│   ├── pyproject.toml                # 用 uv
-│   ├── .env.example
-│   └── README.md
-│
-├── frontend/                         # Vue 3 前端
-│   ├── src/
-│   │   ├── main.ts
-│   │   ├── App.vue
-│   │   ├── api/                      # Axios 封装
-│   │   │   ├── http.ts
-│   │   │   ├── market.ts
-│   │   │   └── ...
-│   │   ├── stores/                   # Pinia
-│   │   │   ├── auth.ts
-│   │   │   ├── market.ts
-│   │   │   └── watchlist.ts
-│   │   ├── composables/              # 组合式函数
-│   │   │   ├── useWebSocket.ts
-│   │   │   └── useChart.ts
-│   │   ├── views/
-│   │   │   ├── DashboardView.vue
-│   │   │   ├── StockDetailView.vue
-│   │   │   ├── IndustryView.vue
-│   │   │   ├── ForecastView.vue
-│   │   │   ├── PortfolioView.vue
-│   │   │   └── BacktestView.vue
-│   │   ├── components/
-│   │   │   ├── KLineChart.vue
-│   │   │   ├── IndustryPie.vue
-│   │   │   ├── PredictionCard.vue
-│   │   │   └── ...
-│   │   ├── router/
-│   │   ├── types/                    # TS 类型
-│   │   └── utils/
-│   ├── package.json
-│   ├── vite.config.ts
-│   ├── tsconfig.json
-│   └── index.html
-│
-├── docker/                           # Docker 配置
-│   ├── backend.Dockerfile
-│   ├── frontend.Dockerfile
-│   ├── nginx.conf
-│   └── docker-compose.yml
-│
-├── docs/                             # 项目文档
-│   ├── ARCHITECTURE.md               # 本文档
-│   ├── API.md
-│   ├── DATA-SOURCES.md
-│   └── RUNBOOK.md
-│
-├── .gitignore
-├── .editorconfig
-├── README.md
-└── LICENSE
+InitConfig → InitLogger → InitGorm → InitRedis
+   → InitSourceManager
+   → InitLLMManager → InitNews → InitNotify
+   → InitAnalysisService → InitAgentService
+   → InitTechAnalysisService → InitBacktestService
+   → AutoMigrate(13 张主表)
+   → InitRouter
+   → [optional] InitScheduler + Start + WarmupOnStart
+   → http.ListenAndServe(:8888) + SIGINT/SIGTERM graceful drain (5s)
+```
+
+每个 `Init*` 函数：
+- 读 `global.AH_CONFIG` 决定是否启用 / 走哪个 provider
+- 把构造好的实例挂到 `global.AH_*` 单例上
+- 失败用 `global.AH_LOG.Fatal` 直接退出（无 fallback）
+
+### 3.3 数据流
+
+**离线同步流**（scheduler 触发）：
+```
+robfig/cron tick → jobs/*.go → source.Manager.FetchXxx()
+  → GORM.Create/Upsert → job_log 表 → [optional] Notify
+```
+
+**读路径流**（HTTP 触发）：
+```
+Gin handler → service.XxxService → GORM DB-first
+  → [optional] on cache miss: source.Manager.FetchXxx() + 回写 DB
+  → JSON response
+```
+
+**LLM 决策流**（user 触发 / cron daily-analysis 触发）：
+```
+trigger → AnalysisService.CreateReport
+  → 拉行情 + K 线 + 技术指标 + 新闻 + 财务
+  → service/prompt/builder.go 拼 prompt
+  → LLM Manager.Call (Mock 或 OpenAI-compatible)
+  → 解析 → analysis_reports 表 → 推送 Notify channels
 ```
 
 ---
 
-## 5. 数据库 Schema（MySQL 核心表）
+## 4. 项目目录结构（Go era 实际布局）
 
-> 主键策略：**自增 BIGINT** + 业务唯一键（`ts_code`）联合唯一约束
-> 时间字段：**DATETIME(3)** 毫秒精度，K 线用 **DATE**（按天）
-> 字符集：**utf8mb4 / utf8mb4_0900_ai_ci**
-
-### 5.1 元数据表
-
-```sql
--- 股票基础信息
-CREATE TABLE stock (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL UNIQUE COMMENT 'Tushare 代码，如 600519.SH',
-  symbol          VARCHAR(8)  NOT NULL COMMENT '数字代码',
-  name            VARCHAR(64) NOT NULL COMMENT '股票名称',
-  industry        VARCHAR(64)          COMMENT '所属行业（申万/中信）',
-  industry_code   VARCHAR(32)          COMMENT '行业代码',
-  market          ENUM('SH','SZ','BJ','HK','US') NOT NULL,
-  list_date       DATE                 COMMENT '上市日期',
-  delist_date     DATE                 COMMENT '退市日期',
-  is_active       TINYINT(1) DEFAULT 1,
-  extra           JSON                 COMMENT 'akshare 扩展字段',
-  created_at      DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at      DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  INDEX idx_industry (industry_code),
-  INDEX idx_market (market, is_active)
-) ENGINE=InnoDB COMMENT='股票元数据';
-
--- 行业分类（申万二级）
-CREATE TABLE industry (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  code            VARCHAR(32) NOT NULL UNIQUE,
-  name            VARCHAR(64) NOT NULL,
-  level           TINYINT     NOT NULL COMMENT '1=一级 2=二级 3=三级',
-  parent_code     VARCHAR(32)          COMMENT '父级行业',
-  INDEX idx_parent (parent_code)
-) ENGINE=InnoDB COMMENT='行业分类';
-
--- 指数基础信息
-CREATE TABLE index_basic (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL UNIQUE,
-  name            VARCHAR(64) NOT NULL,
-  market          VARCHAR(8),
-  publisher       VARCHAR(32) COMMENT '发布方：中证/申万/国证',
-  category        VARCHAR(32) COMMENT '指数类别',
-  list_date       DATE,
-  is_active       TINYINT(1) DEFAULT 1
-) ENGINE=InnoDB;
+```
+alphahunter/
+├── server/                        # Go 1.22+ · Gin + GORM + Viper + Zap + robfig/cron
+│   ├── main.go                    # 入口：按依赖顺序调用 initialize/*
+│   ├── api/v1/                    # HTTP handler 层（11 个文件 + 2 个 test）
+│   │   ├── market.go              # /stocks /stocks/:code /kline /quote /indices /industries
+│   │   ├── analysis.go            # /analyses (LLM dashboard)
+│   │   ├── analysis_tech.go       # /analysis/:ts_code + /analysis/batch (G11)
+│   │   ├── agent.go               # /agent/* (G10.9)
+│   │   ├── backtest.go            # /backtest/* (G12.3)
+│   │   ├── stock.go               # /stock/count
+│   │   ├── scheduler.go           # /system/scheduler + /system/scheduler/run
+│   │   └── health.go              # /health
+│   ├── service/                   # 业务服务层
+│   │   ├── market_service.go      # DB-first；kline 命中走 source.Manager 回写
+│   │   ├── analysis_service.go    # LLM 决策仪表盘
+│   │   ├── tech_analysis_service.go # G11 技术分析
+│   │   ├── tech_payload.go        # G11 indicator/signal/pattern payload 拼装
+│   │   ├── backtest_service.go    # 回测 run 编排
+│   │   ├── g11_signal_strategy.go # G11SignalStrategy: MACross(5,20)
+│   │   ├── news_aggregator.go     # 新闻 + 简单中文情绪打分
+│   │   ├── errors.go              # service 共享 sentinel errors
+│   │   ├── agent/                 # Agent 策略问股子包
+│   │   │   ├── agent_service.go   # 多轮持久化 + 6 策略
+│   │   │   └── helpers.go
+│   │   └── prompt/                # LLM prompt 模板子包
+│   │       └── builder.go
+│   ├── backtest/                  # 回测引擎（纯函数式，无 DB / HTTP 依赖）
+│   │   ├── engine.go              # 事件驱动 + onTrade callback
+│   │   ├── metrics.go             # 年化 / 夏普 / 最大回撤 / 胜率 / 盈亏比
+│   │   └── strategies.go          # 内置策略 registry
+│   ├── indicator/                 # G11 技术指标纯函数包
+│   │   ├── indicator.go           # MA / EMA / MACD / KDJ / BOLL / RSI
+│   │   ├── signal.go              # 金叉死叉 / 突破 / 超买超卖
+│   │   └── pattern.go             # 头肩顶 / 头肩底 / 双底 / 双顶 / 三角 / 通道
+│   ├── jobs/                      # robfig/cron 调度任务
+│   │   ├── stock_list_sync.go     # 每周日全量
+│   │   ├── index_list_sync.go     # 指数列表
+│   │   ├── industry_sync.go       # 行业分类
+│   │   ├── kline_sync.go          # 日 K 增量
+│   │   ├── quote_sync.go          # 实时快照
+│   │   ├── daily_analysis.go      # 工作日 18:00 跑 LLM 决策 + 推送
+│   │   └── job_log.go             # JobLog 落库 + 失败重试封装
+│   ├── source/                    # 外部数据源（HTTP 调用，不绑 SDK）
+│   │   ├── source.go + manager.go # 抽象接口 + provider registry
+│   │   ├── akshare/               # akshare HTTP 客户端（kline/quote/index/industry/stock）
+│   │   ├── tushare/               # tushare token 鉴权版
+│   │   ├── llm/                   # Mock + OpenAI-compatible + Manager
+│   │   ├── news/                  # eastmoney 实时新闻 + mock
+│   │   └── notify/                # 6 通道 + Manager
+│   ├── model/                     # GORM 模型
+│   │   ├── stock.go               # stock
+│   │   ├── index_basic.go         # index_basic
+│   │   ├── industry.go            # industry
+│   │   ├── kline.go               # kline_daily + kline_30m
+│   │   ├── quote_realtime.go      # quote_realtime
+│   │   ├── financial.go           # financial_balance/cashflow/income/indicator
+│   │   ├── forecast.go            # prediction + model_training + industry_snapshot
+│   │   ├── user.go                # user + watchlist + portfolio + position + job_log
+│   │   ├── decision_dashboard.go  # analysis_reports + agent_conversations
+│   │   ├── signal.go              # tech_analysis_results + signal_points
+│   │   └── backtest.go            # backtest_runs + backtest_trades
+│   ├── initialize/                # 启动顺序（每子系统一个文件）
+│   │   ├── config.go + log.go + gorm.go + redis.go
+│   │   ├── source_manager.go      # 含 MarketService 装配
+│   │   ├── llm_manager.go + news_manager.go + notify_manager.go
+│   │   ├── analysis_manager.go + agent_manager.go
+│   │   ├── tech_analysis_manager.go + backtest_manager.go
+│   │   ├── scheduler.go + router.go
+│   ├── core/                      # 跨服务基础设施
+│   │   └── scheduler.go           # robfig/cron 封装 + EntryID + PrevRun
+│   ├── global/                    # 13 个 AH_* 单例
+│   │   └── global.go              # AH_CONFIG/VP/LOG/DB/REDIS/SOURCE_MGR/LLM_MGR/...
+│   ├── middleware/                # Zap logger + CORS
+│   ├── router/                    # Gin 路由注册
+│   │   └── router.go              # 唯一一处注册路由
+│   ├── config/                    # Viper 配置 struct
+│   ├── plugin/                    # 预留：可插拔能力
+│   ├── docs/                      # swagger 生成产物（预留）
+│   ├── resource/                  # 静态资源（预留）
+│   ├── utils/                     # 工具函数
+│   ├── config.yaml                # 默认配置（提交到 git）
+│   ├── config.local.yaml          # 本地 override（gitignored）
+│   └── Makefile                   # make build / run / test / lint
+│
+├── frontend/                      # Vue 3 + TS 5 + Vite + Element Plus + ECharts
+│   ├── src/
+│   │   ├── views/                 # 13 个视图（Dashboard/StockDetail/Industry/...）
+│   │   ├── api/                   # 8 个 axios 客户端（market/analyses/agent/backtest/...）
+│   │   ├── router/                # Vue Router 配置
+│   │   ├── components/            # 公共组件（KLine / IndustryPie / ...）
+│   │   └── main.ts
+│   ├── tests/                     # vitest
+│   ├── vite.config.ts             # dev proxy → http://localhost:8888
+│   └── vitest.config.ts           # 独立配置，不 merge vite 插件
+│
+├── .github/workflows/
+│   ├── ci.yml                     # 基础 CI（build + vet + test，矩阵并行）
+│   └── daily-analysis.yml         # 零成本定时（cron 触发 daily_analysis job）
+│
+├── docker/                        # Dockerfile + nginx 配置
+├── docs/
+│   ├── ARCHITECTURE.md            # 本文档
+│   └── GOTCHAS.md                 # 项目级踩坑集中地
+├── docker-compose.yml             # 多 profile：mysql / redis / backend / frontend
+├── AGENTS.md                      # AI agent 协作规约
+└── README.md
 ```
 
-### 5.2 K 线 / 行情表
+---
 
-```sql
--- 日 K 线（按 ts_code + trade_date 唯一）
-CREATE TABLE kline_daily (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL,
-  trade_date      DATE        NOT NULL,
-  open            DECIMAL(12,4),
-  high            DECIMAL(12,4),
-  low             DECIMAL(12,4),
-  close           DECIMAL(12,4),
-  pre_close       DECIMAL(12,4),
-  change_pct      DECIMAL(8,4),
-  vol             DECIMAL(20,4) COMMENT '成交量（手）',
-  amount          DECIMAL(20,4) COMMENT '成交额（元）',
-  turnover_rate   DECIMAL(8,4)  COMMENT '换手率 %',
-  adj_factor      DECIMAL(12,6) COMMENT '复权因子',
-  UNIQUE KEY uk_code_date (ts_code, trade_date),
-  INDEX idx_date (trade_date)
-) ENGINE=InnoDB COMMENT='日 K 线';
+## 5. 数据库 Schema（24 张表）
 
--- 30 分钟 K 线（做短线 / 预测用）
-CREATE TABLE kline_30m (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL,
-  trade_time      DATETIME    NOT NULL,
-  open            DECIMAL(12,4),
-  high            DECIMAL(12,4),
-  low             DECIMAL(12,4),
-  close           DECIMAL(12,4),
-  vol             DECIMAL(20,4),
-  amount          DECIMAL(20,4),
-  UNIQUE KEY uk_code_time (ts_code, trade_time),
-  INDEX idx_time (trade_time)
-) ENGINE=InnoDB COMMENT='30 分钟 K 线';
+> 主键策略：**自增 BIGINT** + 业务唯一键（如 `ts_code + trade_date`）联合唯一约束
+> 时间字段：K 线 / 报告期用 **DATE**；快照 / 实时用 **DATETIME(3)** 毫秒精度
+> 字符集：**utf8mb4 / utf8mb4_unicode_ci**
+> 索引：**(ts_code, trade_date DESC)** 等组合索引覆盖核心查询
+> 迁移：启动时 `global.AH_DB.AutoMigrate(...)`（见 `main.go:67`），幂等可重复跑
 
--- 实时行情快照（保留 1 天，迁回 kline_daily 后可清）
-CREATE TABLE quote_realtime (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL,
-  snapshot_time   DATETIME(3) NOT NULL,
-  price           DECIMAL(12,4),
-  open            DECIMAL(12,4),
-  high            DECIMAL(12,4),
-  low             DECIMAL(12,4),
-  pre_close       DECIMAL(12,4),
-  vol             DECIMAL(20,4),
-  amount          DECIMAL(20,4),
-  bid1            DECIMAL(12,4), ask1 DECIMAL(12,4),
-  bid1_vol        INT, ask1_vol INT,
-  INDEX idx_code_time (ts_code, snapshot_time)
-) ENGINE=InnoDB COMMENT='实时快照（短期保留）';
-```
+### 5.1 元数据表（4 张）
 
-### 5.3 财务 / 基本面表
+| 表名 | 模型 | 主键 / 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `stock` | `model.Stock` | id / `ts_code` UNIQUE | ts_code, symbol, name, industry, industry_code, market, list_date, is_active, extra(JSON) |
+| `index_basic` | `model.IndexBasic` | id / `ts_code` UNIQUE | ts_code, name, market, publisher, category, list_date, is_active |
+| `industry` | `model.Industry` | id / `code` UNIQUE | code, name, level, parent_code |
+| `industry_snapshot` | `model.IndustrySnapshot` | id / `(industry_code, snapshot_date)` UNIQUE | pe_avg, pb_avg, change_pct_*, net_inflow, top_stocks(JSON) |
 
-```sql
--- 利润表（按股票 + 报告期）
-CREATE TABLE financial_income (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL,
-  report_date     DATE        NOT NULL COMMENT '报告期',
-  announce_date   DATE                 COMMENT '公告日',
-  total_revenue   DECIMAL(20,4),
-  revenue         DECIMAL(20,4),
-  op_cost         DECIMAL(20,4),
-  op_profit       DECIMAL(20,4),
-  total_profit    DECIMAL(20,4),
-  net_profit      DECIMAL(20,4),
-  np_parent       DECIMAL(20,4) COMMENT '归母净利润',
-  np_parent_yoy   DECIMAL(8,4),
-  eps             DECIMAL(10,4),
-  UNIQUE KEY uk_code_report (ts_code, report_date),
-  INDEX idx_report (report_date)
-) ENGINE=InnoDB COMMENT='利润表';
+### 5.2 行情表（3 张）
 
--- 资产负债表
-CREATE TABLE financial_balance (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL,
-  report_date     DATE        NOT NULL,
-  total_assets    DECIMAL(20,4),
-  total_liab      DECIMAL(20,4),
-  total_equity    DECIMAL(20,4),
-  equity_parent   DECIMAL(20,4),
-  debt_ratio      DECIMAL(8,4),
-  UNIQUE KEY uk_code_report (ts_code, report_date)
-) ENGINE=InnoDB;
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `kline_daily` | `model.KlineDaily` | `(ts_code, trade_date)` | open/high/low/close, pre_close, change_pct, vol, amount, turnover_rate, adj_factor |
+| `kline_30m` | `model.Kline30M` | `(ts_code, trade_time)` | open/high/low/close, vol, amount |
+| `quote_realtime` | `model.QuoteRealtime` | id 自增 | ts_code, snapshot_time, price, bid1/ask1/volume, 索引 `(ts_code, snapshot_time)` |
 
--- 现金流量表
-CREATE TABLE financial_cashflow (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL,
-  report_date     DATE        NOT NULL,
-  cfo             DECIMAL(20,4) COMMENT '经营活动现金流净额',
-  cfi             DECIMAL(20,4) COMMENT '投资活动现金流净额',
-  cff             DECIMAL(20,4) COMMENT '筹资活动现金流净额',
-  UNIQUE KEY uk_code_report (ts_code, report_date)
-) ENGINE=InnoDB;
+### 5.3 基本面表（4 张）
 
--- 关键财务指标（汇总）
-CREATE TABLE financial_indicator (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL,
-  report_date     DATE        NOT NULL,
-  roe             DECIMAL(8,4),
-  roa             DECIMAL(8,4),
-  gross_margin    DECIMAL(8,4),
-  net_margin      DECIMAL(8,4),
-  debt_ratio      DECIMAL(8,4),
-  current_ratio   DECIMAL(8,4),
-  pe_ttm          DECIMAL(10,4),
-  pb              DECIMAL(8,4),
-  ps_ttm          DECIMAL(10,4),
-  dividend_yield  DECIMAL(8,4),
-  UNIQUE KEY uk_code_report (ts_code, report_date)
-) ENGINE=InnoDB;
-```
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `financial_income` | `model.FinancialIncome` | `(ts_code, report_date)` | total_revenue, revenue, op_profit, net_profit, np_parent, np_parent_yoy, eps |
+| `financial_balance` | `model.FinancialBalance` | `(ts_code, report_date)` | total_assets, total_liab, total_equity, equity_parent, debt_ratio |
+| `financial_cashflow` | `model.FinancialCashflow` | `(ts_code, report_date)` | cfo, cfi, cff |
+| `financial_indicator` | `model.FinancialIndicator` | `(ts_code, report_date)` | roe, roa, gross_margin, net_margin, debt_ratio, current_ratio, pe_ttm, pb, ps_ttm, dividend_yield |
 
-### 5.4 AI 预测 / 分析结果表
+### 5.4 技术分析表（2 张，G11）
 
-```sql
--- 预测结果（每次推理一条）
-CREATE TABLE prediction (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  ts_code         VARCHAR(16) NOT NULL,
-  model_name      VARCHAR(64) NOT NULL COMMENT '模型标识，如 rf_v1, lstm_v1',
-  predict_date    DATE        NOT NULL COMMENT '预测日（生成日期）',
-  target_date     DATE        NOT NULL COMMENT '预测的目标日',
-  horizon         TINYINT     NOT NULL COMMENT '预测周期 1=次日 5=5日 20=20日',
-  direction       TINYINT     NOT NULL COMMENT '1=涨 0=跌/平',
-  prob_up         DECIMAL(5,4) COMMENT '上涨概率',
-  prob_down       DECIMAL(5,4),
-  predicted_return DECIMAL(8,4) COMMENT '预测涨跌幅',
-  confidence      DECIMAL(5,4),
-  features        JSON        COMMENT '入参特征快照',
-  is_actual_filled TINYINT(1) DEFAULT 0 COMMENT '实际值是否已回填',
-  actual_return   DECIMAL(8,4) COMMENT '实际涨跌幅（回填）',
-  INDEX idx_code_predict (ts_code, predict_date DESC),
-  INDEX idx_model_date (model_name, predict_date DESC)
-) ENGINE=InnoDB COMMENT='预测结果';
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `tech_analysis_results` | `model.TechAnalysisResult` | id / `(ts_code, trade_date, timeframe)` | indicator_payload(JSON), signal_summary, pattern_summary, computed_at |
+| `signal_points` | `model.SignalPoint` | id / 索引 `(ts_code, trade_date)` | kind (MA_CROSS/MACD/BOLL/KDJ/RSI/PATTERN), direction, strength, payload(JSON) |
 
--- 模型训练记录
-CREATE TABLE model_training (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  model_name      VARCHAR(64) NOT NULL,
-  version         VARCHAR(32) NOT NULL,
-  train_start     DATE,
-  train_end       DATE,
-  metrics         JSON        COMMENT '训练指标 {acc, f1, mse, ...}',
-  params          JSON,
-  artifact_path   VARCHAR(255) COMMENT '模型文件路径',
-  status          ENUM('training','success','failed') DEFAULT 'training',
-  started_at      DATETIME(3),
-  finished_at     DATETIME(3),
-  INDEX idx_model (model_name, version)
-) ENGINE=InnoDB;
+### 5.5 AI / LLM 表（4 张，G10）
 
--- 行业分析快照
-CREATE TABLE industry_snapshot (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  industry_code   VARCHAR(32) NOT NULL,
-  snapshot_date   DATE        NOT NULL,
-  pe_avg          DECIMAL(10,4),
-  pb_avg          DECIMAL(8,4),
-  change_pct_1d   DECIMAL(8,4),
-  change_pct_5d   DECIMAL(8,4),
-  change_pct_20d  DECIMAL(8,4),
-  net_inflow      DECIMAL(20,4) COMMENT '主力净流入',
-  top_stocks      JSON        COMMENT '领涨股 [{ts_code, change_pct}, ...]',
-  UNIQUE KEY uk_industry_date (industry_code, snapshot_date)
-) ENGINE=InnoDB;
-```
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `analysis_reports` | `model.AnalysisReport` | id | ts_code, status(pending/success/failed), score, recommendation, summary, dashboard(JSON), error |
+| `agent_conversations` | `model.AgentConversation` | id | session_id, ts_code, strategy_id, title, messages(JSON), last_message_at |
+| `prediction` | `model.Prediction` | id / 索引 `(ts_code, predict_date DESC)` | model_name, target_date, horizon, direction, prob_up/down, predicted_return, confidence, features(JSON), is_actual_filled, actual_return |
+| `model_training` | `model.ModelTraining` | id / 索引 `(model_name, version)` | train_start/end, metrics(JSON), params(JSON), artifact_path, status, started_at, finished_at |
 
-### 5.5 用户 / 自选 / 组合
+### 5.6 回测表（2 张，G12）
 
-```sql
--- 用户
-CREATE TABLE user (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  username        VARCHAR(32) NOT NULL UNIQUE,
-  email           VARCHAR(128) UNIQUE,
-  password_hash   VARCHAR(255) NOT NULL,
-  is_active       TINYINT(1) DEFAULT 1,
-  created_at      DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3)
-) ENGINE=InnoDB;
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `backtest_runs` | `model.BacktestRun` | id | strategy_id, ts_code, start_date, end_date, initial_cash, metrics(JSON), equity_curve(JSON), config(JSON), status, finished_at |
+| `backtest_trades` | `model.BacktestTrade` | id / 索引 `(run_id, trade_date)` | run_id, trade_date, side(buy/sell), price, qty, notional, commission, realized_pnl, note |
 
--- 自选股
-CREATE TABLE watchlist (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  user_id         BIGINT NOT NULL,
-  ts_code         VARCHAR(16) NOT NULL,
-  group_name      VARCHAR(32) DEFAULT 'default',
-  sort_order      INT DEFAULT 0,
-  note            VARCHAR(255),
-  created_at      DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uk_user_code_group (user_id, ts_code, group_name)
-) ENGINE=InnoDB;
+### 5.7 用户 / 自选 / 组合（5 张，G7）
 
--- 投资组合
-CREATE TABLE portfolio (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  user_id         BIGINT NOT NULL,
-  name            VARCHAR(64) NOT NULL,
-  initial_cash    DECIMAL(20,4) DEFAULT 0,
-  created_at      DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3)
-) ENGINE=InnoDB;
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `user` | `model.User` | id / `username` UNIQUE | username, email, password_hash(bcrypt), is_active, created_at |
+| `watchlist` | `model.Watchlist` | id / `(user_id, ts_code, group_name)` UNIQUE | user_id, ts_code, group_name, sort_order, note |
+| `portfolio` | `model.Portfolio` | id / 索引 `(user_id)` | user_id, name, initial_cash, created_at |
+| `position` | `model.Position` | id / `(portfolio_id, ts_code)` UNIQUE | portfolio_id, ts_code, shares, avg_cost, open_date, note |
+| `job_log` | `model.JobLog` | id / 索引 `(job_name, started_at DESC)` | job_name, status, started_at, finished_at, records_affected, error_message |
 
--- 持仓
-CREATE TABLE position (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  portfolio_id    BIGINT NOT NULL,
-  ts_code         VARCHAR(16) NOT NULL,
-  shares          INT NOT NULL,
-  avg_cost        DECIMAL(12,4) NOT NULL,
-  open_date       DATE,
-  UNIQUE KEY uk_port_code (portfolio_id, ts_code)
-) ENGINE=InnoDB;
+**24 张表总览**：
+- 元数据 4 + 行情 3 + 基本面 4 + 技术 2 + AI/LLM 4 + 回测 2 + 用户域 5 = **24**
 
--- 任务执行日志
-CREATE TABLE job_log (
-  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
-  job_name        VARCHAR(64) NOT NULL,
-  status          ENUM('running','success','failed') NOT NULL,
-  started_at      DATETIME(3) NOT NULL,
-  finished_at     DATETIME(3),
-  records_affected INT DEFAULT 0,
-  error_message   TEXT,
-  INDEX idx_job_time (job_name, started_at DESC)
-) ENGINE=InnoDB COMMENT='调度任务日志';
-```
+> **Schema 演进纪律**：新建表 / 加列都通过 GORM model 的 struct tag 描述，启动时 `AutoMigrate` 自动同步。**不引入 alembic / migrate CLI**（AGENTS.md §3 已说明）；改动后跑一遍 `go test ./model` 验证 model 与 DB 一致。
 
 ---
 
 ## 6. 核心模块设计
 
-### 6.1 数据采集服务（Ingest Service）
+### 6.1 数据源层（`server/source/`）
 
-```python
-# 关键抽象：统一的数据源接口
-class DataSource(Protocol):
-    async def get_stock_list(self) -> list[StockMeta]: ...
-    async def get_kline_daily(self, ts_code: str, start: date, end: date) -> list[KLine]: ...
-    async def get_realtime_quote(self, ts_codes: list[str]) -> list[Quote]: ...
-    async def get_financial(self, ts_code: str) -> list[FinancialReport]: ...
-    async def get_industry(self) -> list[Industry]: ...
+抽象接口 + provider registry，避免业务层绑死第三方 SDK。
 
-# 实现
-class AkshareSource: ...
-class TushareSource: ...  # token 鉴权版
+```go
+// source/source.go（简化）
+type Source interface {
+    Name() string
+    FetchKlineDaily(ctx, ts_code, start, end) ([]Kline, error)
+    FetchQuote(ctx, ts_codes []string) ([]Quote, error)
+    FetchIndexList(ctx) ([]Index, error)
+    FetchIndustryList(ctx) ([]Industry, error)
+    // ...
+}
+
+// Provider 注册
+source.Register("akshare", akshare.New(...))
+source.Register("tushare", tushare.New(token))
+
+// 使用（业务层不感知 provider）
+rows, err := global.AH_SOURCE_MGR.FetchKlineDaily(ctx, "akshare", "600519.SH", start, end)
 ```
 
-**采集策略**：
-- 股票列表：每周日 0 点全量同步
-- K 线历史：首次启动全量回填（按 ts_code 增量），后续每日 16:00 增量
-- 实时行情：交易时段每 3 秒拉一次，发布到 Redis Pub/Sub
-- 财务数据：每季度财报披露日后 7 天内增量同步
-- 失败重试：指数退避 3 次，错误入 `job_log` 表
+**已实现的 provider**：
+- `akshare`（主）：免费中文活跃，HTTP 调用 akshare 的 REST endpoint
+- `tushare`（备）：pro token 鉴权版，财务数据更全
+- `llm`（Mock + OpenAI-compatible）：任何兼容 `/chat/completions` 协议的 backend
+- `news`（eastmoney + mock）：实时财经新闻 + 简单中文情绪打分
+- `notify`（6 通道）：wechat / feishu / telegram / discord / slack / email
 
-### 6.2 技术分析服务
+### 6.2 行情服务（`service.MarketService`，G4.2）
 
-```python
-# 基于 pandas-ta
-async def compute_indicators(ts_code: str, indicators: list[str], period: int = 120) -> pd.DataFrame:
-    """计算技术指标：MA / EMA / MACD / RSI / KDJ / BOLL / 成交量等"""
+**DB-first 策略**：所有读请求先查 `kline_daily` / `quote_realtime` / `stock` / `industry` 表；DB miss 时通过 `source.Manager` 回源，回写 DB，下次命中。
 
-async def detect_patterns(df: pd.DataFrame) -> list[Pattern]:
-    """形态识别：头肩顶、双底、三角整理、金叉死叉"""
+| 端点 | DB-first | 回源 |
+| --- | --- | --- |
+| `GET /api/v1/stocks` | ✅ `stock` 表分页 | 否 |
+| `GET /api/v1/stocks/:code` | ✅ | 否 |
+| `GET /api/v1/stocks/:code/kline` | ✅ `kline_daily` | ✅ akshare + 回写 |
+| `GET /api/v1/stocks/:code/quote` | ✅ `quote_realtime` | ✅ |
+| `GET /api/v1/stocks/quote?codes=...` | ✅ 批量 | ✅ |
+| `GET /api/v1/indices` | ✅ `index_basic` | 否 |
+| `GET /api/v1/industries` | ✅ `industry` | 否 |
 
-async def score_signal(indicators: pd.DataFrame) -> SignalScore:
-    """综合评分：-100 ~ +100，>30 强烈买入 <-30 强烈卖出"""
+### 6.3 技术分析流水线（`indicator/` + `service.TechAnalysisService`，G11）
+
+纯函数包 `indicator/`（无 DB / HTTP 依赖），三档：
+
+1. **指标引擎**：`MA / EMA / MACD / KDJ / BOLL / RSI` —— 输入 K 线序列，输出指标序列
+2. **信号检测**：`金叉死叉 / 突破 / 超买超卖` —— 输入指标序列，输出信号点（`signal_points` 表）
+3. **形态识别**：`头肩顶 / 头肩底 / 双底 / 双顶 / 三角整理 / 通道` —— 输入 K 线 + 指标，输出形态事件
+
+`TechAnalysisService` 编排：拉 K 线 → 跑指标 → 跑信号 → 跑形态 → 落 `tech_analysis_results` + `signal_points` 表 → 返回 payload 给 handler。
+
+`tech_payload.go` 把结果拼成 ECharts-friendly JSON 给前端 K 线叠加渲染（G11.5）。
+
+### 6.4 LLM 智能层（`service.AnalysisService` + `service/agent`，G10）
+
+**决策仪表盘**（G10.1-G10.4）：
+1. `service/prompt/builder.go` 拼 prompt：股票基础 + K 线尾段 + 技术指标摘要 + 新闻情绪 + 财务摘要
+2. `llm.Manager.Call` 调 LLM（Mock / OpenAI-compatible）
+3. 解析 LLM JSON 输出 → 落 `analysis_reports` 表
+4. Notify Manager 推送到所有 enabled channels
+
+**Agent 策略问股**（G10.9）：
+- 6 个内置策略模板：`ma_cross` / `chan` / `elliott_wave` / `trend_following` / `event_driven` / `growth_quality`
+- 每个策略独立 system prompt（`service/agent/helpers.go`）
+- 多轮对话持久化到 `agent_conversations` 表（`messages` JSON 字段）
+- session_id 由 client 传入（前端用 UUID）
+
+**LLM Provider 配置**（零成本 dev 默认走 Mock）：
+```yaml
+# config.local.yaml
+llm:
+  default_provider: openai_default
+  providers:
+    - name: openai_default
+      type: openai_compatible
+      enabled: true
+      base_url: "https://api.openai.com/v1"
+      api_key: "sk-..."
+      model: "gpt-4o-mini"
 ```
 
-### 6.3 AI 预测服务
-
-**双轨方案**：
-
-**轨 1：基线（sklearn，1-2 周可上线）**
-- 特征：技术指标（MA/MACD/RSI/KDJ/BOLL）+ 量价（换手率/量比/资金流）+ 基本面（PE/PB/ROE/同比）
-- 模型：**Random Forest**（基线，可解释）+ **XGBoost**（进阶）
-- 输出：上涨/下跌分类 + 概率 + 预测涨跌幅
-- 训练：按月滚动重训，回填历史 accuracy
-
-**轨 2：深度学习（PyTorch，1-2 月）**
-- 模型：LSTM（30 日序列 → 次日涨跌）→ Transformer（中期）
-- 特征：原始 OHLCV + 序列化的技术指标 + 资金流序列
-- 输出：方向 + 概率 + 置信区间
-
-**模型管理**：
-- 模型文件存 `model_registry/{model_name}/{version}/`
-- 训练记录入 `model_training` 表
-- 推理服务统一入口 `ForecastService.predict(ts_code, horizon) -> PredictionResult`
-
-### 6.4 LLM 增强（行业分析 / 报告生成）
-
-复用已有 skills：
-- `stock-investment-advisor` —— 投资建议
-- `stock-financial-analysis` —— 财务/技术综合分析
-
-集成方式：**后端调用 skill 文本 prompt**，把当前股票/行业数据塞进 prompt 让 skill 出报告（不引入 LLM API 依赖，靠 Mavis 编排）。
-
-### 6.5 回测服务（首期最简版）
-
-```python
-class BacktestEngine:
-    def run(self, strategy: Strategy, start: date, end: date,
-            universe: list[str], initial_cash: float) -> BacktestResult: ...
-
-class Strategy(Protocol):
-    def on_bar(self, context: Context, bar: Bar) -> Signal: ...
-```
-
-**首期策略模板**：双均线 / MACD / 海龟 / 布林带
-**性能指标**：年化收益、最大回撤、夏普、胜率、盈亏比
-
-### 6.6 WebSocket 实时推送
+### 6.5 回测引擎（`backtest/`，G12）
 
 ```
-客户端 → /ws/market?codes=600519.SH,000001.SZ
-服务端 → 订阅 Redis Pub/Sub
-定时器（asyncio task）→ 拉 akshare 实时 → publish
-服务端 → 推送给订阅了该 code 的客户端
+backtest/
+  engine.go      # 事件驱动 + onTrade callback
+  metrics.go     # 年化 / 夏普 / 最大回撤 / 胜率 / 盈亏比
+  strategies.go  # registry（ma_cross / hold / g11_signal ...）
 ```
+
+**特性**：
+- 纯函数式：无 DB / HTTP 依赖，便于单测
+- 整百股 1 手规则（A 股惯例），小资金 fallback 到碎股
+- 支持 `commission_rate` / `allow_fractional` / `initial_cash` 参数化
+- `service.BacktestService` 串起：参数校验 → engine.Run → metrics 算 → 持久化到 `backtest_runs` + `backtest_trades` → 返回 payload
+
+**前端**（G12.4-G12.5）：`BacktestView.vue` —— 表单 + 8 个指标卡片 + ECharts 净值曲线（带买卖三角标记）+ 完整交易明细表 + 历史 runs 列表。
+
+### 6.6 多通道推送（`source/notify/`，G10.7）
+
+```
+Notify Manager
+  ├─ wechat    (企业微信 webhook)
+  ├─ feishu    (飞书机器人)
+  ├─ telegram  (Telegram Bot API)
+  ├─ discord   (Discord webhook)
+  ├─ slack     (Slack webhook)
+  └─ email     (SMTP)
+```
+
+- 配置在 `config.yaml` `notify.channels[]`，每条 channel 独立 enabled
+- Manager fan-out：同一条 dashboard 报告并发推到所有 enabled channels
+- 失败 channel 不阻塞其他 channel（errors 走 zap log）
+- 由 `jobs/daily_analysis.go` 在 cron 触发后调用
+
+### 6.7 调度器（`core.Scheduler` + `jobs/`，G3 / G12.6）
+
+```
+core.Scheduler 包装 robfig/cron v3
+  ├─ AddFunc(name, spec, fn)        # 注册 job
+  ├─ Run(name) bool                 # 手动触发（G12.8 加的）
+  ├─ PrevRun(name) time.Time        # 上次执行时间
+  ├─ Start() / Stop(ctx)            # 启停 + graceful drain
+  └─ Entries() map[name]Entry       # 列表（/system/scheduler）
+```
+
+**已注册的 7 个 job**：
+
+| Job 名 | 触发 | 作用 |
+| --- | --- | --- |
+| `stock_list_sync` | 每周日 02:00 | 全量同步 A 股列表 |
+| `index_list_sync` | 每周日 02:30 | 同步指数基础信息 |
+| `industry_sync` | 每周日 03:00 | 同步申万行业分类 |
+| `kline_daily_sync` | 工作日 16:00 | 增量同步日 K 线 |
+| `quote_realtime_sync` | 工作日交易时段每 3s | 拉实时快照 |
+| `daily_analysis` | 工作日 18:00 | 跑 LLM 决策 + 推送 |
+| `financial_sync` | 财报披露后 7 天内 | 增量同步财务三表 + 指标 |
+
+每个 job 走 `jobs.JobLog` 装饰器自动落 `job_log` 表（`status` / `started_at` / `finished_at` / `records_affected` / `error_message`）。
+
+### 6.8 全局状态（`global.AH_*`，13 个单例）
+
+| 单例 | 类型 | 初始化时机 |
+| --- | --- | --- |
+| `AH_CONFIG` | `config.Config` | InitConfig |
+| `AH_VP` | `*viper.Viper` | InitConfig |
+| `AH_LOG` | `*zap.Logger` | InitLogger |
+| `AH_DB` | `*gorm.DB` | InitGorm（**G12.6**：自动 `CREATE DATABASE IF NOT EXISTS`） |
+| `AH_REDIS` | `*redis.Client` | InitRedis（nil 也不阻塞启动） |
+| `AH_SOURCE_MGR` | `*source.Manager` | InitSourceManager |
+| `AH_LLM_MGR` | `*llm.Manager` | InitLLMManager（nil 时 analysis/agent handler 返回 503） |
+| `AH_MARKET_SVC` | `*service.MarketService` | InitSourceManager 末尾 |
+| `AH_ANALYSIS_SVC` | `*service.AnalysisService` | InitAnalysisService |
+| `AH_NEWS_AGG` | `*service.NewsAggregator` | InitNews |
+| `AH_NOTIFY_MGR` | `*notify.Manager` | InitNotify |
+| `AH_AGENT_SVC` | `*agent.Service` | InitAgentService |
+| `AH_TECH_SVC` | `*service.TechAnalysisService` | InitTechAnalysisService |
+| `AH_BACKTEST_SVC` | `*service.BacktestService` | InitBacktestService |
+| `AH_SCHED` | `*core.Scheduler` | main.go 末尾（条件：config.scheduler.enabled） |
+
+> 命名规范：所有 global 前缀 `AH_`（alphahunter），避免与 stdlib / 第三方同名冲突（见 `global/global.go` 顶部注释）。
 
 ---
 
-## 7. API 设计（REST 关键端点）
+## 7. API 设计
 
-```
-# 认证
-POST   /api/v1/auth/login
-POST   /api/v1/auth/register
+> 实际路由见 `server/router/router.go`。下方表与代码 1:1 对齐，加新路由只改一个文件。
 
-# 行情
-GET    /api/v1/market/realtime?codes=600519.SH,000001.SZ
-GET    /api/v1/market/indices
-GET    /api/v1/market/sectors
+### 7.1 系统 / 诊断
 
-# 股票
-GET    /api/v1/stocks                       # 列表（分页+筛选）
-GET    /api/v1/stocks/{ts_code}             # 详情
-GET    /api/v1/stocks/{ts_code}/kline       # K 线（日/30m/5m）
-GET    /api/v1/stocks/{ts_code}/indicators  # 技术指标
-GET    /api/v1/stocks/{ts_code}/financial   # 财务三表
-GET    /api/v1/stocks/{ts_code}/chip        # 筹码分布
+| 方法 | 路径 | Handler | 说明 |
+| --- | --- | --- | --- |
+| GET | `/health` | `v1.HealthHandler` | k8s probe 约定，不带 `/api` 前缀 |
+| GET | `/api/v1/stock/count` | `v1.StockCountHandler` | stock 表行数快速校验 |
+| GET | `/api/v1/system/scheduler` | `v1.SchedulerHandler` | 列出所有 job 及其 next run |
+| POST | `/api/v1/system/scheduler/run` | `v1.RunJobHandler` | 手动触发 job（同步执行，返回结果） |
 
-# 分析
-GET    /api/v1/analysis/{ts_code}           # 综合分析（技术+基本面）
-GET    /api/v1/industry/{code}              # 行业分析
-GET    /api/v1/industry/{code}/stocks       # 行业内股票
+### 7.2 行情（G4.2）
 
-# 预测
-GET    /api/v1/forecast/{ts_code}           # 预测
-GET    /api/v1/forecast/rank?horizon=1      # 涨跌概率排行
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/stocks` | 股票列表（分页 + 筛选） |
+| GET | `/api/v1/stocks/:code` | 个股详情 |
+| GET | `/api/v1/stocks/:code/kline` | K 线（日 / 30m / 5m，复权） |
+| GET | `/api/v1/stocks/:code/quote` | 单只实时报价 |
+| GET | `/api/v1/stocks/quote` | 批量报价 `?codes=600519.SH,000001.SZ` |
+| GET | `/api/v1/indices` | 指数列表 |
+| GET | `/api/v1/industries` | 行业列表（按 level 过滤） |
 
-# 投资组合
-GET    /api/v1/portfolio                    # 我的组合
-POST   /api/v1/portfolio                    # 新建
-GET    /api/v1/portfolio/{id}
-POST   /api/v1/portfolio/{id}/positions
-DELETE /api/v1/portfolio/{id}/positions/{code}
+### 7.3 AI 决策 / Agent（G10.2-G10.9）
 
-# 自选股
-GET    /api/v1/watchlist
-POST   /api/v1/watchlist
-DELETE /api/v1/watchlist/{code}
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/v1/analyses` | 创建 LLM 决策报告 |
+| GET | `/api/v1/analyses` | 历史列表 |
+| GET | `/api/v1/analyses/:id` | 单份报告详情 |
+| GET | `/api/v1/agent/strategies` | 6 个策略 ID + 描述 |
+| POST | `/api/v1/agent/chat` | 多轮对话（session_id + strategy_id + question） |
+| GET | `/api/v1/agent` | 会话列表 |
+| GET | `/api/v1/agent/:id` | 单会话历史 messages |
 
-# 回测
-POST   /api/v1/backtest                     # 启动回测
-GET    /api/v1/backtest/{id}                # 查结果
+### 7.4 技术分析（G11.4）
 
-# 报告
-POST   /api/v1/report/{ts_code}             # 生成 LLM 报告
-GET    /api/v1/report/{id}
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/analysis/:ts_code` | 单只股票的技术分析（指标 + 信号 + 形态） |
+| POST | `/api/v1/analysis/batch` | 批量（券商 / 自选股场景） |
 
-# WebSocket
-WS     /ws/market?codes=...
-WS     /ws/job/{job_id}                     # 长任务进度
-```
+> 与 `/analyses`（LLM dashboard）路径上故意区分开——前者是纯指标管线，后者是 LLM 决策报告。
+
+### 7.5 回测（G12.3）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/backtest/strategies` | 可用策略列表 |
+| POST | `/api/v1/backtest/run` | 跑回测（同步返回 metrics + equity_curve + trades） |
+| GET | `/api/v1/backtest/runs` | 历史 runs |
+| GET | `/api/v1/backtest/runs/:id` | 单次 run 详情 |
+
+### 7.6 WebSocket
+
+> 当前未启用（Go era 暂未迁入；Python era 时代 `/ws/market` 计划在 G14+ 重新引入，参见 §9）。
 
 ---
 
@@ -732,151 +617,131 @@ WS     /ws/job/{job_id}                     # 长任务进度
 
 | 维度       | 方案                                                                 |
 | ---------- | -------------------------------------------------------------------- |
-| 接口限流   | slowapi（基于 Redis 计数），单 IP 60 req/min                         |
-| 鉴权       | JWT（access 30min + refresh 7d）                                     |
-| CORS       | 开发 `*`，生产收敛到前端域名                                         |
-| SQL 注入   | SQLAlchemy 参数化，alembic 管理 schema                              |
-| 敏感配置   | .env 注入，**不提交**（.gitignore 覆盖）                            |
-| 行情缓存   | Redis 缓存实时行情 3s TTL                                            |
-| 历史查询   | MySQL 索引 + 大结果集分页                                            |
-| 大数据量   | 财务/日 K 按月分区（PARTITION BY RANGE，年度滚动）                   |
-| 异步处理   | 长任务（回测/训练）走 APScheduler + 任务 ID 轮询                    |
+| 接口限流   | 待引入（G13+）；当前依赖 Nginx 上游限流                              |
+| 鉴权       | JWT（access 30min + refresh 7d）；`POST /api/v1/auth/login` 等接口在 G7.1 实现，前端 `src/api/http.ts` 拦截器统一处理 401 |
+| CORS       | 开发期 `*`，生产期收敛到前端域名；`middleware/cors.go`             |
+| SQL 注入   | GORM 参数化；不拼接 SQL                                              |
+| 敏感配置   | `.env` / `config.local.yaml` 注入，**不提交**（`.gitignore` 覆盖）  |
+| 行情缓存   | Redis 3s TTL（`AH_REDIS` 可选；nil 时降级走 DB）                    |
+| 历史查询   | MySQL 索引 + 分页（`kline_daily` 上 `(ts_code, trade_date)` 联合唯一） |
+| 大数据量   | 暂未按月分区；数据量过千万再加                                       |
+| 长任务     | 同步执行（`POST /backtest/run` 返回结果）；异步 + 任务 ID 走 G13+    |
+| 优雅停机   | SIGINT/SIGTERM → 5s drain → scheduler 先停 → HTTP 后停              |
+| 数据库自动恢复 | G12.6：`ensureDatabase` 在 InitGorm 开头自动 `CREATE DATABASE IF NOT EXISTS` |
+| LLM 失败   | `llm.Manager.Call` 错误返回 503，前端引导用户检查 config             |
+
+**GORM zero-value 陷阱**（高频踩坑）：`int` / `bool` / `string` 零值 + `gorm:"default:X"` tag 时，`Create()` 会跳过该列写入。详见 [`docs/GOTCHAS.md`](./GOTCHAS.md#gorm-v2-zero-value-会跳过-default-tag)。
 
 ---
 
-## 9. 实施路线图（分块迭代，跟你 worktree 习惯对齐）
+## 9. 实施路线图
 
-> 每一块 = 一个独立 commit / PR，方便你 review。
-> Python 主包路径：`src/alphahunter/`
+### 9.1 已完成（main 分支 39 个 commit，HEAD = `9224cf0`）
 
-### Phase 0：脚手架（半天）— **第一个 commit**
-- [ ] 项目骨架（`backend/` `frontend/` `docker/` `docs/`）
-- [ ] FastAPI hello world + `/health`
-- [ ] Vue 3 hello world + 路由占位
-- [ ] `docker-compose.yml` 起 MySQL + Redis
-- [ ] `pyproject.toml`（uv）+ `package.json` + `.env.example`
-- [ ] alembic 初始化
-- [ ] `AGENTS.md` / `README.md` / `.gitignore` / `.editorconfig`
+| 阶段 | 内容 | 关键 commit |
+| --- | --- | --- |
+| **G0** | Go 重启脚手架 / Viper+GORM+Zap / `/health` / CORS | `02bcc84` |
+| **G1** | GORM 模型（24 张表） | `02bcc84` |
+| **G2** | 数据源层（akshare / tushare HTTP client + Manager 抽象） | `f42fac5` |
+| **G3** | robfig/cron 调度 + jobs + JobLog | `7e360d6` |
+| **G4** | 行情 API（DB-first + jobs sync） | `d88c466` → `feda8ce` |
+| **G5** | 基本面 4 表 API + financial_sync job | `7118958` → `f979c17` |
+| **G6** | 技术指标包 / 信号评分 / 预测服务 | `319030a` → `8ccf36c` |
+| **G7** | 用户 / 自选 / 组合 / 回测引擎初版 | `f0e91e2` → `e1ba36a` |
+| **G8** | docker + e2e smoke + AutoMigrate | `6cc1d55` → `887d124` |
+| **G9** | 前端 wiring（auth / watchlist / portfolio） | `35be62e` → `9b088be` |
+| **G10** | LLM Intelligence Suite（G10.0-G10.10） | `e3a055b` → `f3cdf2a` |
+| **G11** | 技术分析重做（指标引擎 / 信号 / 形态 / LLM 集成 / K 线 UI） | `a58a5be` → `e6dba30` |
+| **G12** | 回测（引擎 / API / UI / G11 策略 / auto-init DB） | `7d7482a` → `70ddc7e` |
 
-### Phase 1：数据采集（1–2 天）
-- [ ] `stock` / `industry` / `index_basic` 表 + 迁移
-- [ ] akshare 客户端封装（`AkshareClient`）：stock list + K 线 + 财务
-- [ ] tushare 客户端封装（`TushareClient`，token 鉴权版）
-- [ ] APScheduler 任务（每日 15:30 / 周末全量）
-- [ ] `job_log` 任务日志表 + 失败重试
-- [ ] pytest：akshare mock + 解析逻辑测试
+### 9.2 下一阶段方向（G13+ · **待 owner 拍板**）
 
-### Phase 2：行情 API（1 天）
-- [ ] K 线查询 API（支持日/30m/5m + 复权）
-- [ ] 实时行情 API（Redis 3s TTL 缓存）
-- [ ] 指数 / 板块列表 API
-- [ ] WebSocket 推送（订阅制，按 code 路由）
-- [ ] 前端：Dashboard 实时行情看板
+> 不预设路线，由 owner 根据实际使用情况定先后。下面是候选方向，每条都标了**前置依赖**和**预期收益**。
 
-### Phase 3：技术面分析（1–2 天）
-- [ ] `kline_daily` / `kline_30m` 表 + 迁移
-- [ ] 技术指标计算（MA/EMA/MACD/RSI/KDJ/BOLL/CCI）
-- [ ] 形态识别（金叉死叉、头肩、双底）
-- [ ] 综合信号评分（-100 ~ +100）
-- [ ] API：`/stocks/{code}/indicators`
-- [ ] 前端：个股详情页 + K 线图 + 指标叠加
+| 候选 | 前置依赖 | 预期收益 | 风险 |
+| --- | --- | --- | --- |
+| **G13.1 — 回测异步化**（长任务走 job + 进度轮询） | 当前 POST 同步返回（G12.3） | 大数据量回测不阻塞 HTTP 连接；前端可显示进度 | 引入异步任务 ID 协议，前端要改造 |
+| **G13.2 — WebSocket 实时推送**（/ws/market 行情 + /ws/job 任务进度） | Redis pub/sub（已具备 AH_REDIS） | 行情实时性 + 回测进度可视化 | 鉴权 / 心跳 / 断线重连 |
+| **G13.3 — 预测模型落地**（G6 已搭 schema + 框架，缺实际 sklearn 模型） | 历史 K 线 + 财务数据已具备（跑 G4.3 + G5.2 job） | 完整闭环：数据 → 特征 → 模型 → 推理 → UI | 模型准确率天花板需 owner 接受"参考信号非交易信号" |
+| **G13.4 — 港股 / 美股扩展** | akshare 已支持；tushare 需另开 pro token | 数据范围从 A 股扩到全球主要市场 | 时区 / 交易日历 / 复权规则差异 |
+| **G13.5 — 多用户 + 权限** | 当前 user 表 + JWT 已具备 | 支持多人共用 / 团队场景 | 数据库 schema 微调 + 前端登录态切换 |
+| **G13.6 — Prometheus + Grafana 监控** | 无 | 服务可观测性 | 中等工作量，主要是 metrics 埋点 |
+| **G13.7 — 接口限流**（slowapi-go / 自实现 token bucket） | 无 | 防滥用 + 防 akshare 频次限制 | 限流策略要 owner 拍 |
+| **G13.8 — 回测策略市场**（用户上传自定义策略 + 共享） | backtest/ 引擎已抽象 Strategy 接口 | 社区化 | 安全沙箱 + 审核流程 |
+| **G13.9 — 实盘交易接入** | ⚠️ 不在首期（监管 + 合规复杂） | 真正闭环 | 合规 / 风控 / 资金账户；建议显式不做 |
 
-### Phase 4：基本面分析（1–2 天）
-- [ ] `financial_income` / `_balance` / `_cashflow` / `_indicator` 表 + 迁移
-- [ ] 财务数据采集（akshare `stock_financial_*`）
-- [ ] 杜邦分析 / ROE / 毛利率趋势
-- [ ] 行业对比 / 同行业排名
-- [ ] API：`/stocks/{code}/financial` + `/analysis/{code}`
-- [ ] 前端：基本面面板（卡片 + 趋势图）
+**建议优先级（仅供参考）**：
+1. **G13.3 预测模型** —— 已有 schema / 框架，是「数据 → 投研」闭环的最后一环
+2. **G13.2 WebSocket** —— 行情实时性是 A 股投研刚需
+3. **G13.1 异步回测** —— 当前同步 POST 大数据量会 timeout
 
-### Phase 5：行业分析（1 天）
-- [ ] `industry` 表 + 申万行业映射
-- [ ] 行业行情聚合（按行业代码加权平均）
-- [ ] 板块涨跌排行 / 资金流入榜
-- [ ] 行业成分股 + 龙头识别
-- [ ] API：`/industry/{code}` + `/industry/{code}/stocks`
-- [ ] 前端：行业页面（饼图 + 热力图 + 排行）
+### 9.3 工程纪律（贯穿所有阶段）
 
-### Phase 6：AI 预测（核心，3–5 天）
-**基线轨（sklearn）**：
-- [ ] 特征工程模块（30+ 特征：技术 + 量价 + 基本面）
-- [ ] Random Forest 涨跌分类器
-- [ ] XGBoost 回归器（预测涨跌幅）
-- [ ] 交叉验证 + 指标记录（acc / f1 / mse）
-- [ ] 模型训练 API + `model_training` 表
-- [ ] 推理 API：`/forecast/{code}?horizon=1|5|20`
-
-**进阶轨（PyTorch，可选延后）**：
-- [ ] LSTM（30 日序列 → 次日涨跌）
-- [ ] Transformer（中期预测）
-- [ ] 训练 pipeline + 模型注册表
-
-**前后端**：
-- [ ] 前端：预测卡片（涨跌概率 + 置信度 + 解释）
-- [ ] 前端：预测排行（每日 Top 20 看涨 / 看跌）
-
-### Phase 7：自选股 + 投资组合（1–2 天）
-- [ ] `user` / `watchlist` / `portfolio` / `position` 表
-- [ ] 简单 JWT 鉴权（access + refresh）
-- [ ] 自选股分组 + 拖拽排序
-- [ ] 持仓管理（增删 + 成本计算）
-- [ ] 组合收益跟踪（市值 / 浮动盈亏 / 收益率）
-- [ ] 前端：自选股页 + 组合页
-
-### Phase 8：回测引擎（3–5 天）
-- [ ] 回测框架 core（事件驱动，支持日频 / 30m 频）
-- [ ] 内置策略：双均线 / MACD / 海龟 / 布林带
-- [ ] 性能指标：年化 / 最大回撤 / 夏普 / 胜率 / 盈亏比
-- [ ] 回测 API（异步任务 + 进度查询 WS）
-- [ ] 前端：策略编辑器 + 回测结果可视化
-
-### Phase 9：LLM 增强报告（1–2 天）
-- [ ] 集成 `stock-investment-advisor` skill（投资建议）
-- [ ] 集成 `stock-financial-analysis` skill（综合分析）
-- [ ] 报告模板（结构化 JSON 输出 → Markdown / PDF）
-- [ ] API：`/report/{code}` 生成 + 缓存
-- [ ] 前端：报告页（可下载 / 分享）
-
-### Phase 10：上线 & 打磨（持续）
-- [ ] 完整 pytest 覆盖（>80%）
-- [ ] vitest + vue-tsc 静态检查全过
-- [ ] Docker 镜像 + 部署文档
-- [ ] 监控（Prometheus + Grafana）
-- [ ] 限流 / 日志 / 异常告警
+- 一个特性一个 worktree（`<repo>/.worktrees/<branch>/`）
+- 一个特性 N 个独立 commit，每块停下等 owner review 再走下一块
+- commit author 固定 `金亚峰 <jinyafeng@zhoupdata.com>`，走 `-c` 临时注入
+- 不 fork gin-vue-admin 当基础（BSL 1.1），目录结构参考即可，所有代码自己写
+- 不主动 `git push origin` —— owner 自己推
+- 看到空目录（带 `.gitkeep`）不要填，那是后续阶段的事
 
 ---
 
 ## 10. 风险 & 待确认事项
 
 ### 风险（提前打预防针）
+
 | 风险                       | 应对                                                                              |
 | -------------------------- | --------------------------------------------------------------------------------- |
-| akshare 频繁调用被封       | 加限流 + 本地缓存 + 失败重试退避；中后期切 tushare                                 |
-| 实时行情延迟               | akshare 是聚合源，秒级延迟可接受；高频需求后期换券商 L2                            |
-| AI 预测准确率天花板         | 明示"参考信号"非"交易信号"；UI 强调不确定性                                       |
-| 数据合规                   | 仅做分析，**不接入实盘交易接口**（首期）                                          |
-| 单兵开发节奏               | 用 worktree 分块，每块 < 1 天可 review                                            |
+| akshare 频繁调用被封       | 已加 jobs 调度限频；下一步（G13.7）加应用层限流                                   |
+| 实时行情延迟               | akshare 是聚合源，秒级延迟；高频需求后期换券商 L2（G13.2 后）                    |
+| AI 预测准确率天花板         | UI 已强调"参考信号非交易信号"；G13.3 上线时再统一文案                             |
+| 数据合规                   | **不接入实盘交易接口**（G13.9 仍建议显式不做）                                    |
+| 单兵开发节奏               | worktree 分块 + 每块 < 1 天可 review                                               |
+| SQLite vs MySQL 行为差异   | GORM zero-value / DATETIME 精度等差异已在 [`docs/GOTCHAS.md`](./GOTCHAS.md) 集中记录 |
+| ARCHITECTURE.md 与代码漂移 | 本次重写对齐了 main HEAD（`9224cf0`）；后续每次大改动 owner 应主动要求同步文档  |
 
-### 需要你拍板的点（建议先点头再开干）
-1. **项目代号**：`alphahunter` ✅ 已定
-2. **包名**：`src/alphahunter/`（跟项目同名）—— 确认？
-3. **数据库**：`MySQL 8.0` —— 字符集 `utf8mb4`，**无分区 vs 按月分区**（首期建议无分区，数据量过千万再加）
-4. **数据源主选**：`akshare` 主 + `tushare` 备 —— ok？
-5. **首期 AI 范围**：**只做 sklearn 基线**（RF + XGB），PyTorch 推到 Phase 6 后段 —— ok？
-6. **鉴权范围**：首期要不要做用户系统？还是先做"无登录单用户"模式（你自用），后期再加？
-7. **UI 库**：`Element Plus`（推荐，跟你 aiops-guard 一致）vs `Naive UI`（更现代）—— 建议 `Element Plus`
+### 待确认 / 已决策
+
+1. ✅ **项目代号**：`alphahunter`
+2. ✅ **包名**：`alphahunter`（go module path）
+3. ✅ **数据库**：`MySQL 8.0`（utf8mb4 / utf8mb4_unicode_ci，无分区）
+4. ✅ **数据源主选**：`akshare` 主 + `tushare` 备
+5. ✅ **LLM**：OpenAI-compatible 协议（Mock + 真实 provider 都走同一抽象）
+6. ✅ **UI 库**：`Element Plus`
+7. ⏳ **G13+ 优先级** —— 候选见 §9.2，owner 拍板
+8. ⏳ **WebSocket 鉴权机制** —— G13.2 上线前需定
+9. ⏳ **限流策略** —— G13.7 上线前需定（按 IP / 按 user / 按接口分级？）
 
 ---
 
 ## 11. 交付物 & 文档链接
 
-- **本文档**：`docs/ARCHITECTURE.md`
-- **`docs/DATA-SOURCES.md`**：akshare / tushare 接口速查（Phase 1 前补）
-- **`docs/API.md`**：自动从 FastAPI OpenAPI 生成
-- **`docs/RUNBOOK.md`**：运维手册（部署 / 备份 / 故障恢复）
-- **根 `README.md`**：项目门面
-- **`backend/README.md` + `frontend/README.md`**：各端独立说明
+| 文档 | 路径 | 状态 |
+| --- | --- | --- |
+| 架构文档（本文件） | [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) | v2.0 Go era（本次重写） |
+| 项目级踩坑集中地 | [`docs/GOTCHAS.md`](./GOTCHAS.md) | 维护中 |
+| 项目门面 | [`README.md`](../README.md) | v1.7（覆盖 G10 套件） |
+| AI agent 协作规约 | [`AGENTS.md`](../AGENTS.md) | v1.0 |
+| 后端启动 / 测试 / 代码质量 | [`server/README.md`](../server/README.md) | 需更新（G12 后） |
+| 前端启动 / 类型检查 / 构建 | [`frontend/README.md`](../frontend/README.md) | 需更新（G11.5 后） |
+| Docker 编排 | [`docker-compose.yml`](../docker-compose.yml) | 多 profile |
+| CI | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | 基础 |
+| 零成本调度 | [`.github/workflows/daily-analysis.yml`](../.github/workflows/daily-analysis.yml) | G10.8 |
 
 ---
 
-_文档维护者：项目 owner · 最后更新：见 git log_
+## 附录 · v1.0 Python era 归档
+
+v1.0 文档描述的是 Python 3.14 + FastAPI + SQLAlchemy + APScheduler 时代（已 archive）。其内容跟当前 Go 代码已完全脱钩，作为历史快照保留参考：
+
+- 主要技术栈（Python 时代）：Python 3.14 / FastAPI / SQLAlchemy 2.0 (async) / Pydantic v2 / alembic / APScheduler / akshare / tushare / loguru / pydantic-settings / httpx / sklearn + PyTorch
+- 当时路线图：Phase 0-10（scaffold → ingest → market-api → ta-analysis → fundamental → forecast → user-backtest → scheduler-lifespan → llm-polish）
+- 当时目录结构：`backend/src/alphahunter/` + `frontend/src/`
+- 旧 worktree：`phase0-scaffold` / `phase1-ingest` / ... / `phase9-10-llm-polish` —— **已 archive**，不要往里加 commit
+- 切换原因：性能 + 部署友好性 + 静态类型安全 → Go 1.22+
+
+> **建议**：v1.0 文档当前在 git 历史中可访问（`git log -- docs/ARCHITECTURE.md`），不必保留单独 archive 文件；如需明确标 history，可在 git tag 上记一笔 `arch-v1-python`。
+
+---
+
+_文档维护者：项目 owner · 最后更新：2026-07-03 · 对应 main HEAD `9224cf0`_
