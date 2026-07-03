@@ -104,10 +104,17 @@ func (s *AnalysisService) Analyze(ctx context.Context, req AnalyzeRequest) (*mod
 
 	// 1) Persist pending row first so an audit trail exists even if
 	// the LLM call hangs / process crashes mid-flight.
+	//
+	// Dashboard is initialized to "{}" because the column is
+	// type:json; MySQL 8 strict mode rejects empty string "" on
+	// insert. Same applies to RawPrompt / RawResponse columns
+	// (mediumtext) which accept "" but we initialize anyway for
+	// symmetry / cleaner row inspection.
 	report := &model.AnalysisReport{
-		TSCode: req.TSCode,
-		AsOf:   req.AsOf,
-		Status: model.AnalysisStatusPending,
+		TSCode:    req.TSCode,
+		AsOf:      req.AsOf,
+		Status:    model.AnalysisStatusPending,
+		Dashboard: "{}",
 	}
 	if err := s.db.WithContext(ctx).Create(report).Error; err != nil {
 		return nil, Wrap("Analyze:create-pending", err)
