@@ -66,9 +66,12 @@ func TestEnsureDatabase_CreatesWhenMissing(t *testing.T) {
 	cfg, _ := goMysql.ParseDSN(dsn)
 	dbName := cfg.DBName
 	t.Cleanup(func() {
-		// Always drop the throwaway DB at the end.
-		cfg.DBName = ""
-		conn, err := sql.Open("mysql", cfg.FormatDSN())
+		// Always drop the throwaway DB at the end. We rebuild the
+		// DSN each time so we don't accidentally mutate cfg across
+		// tests / closures.
+		bootstrapCfg, _ := goMysql.ParseDSN(dsn)
+		bootstrapCfg.DBName = ""
+		conn, err := sql.Open("mysql", bootstrapCfg.FormatDSN())
 		if err != nil {
 			return
 		}
@@ -120,14 +123,14 @@ func TestEnsureDatabase_IdempotentOnExisting(t *testing.T) {
 		t.Fatalf("first call: %v", err)
 	}
 	t.Cleanup(func() {
-		cfg, _ := goMysql.ParseDSN(dsn)
-		cfg.DBName = ""
-		conn, err := sql.Open("mysql", cfg.FormatDSN())
+		bootstrapCfg, _ := goMysql.ParseDSN(dsn)
+		bootstrapCfg.DBName = ""
+		conn, err := sql.Open("mysql", bootstrapCfg.FormatDSN())
 		if err != nil {
 			return
 		}
 		defer conn.Close()
-		_, _ = conn.Exec("DROP DATABASE IF EXISTS `" + cfg.DBName + "`")
+		_, _ = conn.Exec("DROP DATABASE IF EXISTS `" + bootstrapCfg.DBName + "`")
 	})
 
 	// Second call is a no-op (no error, no destructive change).
