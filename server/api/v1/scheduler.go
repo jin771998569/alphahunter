@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -74,4 +75,52 @@ func SchedulerHandler(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, resp)
+}
+
+// RunJobRequest is the body of POST /system/scheduler/run.
+type RunJobRequest struct {
+	Job string `json:"job"` // job name (must match a registered job)
+}
+
+// RunJobHandler serves POST /api/v1/system/scheduler/run.
+//
+// Fires a registered job synchronously on the calling goroutine and
+// returns its final status. The job must already be registered via
+// config.scheduler.jobs[]. Disabled / unknown jobs return 400.
+//
+// Useful for:
+//   - ops dashboards that want to trigger a sync on demand
+//   - dev / smoke tests that don't want to wait for the cron tick
+//   - one-shot recovery after a failed scheduled run
+//
+// Returns 503 when the scheduler wasn't wired at boot (e.g., config
+// scheduler.enabled: false).
+func RunJobHandler(c *gin.Context) {
+	if global.AH_SCHED == nil {
+		writeError(c, http.StatusServiceUnavailable,
+			errors.New("scheduler not initialized (config.scheduler.enabled=false?)"))
+		return
+	}
+	var req RunJobRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, http.StatusBadRequest,
+			errors.New("invalid json body: "+err.Error()))
+		return
+	}
+	if req.Job == "" {
+		writeError(c, http.StatusBadRequest, errors.New("job name required"))
+		return
+	}
+	ran := global.AH_SCHED.Run(req.Job)
+	if !ran {
+		writeError(c, http.StatusBadRequest,
+			errors.New("unknown or disabled job: "+req.Job))
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"job":      req.Job,
+		"ran":      true,
+		"ran_at":   time.Now().Format(time.RFC3339),
+		"prev_run": global.AH_SCHED.PrevRun(req.Job),
+	})
 }

@@ -117,6 +117,18 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 	}
 }
 
+// PrevRun returns the previous successful run time of a registered
+// job, or the zero time if the job is unknown or has never fired.
+// Reads from the underlying cron.Entry so the source of truth
+// stays in robfig/cron.
+func (s *Scheduler) PrevRun(name string) time.Time {
+	rj, ok := s.jobs[name]
+	if !ok {
+		return time.Time{}
+	}
+	return s.cron.Entry(rj.id).Prev
+}
+
 // Snapshot returns all registered jobs sorted by name with their next
 // and previous run times. Used by /api/v1/system/scheduler.
 //

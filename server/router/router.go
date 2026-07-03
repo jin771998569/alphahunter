@@ -33,6 +33,7 @@ func InitRouter() *gin.Engine {
 		// Diagnostics
 		apiV1.GET("/stock/count", v1.StockCountHandler)
 		apiV1.GET("/system/scheduler", v1.SchedulerHandler)
+		apiV1.POST("/system/scheduler/run", v1.RunJobHandler)
 
 		// Market data (Phase G4.2). All DB-first via service.MarketService;
 		// the daily kline endpoint falls through to source.Manager on
