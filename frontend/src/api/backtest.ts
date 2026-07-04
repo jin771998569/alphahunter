@@ -53,6 +53,11 @@ export interface Trade {
 // BacktestRun mirrors model.BacktestRun. metrics and equity_curve
 // are JSON strings — caller parses them with parseMetrics /
 // parseEquity.
+//
+// As of G13.1, async runs expose additional lifecycle fields
+// (status / started_at / finished_at / error_message). Synchronous
+// runs leave them unset since the row is fully populated on
+// creation.
 export interface BacktestRun {
   id: number
   ts_code: string
@@ -64,10 +69,16 @@ export interface BacktestRun {
   final_equity?: number
   metrics?: string
   equity_curve?: string
+  status?: string         // 'pending' | 'running' | 'success' | 'failed' (G13.1)
+  started_at?: string     // G13.1
+  finished_at?: string    // G13.1
+  error_message?: string  // G13.1, populated when status='failed'
   created_at: string
 }
 
-// RunBacktestRequest is the body of POST /backtest/run.
+// RunBacktestRequest is the body of POST /backtest/run AND
+// POST /backtest/async-run — both endpoints accept the same
+// payload shape.
 export interface RunBacktestRequest {
   ts_code: string
   strategy: string
@@ -82,6 +93,14 @@ export interface RunBacktestRequest {
 export interface RunBacktestResponse {
   run: BacktestRun
   trades?: Trade[]
+}
+
+// AsyncRunResponse is what POST /backtest/async-run returns:
+// the row id and initial status. Caller polls GET
+// /backtest/runs/:id until status leaves 'pending'.
+export interface AsyncRunResponse {
+  id: number
+  status: string
 }
 
 // ListRunsResponse is the standard paginated wrapper.
@@ -106,6 +125,13 @@ export function listBacktestStrategies(): Promise<{ items: StrategyInfo[] }> {
 /** POST /api/v1/backtest/run */
 export function runBacktest(req: RunBacktestRequest): Promise<RunBacktestResponse> {
   return post<RunBacktestResponse>('/v1/backtest/run', req)
+}
+
+/** POST /api/v1/backtest/async-run (Phase G13.1).
+ *  Returns 202 Accepted with { id, status: 'pending' }; callers
+ *  poll /backtest/runs/:id until status is 'success' or 'failed'. */
+export function runBacktestAsync(req: RunBacktestRequest): Promise<AsyncRunResponse> {
+  return post<AsyncRunResponse>('/v1/backtest/async-run', req)
 }
 
 /** GET /api/v1/backtest/runs */
@@ -166,4 +192,71 @@ export function formatPct(p: number): string {
 export function formatMoney(n: number): string {
   if (Number.isNaN(n) || !Number.isFinite(n)) return '-'
   return `¥${n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
+}
+
+// -----------------------------------------------------------------------------
+// Async lifecycle helpers (Phase G13.1)
+// -----------------------------------------------------------------------------
+
+/** Status values for async backtest runs (mirrors model.BTStatus*).
+ *  Synchronous runs don't expose status — they're always terminal. */
+export type BacktestStatus = 'pending' | 'running' | 'success' | 'failed'
+
+/** Whether a status is terminal (worker has finished). */
+export function isTerminalStatus(s: string | undefined | null): boolean {
+  return s === 'success' || s === 'failed'
+}
+
+/** Whether a status means "still in-flight" — caller should keep polling. */
+export function isInFlightStatus(s: string | undefined | null): boolean {
+  return s === 'pending' || s === 'running'
+}
+
+/** Element Plus el-tag color for a given backtest status.
+ *  - pending/running → warning (yellow, attention)
+ *  - success         → success (green)
+ *  - failed          → danger  (red)
+ *  - undefined/sync  → info    (grey; sync runs don't expose status)
+ */
+export function statusTagType(s: string | undefined | null): 'warning' | 'success' | 'danger' | 'info' {
+  switch (s) {
+    case 'pending':
+    case 'running':
+      return 'warning'
+    case 'success':
+      return 'success'
+    case 'failed':
+      return 'danger'
+    default:
+      return 'info'
+  }
+}
+
+/** Human-readable Chinese label for a status value. */
+export function statusLabel(s: string | undefined | null): string {
+  switch (s) {
+    case 'pending': return '排队中'
+    case 'running': return '执行中'
+    case 'success': return '已完成'
+    case 'failed':  return '失败'
+    default:        return '同步完成'
+  }
+}
+
+/** Compute the poll interval (ms) for the next status check.
+ *  Simple linear backoff: start at `base` ms, grow by `step` ms each
+ *  tick, capped at `max` ms. `tick` is the number of polls already
+ *  performed (0 for the first call).
+ *
+ *  Default profile: 1500ms → 2000ms → 2500ms → cap 5000ms. Tweak
+ *  via the named params when a strategy runs longer than expected.
+ */
+export function nextPollDelayMs(
+  tick: number,
+  base = 1500,
+  step = 500,
+  max = 5000,
+): number {
+  const d = base + tick * step
+  return d > max ? max : d
 }

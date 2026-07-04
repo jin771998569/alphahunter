@@ -79,6 +79,281 @@ db, _ := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 
 ---
 
+## 二次 `json.Marshal` 会把已 JSON-encoded 字符串再加引号转义
+
+**陷阱**：model 字段（如 `BacktestRun.Metrics`、`AnalysisReport.Dashboard`）
+持久化的是**已经是 JSON 字符串的** `string`，但 service 层重构时容易
+写出 `json.Marshal(json.RawMessage(existingString))` 这种"再 marshal
+一次"的代码 —— 出来的 bytes 会被 Go 当成"普通字符串"再编码一层，
+变成 `"{...}"`（带外层引号），前端 `JSON.parse()` 解出来是字符串而不是对象。
+
+**触发条件**：
+
+```go
+// service/backtest_service.go (G13.1 review 时发现，已修)
+res, _ := s.executeBacktest(ctx, req)  // res.Run.Metrics 已经是 `{"total_return":0.25,...}` 字符串
+db.Model(&row).Updates(map[string]interface{}{
+    "metrics": json.Marshal(json.RawMessage(res.Run.Metrics)),  // ❌ 二次 marshal
+})
+// 实际写入：`metrics = "\"{...}\""`，前端解析得到 string，不是 Metrics
+```
+
+**alphahunter 影响范围**：
+
+| 表 | 字段 | 是否有此风险 |
+| --- | --- | --- |
+| `backtest_runs` | `metrics` / `equity_curve` | ✅ G13.1 异步路径 UPDATE 时 |
+| `analysis_reports` | `dashboard` | ✅ G10.2 已用三层 fence parser 规避，未踩 |
+| `agent_conversations.messages` | JSON 字符串 | 间接相关，但走的是 JSON parse / stringify 链 |
+
+**绕开**：
+
+```go
+// 直接写字符串，不要再 marshal
+db.Model(&row).Updates(map[string]interface{}{
+    "metrics": res.Run.Metrics,  // ✅ res.Run.Metrics 已经是 JSON 字符串
+})
+```
+
+**根治**：
+
+- 抽象一个 `JSONString` 类型，让"已经是合法 JSON 的字符串"在类型层面
+  不可被二次 marshal —— 算 over-engineering，不做
+- 单元测试里加一条断言：UPDATE 后的行 metrics 字段 `JSON.parse` 后是
+  object 不是 string
+
+**排查路径（30 秒定位）**：
+
+1. SELECT 该行 metrics 字段 → `"{...}"`（带外层引号）→ 命中
+2. 看 service 层是否有 `json.Marshal(...)` 在写入前
+3. 也看 prompt builder / LLM 输出解析链路（`prompt/builder.go`）
+
+**参考**：
+- commit: alphahunter G13.1 `0112ee3`（executeAsyncRun 早期版本，已修正）
+
+---
+
+## SQLite shared-cache + 多 goroutine 写锁导致测试偶发 `database table is locked`
+
+**陷阱**：SQLite 内存 + `cache=shared` 的多连接 GORM 测试，跑 N≥5 的
+串行 INSERT 时，**worker goroutine 的 UPDATE 会跟主测试 goroutine 的
+INSERT 抢同一张表的全局写锁**。SQLite 没有行锁，只有一个全局 writer，
+且 `PRAGMA busy_timeout` 在 shared-cache 模式下行为不可靠 —— 即便设置
+5 秒，依然偶发 "database table is locked" 错误。
+
+**触发条件**：
+
+```go
+// service/backtest_service_test.go (G13.1)
+db := gorm.Open(sqlite.Open("file:TestFoo?mode=memory&cache=shared"))
+db.Exec("PRAGMA busy_timeout = 5000")  // 在 shared-cache 下基本无效
+
+for i := 0; i < 5; i++ {
+    svc.RunAsync(ctx, req)  // ← 后台 worker 启动后会调 UPDATE
+    // 下一次 INSERT 偶发失败
+}
+```
+
+**alphahunter 影响范围**：
+
+- 任何 service 层 SQLite 内存测试，只要 worker / 后台 goroutine 跟
+  主测试 goroutine 写同一张表
+- G12.3 之前的同步回测没有 worker，所以踩不到；G13.1 异步路径
+  **直接踩中**
+
+**绕开（不依赖 SQLite 改 driver）**：
+
+1. 测试用 N=1 + `waitForTerminal(t, db, id, 2*time.Second)` 轮询
+   代替 N=5 串行 —— 验证核心 contract（WaitGroup 阻塞、worker
+   状态机正确），不验证并发
+2. 文档 / GOTCHAS 显式说明"并发 INSERT 测试在 SQLite 不可靠，
+   生产 MySQL + autocommit 行锁下并发安全"
+
+**根治（不在 G13.1 范围）**：
+
+- CI 跑真实 MySQL（docker-compose 起 service 容器），SQLite 只跑
+  单 goroutine 单元测试
+- 或换 SQLite WAL + 严格 connection pool，GORM driver 层加 retry
+
+**排查路径（30 秒定位）**：
+
+1. 跑测试看到 `database table is locked` 报错
+2. 看是否用了 `cache=shared` + 多个 goroutine 写同一张表
+3. 简化测试到 N=1 + 轮询验证 contract
+
+**参考**：
+- commit: alphahunter G13.1 `0112ee3`（backtest_service_test.go 注释）
+
+---
+
+## 异步 worker 不能继承 handler 的 request context
+
+**陷阱**：HTTP handler 收到 `POST /async-run` 后立刻返回 202，但 worker
+goroutine 跑 5 秒才完成。如果 worker 用了 `c.Request.Context()` 作
+为 background context，**handler 返回的瞬间 request ctx 被取消，
+worker 立刻被 cancel** —— 跑一半的 kline fetch / engine 被打断，行
+永远停在 `running`。
+
+**触发条件**：
+
+```go
+// service/backtest_service.go (G13.1, 已修)
+func (s *BacktestService) RunAsync(ctx context.Context, req RunRequest) (*model.BacktestRun, error) {
+    // ← ctx 是 handler 的 request ctx
+    row := &model.BacktestRun{Status: "pending", ...}
+    s.db.WithContext(ctx).Create(row)
+
+    go func() {
+        // ❌ 直接用外层 ctx —— handler 返回后 ctx 取消
+        s.executeBacktest(ctx, req)
+    }()
+}
+
+// 正确：
+go func() {
+    bgCtx := context.Background()  // ✅ detached
+    s.executeBacktest(bgCtx, req)
+}()
+```
+
+**alphahunter 影响范围**：
+
+- 任何 service / worker goroutine 都不应继承 HTTP request ctx
+- G13.1 是第一个真正启 worker goroutine 的 service，**先在这里踩，
+  写好规范**
+
+**绕开**：
+
+- 启 goroutine 时**强制** `context.Background()` 或带 timeout 的
+  `context.WithTimeout(context.Background(), 5*time.Minute)`
+- 在 `executeAsyncRun` 入口明确注释 "使用 background ctx —— caller
+  ctx 已取消"
+
+**根治**：
+
+- 引入 "long-running task ctx" 工厂函数，统一所有 worker 的 ctx
+  来源，避免每个 service 重复判断
+- 暂不在 G13.1 范围（一次只解决一个）
+
+**排查路径（30 秒定位）**：
+
+1. 行永远 `status='running'`，`finished_at` 为 NULL
+2. 看 worker goroutine 启动处的 ctx 来源
+3. 验证 `defer cancel()` 是否被过早调用
+
+**参考**：
+- commit: alphahunter G13.1 `0112ee3`（executeAsyncRun 注释
+  "The background context is used because the caller's request
+  context has already been cancelled by the time this runs"）
+
+---
+
+## graceful shutdown 必须 scheduler 先停，再 drain worker，最后 srv.Shutdown
+
+**陷阱**：关停顺序错了会丢数据：
+
+1. **srv.Shutdown 在前**：HTTP 关闭，正在 POST 的 client 拿到
+   `connection closed`，但 worker 还在写 DB —— 如果 client 不知道
+   job_id，永远查不到结果
+2. **scheduler.Stop 在 worker drain 之后**：scheduler 关掉了，但
+   已经在跑的 worker 没等，进程退出时 worker goroutine 被 OS kill，
+   row 永远 `status='running'`
+
+**触发条件**：
+
+```go
+// main.go (G13.1, 已修)
+quit := <-quitCh
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+
+// ✅ 正确顺序
+if sched != nil { sched.Stop(ctx) }              // 1. scheduler 先停
+if svc := global.AH_BACKTEST_SVC; svc != nil {
+    svc.Wait()                                    // 2. drain in-flight workers
+}
+srv.Shutdown(ctx)                                 // 3. HTTP 最后关
+```
+
+**alphahunter 影响范围**：
+
+- G3 scheduler 阶段已经有 scheduler.Stop，**顺序的 contract 没文档化**
+- G13.1 加 worker drain 后顺序变成 3 步，每步的 rationale 都要可读
+
+**绕开**：
+
+- 固定三段式写顺序（注释里写明）
+- 每加一个新 subsystem（worker / queue / cache warmer）都遵循同样顺序
+
+**根治**：
+
+- 抽象 `Lifecycle` interface（Start/Stop），每个 subsystem 实现，
+  main.go 统一编排
+- 暂不做（G13.x 累积到一定规模再抽象）
+
+**排查路径（30 秒定位）**：
+
+1. SIGTERM 后 row 永远 `running` → drain 顺序错了
+2. SIGTERM 后 client 拿到 `connection closed` → srv.Shutdown 在前了
+
+**参考**：
+- commit: alphahunter G13.1 `9417475`（main.go graceful shutdown 注释）
+
+---
+
+## GORM AutoMigrate 加列幂等，但要求列在 struct 里 + 不删列
+
+**陷阱**：GORM AutoMigrate 对**加列**幂等（已存在的表 ALTER TABLE ADD
+COLUMN 不会重复执行），但**删列不删**（struct 里去掉字段，DB 列还在），
+且**类型变更不自动迁移**。所以 model 加新字段时直接加进 struct 即可
+—— G13.1 给 `BacktestRun` 加 `status` / `started_at` / `finished_at` /
+`error_message` 时，存量 `backtest_runs` 表在第一次 AutoMigrate 时自动
+ALTER 新列，老行的 status 走 default `'success'`，started_at /
+finished_at / error_message 为 NULL —— 0 数据迁移脚本。
+
+**触发条件**：
+
+```go
+// model/backtest.go (G13.1)
+type BacktestRun struct {
+    // ... G12.3 字段
+    Status       string         `gorm:"column:status;size:16;not null;default:'success'"`
+    StartedAt    *time.Time     `gorm:"column:started_at"`
+    FinishedAt   *time.Time     `gorm:"column:finished_at"`
+    ErrorMessage sql.NullString `gorm:"column:error_message;type:text"`
+}
+
+// server/main.go 的 AutoMigrate 列表已经有 BacktestRun ——
+// 第一次启动 G13.1 代码时 GORM 自动 ALTER TABLE backtest_runs
+// ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'success',
+// ADD COLUMN started_at DATETIME(3), ...
+```
+
+**alphahunter 影响范围**：
+
+- **任何 phase 升级加 model 字段**，优先用 AutoMigrate，不要写 alembic
+- 注意：删字段 / 改类型 / 重命名 = 写迁移脚本，不是 AutoMigrate 能干的
+
+**绕开**：
+
+- 加列：直接改 struct，AutoMigrate 自动加
+- 删列：写 `ALTER TABLE ... DROP COLUMN ...` 显式迁移；GORM 不做
+- 改类型：写显式 `ALTER TABLE ... MODIFY COLUMN ...`；GORM 不做
+- 重命名：写显式迁移；GORM 不会把 `OldName` 自动 rename 成 `NewName`
+
+**排查路径（30 秒定位）**：
+
+1. 启动后看到 `ALTER TABLE` SQL → AutoMigrate 在跑
+2. 表里没新列 → struct 字段忘了加 `gorm:"column:xxx"` tag
+3. 默认值不对 → 检查 struct tag 的 `default:X` 是否带引号（string
+   默认值要 `'x'`，int 不带）
+
+**参考**：
+- 已有 G12.6 那条 `MySQL ensureDatabase bootstrap 模式` gotcha
+- AutoMigrate 列表：`server/main.go:71-89`
+
+---
+
 ## [占位] 更多 gotcha 待 append
 
 新发现直接加在下方，按"陷阱 / 触发条件 / 影响范围 / 修法 / 参考"五段写。

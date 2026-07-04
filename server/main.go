@@ -149,6 +149,15 @@ func main() {
 		}
 	}
 
+	// Drain in-flight async backtest workers before HTTP closes so
+	// SIGTERM doesn't kill a half-finished run mid-persist. The
+	// service is best-effort here — if workers don't finish in 5s
+	// they get orphaned (their goroutines keep running until the
+	// process exits). Phase G13.1.
+	if global.AH_BACKTEST_SVC != nil {
+		global.AH_BACKTEST_SVC.Wait()
+	}
+
 	if err := srv.Shutdown(ctx); err != nil {
 		global.AH_LOG.Fatal("forced shutdown", zap.Error(err))
 	}

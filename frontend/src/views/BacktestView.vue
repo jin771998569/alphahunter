@@ -14,6 +14,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import {
   listBacktestStrategies,
   runBacktest,
+  runBacktestAsync,
   listBacktestRuns,
   getBacktestRun,
   parseMetrics,
@@ -21,6 +22,10 @@ import {
   formatPct,
   formatMoney,
   returnTagType,
+  statusTagType,
+  statusLabel,
+  isInFlightStatus,
+  nextPollDelayMs,
   type StrategyInfo,
   type BacktestRun,
   type Metrics,
@@ -51,6 +56,10 @@ const form = ref({
   commission_rate: 0.00025,
 })
 
+// Phase G13.1: switch between sync (POST /run, blocks until done)
+// and async (POST /async-run, returns job_id immediately + poll).
+const mode = ref<'sync' | 'async'>('sync')
+
 function defaultStart() {
   const d = new Date()
   d.setFullYear(d.getFullYear() - 1)
@@ -69,6 +78,79 @@ const selectedRun = ref<BacktestRun | null>(null)
 const selectedMetrics = ref<Metrics | null>(null)
 const selectedEquity = ref<EquityPoint[]>([])
 const selectedTrades = ref<any[]>([])
+
+// -----------------------------------------------------------------------------
+// Async poll state (Phase G13.1)
+// -----------------------------------------------------------------------------
+
+const polling = ref(false)        // true while a setTimeout-driven poll loop is active
+let pollTick = 0                   // backoff tick counter for nextPollDelayMs
+let pollTimeoutId: ReturnType<typeof setTimeout> | null = null
+
+function cancelPoll() {
+  if (pollTimeoutId != null) {
+    clearTimeout(pollTimeoutId)
+    pollTimeoutId = null
+  }
+  polling.value = false
+  pollTick = 0
+}
+
+// startPoll is called after a successful async submission. It walks
+// the run row's status through pending → running → terminal, then
+// either renders the metrics (success) or surfaces error_message
+// (failed). On user navigation away, onBeforeUnmount clears the
+// pending setTimeout so we don't update state on an unmounted view.
+async function startPoll(jobId: number) {
+  cancelPoll()
+  polling.value = true
+  pollTick = 0
+  const tick = async () => {
+    try {
+      const resp = await getBacktestRun(jobId)
+      selectedRun.value = resp.run
+      selectedTrades.value = resp.trades || []
+      // status: pending/running → keep polling with backoff
+      // status: success → render metrics + chart
+      // status: failed → show error_message, no chart
+      if (isInFlightStatus(resp.run.status)) {
+        const delay = nextPollDelayMs(pollTick)
+        pollTick += 1
+        pollTimeoutId = setTimeout(tick, delay)
+        return
+      }
+      // Terminal
+      if (resp.run.status === 'success') {
+        selectedMetrics.value = parseMetrics(resp.run.metrics)
+        selectedEquity.value = parseEquityCurve(resp.run.equity_curve) || []
+        await nextTick()
+        const buyDates = selectedTrades.value
+          .filter((t) => t.side === 'buy')
+          .map((t) => t.trade_date)
+        const sellDates = selectedTrades.value
+          .filter((t) => t.side === 'sell')
+          .map((t) => t.trade_date)
+        renderEquityChart(selectedEquity.value, buyDates, sellDates)
+        ElMessage.success(`异步回测完成：id=${resp.run.id}`)
+      } else if (resp.run.status === 'failed') {
+        selectedMetrics.value = null
+        selectedEquity.value = []
+        ElMessage.error(`异步回测失败：${resp.run.error_message || '(no error message)'}`)
+      }
+      polling.value = false
+      pollTimeoutId = null
+      pollTick = 0
+      await loadRecent()
+    } catch (e) {
+      // Network blip — keep polling; cancelPoll handles user-initiated stop
+      const delay = nextPollDelayMs(pollTick)
+      pollTick += 1
+      pollTimeoutId = setTimeout(tick, delay)
+    }
+  }
+  // Kick off first tick immediately
+  pollTimeoutId = setTimeout(tick, 0)
+}
 
 // -----------------------------------------------------------------------------
 // Chart
@@ -127,6 +209,7 @@ function renderEquityChart(equity: EquityPoint[], buyDates: string[], sellDates:
 }
 
 onBeforeUnmount(() => {
+  cancelPoll()
   equityChart?.dispose()
 })
 
@@ -156,6 +239,7 @@ const loadRecent = async () => {
 }
 
 const loadRunDetail = async (id: number) => {
+  cancelPoll()
   try {
     const resp = await getBacktestRun(id)
     selectedRun.value = resp.run
@@ -190,33 +274,57 @@ const submitRun = async () => {
     ElMessage.warning('请输入股票代码（如 600519.SH）')
     return
   }
+  cancelPoll()
   submitting.value = true
+  const baseReq = {
+    ts_code: form.value.ts_code.trim(),
+    strategy: form.value.strategy,
+    start_date: form.value.start_date,
+    end_date: form.value.end_date,
+    initial_cash: form.value.initial_cash,
+    allow_fractional: form.value.allow_fractional,
+    commission_rate: form.value.commission_rate,
+  }
   try {
-    const resp = await runBacktest({
-      ts_code: form.value.ts_code.trim(),
-      strategy: form.value.strategy,
-      start_date: form.value.start_date,
-      end_date: form.value.end_date,
-      initial_cash: form.value.initial_cash,
-      allow_fractional: form.value.allow_fractional,
-      commission_rate: form.value.commission_rate,
-    })
-    ElMessage.success(`回测完成：id=${resp.run.id}`)
-    selectedRun.value = resp.run
-    selectedMetrics.value = parseMetrics(resp.run.metrics)
-    selectedEquity.value = parseEquityCurve(resp.run.equity_curve) || []
-    selectedTrades.value = resp.trades || []
-    await nextTick()
-    const buyDates = (resp.trades || [])
-      .filter((t) => t.side === 'buy')
-      .map((t) => t.trade_date)
-    const sellDates = (resp.trades || [])
-      .filter((t) => t.side === 'sell')
-      .map((t) => t.trade_date)
-    renderEquityChart(selectedEquity.value, buyDates, sellDates)
-    await loadRecent()
+    if (mode.value === 'sync') {
+      const resp = await runBacktest(baseReq)
+      ElMessage.success(`回测完成：id=${resp.run.id}`)
+      selectedRun.value = resp.run
+      selectedMetrics.value = parseMetrics(resp.run.metrics)
+      selectedEquity.value = parseEquityCurve(resp.run.equity_curve) || []
+      selectedTrades.value = resp.trades || []
+      await nextTick()
+      const buyDates = (resp.trades || [])
+        .filter((t) => t.side === 'buy')
+        .map((t) => t.trade_date)
+      const sellDates = (resp.trades || [])
+        .filter((t) => t.side === 'sell')
+        .map((t) => t.trade_date)
+      renderEquityChart(selectedEquity.value, buyDates, sellDates)
+      await loadRecent()
+    } else {
+      const resp = await runBacktestAsync(baseReq)
+      // Show an immediate placeholder row (status=pending) so the
+      // user sees something while the first poll is in flight.
+      selectedRun.value = {
+        id: resp.id,
+        ts_code: baseReq.ts_code,
+        strategy: baseReq.strategy,
+        start_date: baseReq.start_date,
+        end_date: baseReq.end_date,
+        allow_fractional: baseReq.allow_fractional ?? true,
+        status: resp.status,
+        created_at: new Date().toISOString(),
+      }
+      selectedMetrics.value = null
+      selectedEquity.value = []
+      selectedTrades.value = []
+      ElMessage.info(`异步回测已提交：id=${resp.id}，后台执行中…`)
+      await startPoll(resp.id)
+    }
   } catch (e) {
     ElMessage.error(`回测失败：${(e as Error).message}`)
+    polling.value = false
   } finally {
     submitting.value = false
   }
@@ -229,6 +337,16 @@ const submitRun = async () => {
 const strategyLabel = (id: string) => {
   return strategies.value.find((s) => s.id === id)?.name || id
 }
+
+// True only when the selected run is async AND still in-flight.
+// Drives the "执行中…" placeholder card vs. the metrics chart.
+const selectedRunInFlight = computed(
+  () => !!selectedRun.value && isInFlightStatus(selectedRun.value.status),
+)
+
+const selectedRunFailed = computed(
+  () => !!selectedRun.value && selectedRun.value.status === 'failed',
+)
 
 const metricsCards = computed(() => {
   if (!selectedMetrics.value) return []
@@ -309,8 +427,27 @@ watch(
             </el-form-item>
           </el-col>
           <el-col :span="6">
+            <el-form-item label="运行模式">
+              <el-radio-group v-model="mode">
+                <el-radio-button value="sync">同步</el-radio-button>
+                <el-radio-button value="async">异步</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :span="24">
             <el-form-item>
-              <el-button type="primary" :loading="submitting" @click="submitRun">运行回测</el-button>
+              <el-button
+                type="primary"
+                :loading="submitting || polling"
+                @click="submitRun"
+              >
+                {{ mode === 'sync' ? '运行回测' : '异步提交' }}
+              </el-button>
+              <span v-if="mode === 'async'" class="mode-hint">
+                大数据量 / 多任务场景推荐；提交后立即返回，后台执行
+              </span>
             </el-form-item>
           </el-col>
         </el-row>
@@ -327,12 +464,46 @@ watch(
               · {{ strategyLabel(selectedRun.strategy) }}
               · {{ selectedRun.start_date }} → {{ selectedRun.end_date }}
             </span>
-            <el-tag v-if="selectedMetrics" :type="totalReturnTag" size="large" effect="dark">
-              收益 {{ formatPct(selectedMetrics.total_return) }}
-            </el-tag>
+            <div class="result-tags">
+              <el-tag
+                v-if="selectedRun.status"
+                :type="statusTagType(selectedRun.status)"
+                size="large"
+                effect="dark"
+              >
+                {{ statusLabel(selectedRun.status) }}
+              </el-tag>
+              <el-tag v-if="selectedMetrics" :type="totalReturnTag" size="large" effect="dark">
+                收益 {{ formatPct(selectedMetrics.total_return) }}
+              </el-tag>
+            </div>
           </div>
         </template>
-        <div class="metrics-grid">
+
+        <!-- In-flight placeholder: poll is still running, no metrics yet. -->
+        <div v-if="selectedRunInFlight" class="in-flight">
+          <span class="spin-dot">⟳</span>
+          <span>
+            异步任务执行中…（id={{ selectedRun.id }}）
+            <span v-if="selectedRun.started_at">
+              · 已开始 {{ selectedRun.started_at }}
+            </span>
+          </span>
+        </div>
+
+        <!-- Failed placeholder: surface error_message, no metrics/chart. -->
+        <div v-else-if="selectedRunFailed" class="failed-block">
+          <el-alert
+            type="error"
+            :title="`回测失败（id=${selectedRun.id}）`"
+            :description="selectedRun.error_message || '(no error message)'"
+            show-icon
+            :closable="false"
+          />
+        </div>
+
+        <!-- Success: render metrics cards. -->
+        <div v-else-if="selectedMetrics" class="metrics-grid">
           <div v-for="card in metricsCards" :key="card.label" class="metric-card">
             <div class="metric-label">{{ card.label }}</div>
             <div class="metric-value" :style="{ color: card.color }">{{ card.value }}</div>
@@ -340,11 +511,11 @@ watch(
         </div>
       </el-card>
 
-      <el-card v-if="selectedEquity.length > 0" shadow="never" class="chart-card">
+      <el-card v-if="!selectedRunInFlight && !selectedRunFailed && selectedEquity.length > 0" shadow="never" class="chart-card">
         <div ref="equityEl" class="chart-canvas"></div>
       </el-card>
 
-      <el-card v-if="selectedTrades.length > 0" shadow="never" class="trade-card">
+      <el-card v-if="!selectedRunInFlight && !selectedRunFailed && selectedTrades.length > 0" shadow="never" class="trade-card">
         <template #header><span>交易记录 ({{ selectedTrades.length }} 笔)</span></template>
         <el-table :data="selectedTrades" stripe size="small" max-height="380">
           <el-table-column label="日期" prop="trade_date" min-width="110" />
@@ -425,6 +596,36 @@ watch(
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+.result-tags {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.mode-hint {
+  margin-left: 12px;
+  color: #909399;
+  font-size: 12px;
+}
+.in-flight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 12px;
+  color: #e6a23c;
+  font-size: 14px;
+}
+.in-flight .spin-dot {
+  display: inline-block;
+  font-size: 18px;
+  animation: spin 1.2s linear infinite;
+}
+.failed-block {
+  padding: 4px 0;
+}
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 .metrics-grid {
   display: grid;

@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -18,10 +20,24 @@ import (
 // BacktestService orchestrates one backtest run: fetch kline via
 // MarketService, instantiate the requested strategy, run the pure
 // engine, persist the run + child trades (Phase G12.3).
+//
+// As of Phase G13.1 the service exposes two entry points:
+//
+//   - Run(ctx, req)      — synchronous; writes a finished row.
+//   - RunAsync(ctx, req) — fire-and-forget; writes a "pending" row,
+//     returns its ID immediately, then runs in a background
+//     goroutine that updates the row to "running" →
+//     "success" / "failed". Use the returned ID with
+//     GetByID(ctx, id) to poll.
+//
+// The async path shares the "validate + kline + engine" core with
+// the sync path via executeBacktest(); persistence is the only
+// difference (Create new row vs. UPDATE existing pending row).
 type BacktestService struct {
 	db   *gorm.DB
 	mkt  *MarketService // for kline fetch — nullable (caller degrades to error)
 	log  *zap.Logger
+	wg   sync.WaitGroup // tracks in-flight async workers
 }
 
 // NewBacktestService wires the service. db is required, mkt is
@@ -40,7 +56,7 @@ func NewBacktestService(db *gorm.DB, mkt *MarketService, log *zap.Logger) *Backt
 // DTOs
 // -----------------------------------------------------------------------------
 
-// RunRequest is the input to Run().
+// RunRequest is the input to Run() and RunAsync().
 type RunRequest struct {
 	TSCode          string
 	Strategy        string  // one of model.Strategy*
@@ -109,34 +125,123 @@ type StrategyInfo struct {
 }
 
 // -----------------------------------------------------------------------------
-// Run / List / Get
+// Run / RunAsync / List / Get
 // -----------------------------------------------------------------------------
 
-// Run executes a backtest end-to-end and persists the result.
+// Run executes a backtest end-to-end and persists the result
+// synchronously. The returned row's status defaults to "success".
 func (s *BacktestService) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
+	res, err := s.executeBacktest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	run, trades, perr := s.persistRun(ctx, res.Run, res.Trades)
+	if perr != nil {
+		s.log.Warn("backtest persist failed",
+			zap.String("ts_code", req.TSCode),
+			zap.String("strategy", req.Strategy),
+			zap.Error(perr))
+		// Best-effort: still return the in-memory result.
+	}
+	return &RunResult{Run: run, Trades: trades}, nil
+}
+
+// RunAsync inserts a "pending" backtest_runs row and returns it
+// immediately, then runs the backtest in a background goroutine that
+// updates the row through "running" → "success" / "failed".
+//
+// The caller's request context is NOT propagated to the worker —
+// when the HTTP handler returns, the request context is cancelled,
+// which would abort the in-flight kline fetch / engine execution.
+// The worker uses context.Background() instead. The handler should
+// return 202 Accepted + the row id; clients poll
+// GET /backtest/runs/:id until Status != "pending".
+//
+// Performs the cheap synchronous validations (TSCode, Strategy,
+// date range) up front so the caller gets immediate feedback on
+// malformed input rather than discovering it minutes later via the
+// row's error_message.
+//
+// nil MarketService still produces a row, but it transitions
+// straight to "failed" once the worker tries to fetch kline.
+func (s *BacktestService) RunAsync(ctx context.Context, req RunRequest) (*model.BacktestRun, error) {
 	if req.TSCode == "" {
-		return nil, Wrap("Run:ts-code-empty", ErrBadRequest)
+		return nil, Wrap("RunAsync:ts-code-empty", ErrBadRequest)
 	}
 	if req.Strategy == "" {
-		return nil, Wrap("Run:strategy-empty", ErrBadRequest)
+		return nil, Wrap("RunAsync:strategy-empty", ErrBadRequest)
 	}
 	if req.StartDate.IsZero() || req.EndDate.IsZero() || !req.EndDate.After(req.StartDate) {
-		return nil, Wrap("Run:bad-date-range", ErrBadRequest)
+		return nil, Wrap("RunAsync:bad-date-range", ErrBadRequest)
+	}
+
+	pending := &model.BacktestRun{
+		TSCode:          req.TSCode,
+		Strategy:        req.Strategy,
+		StartDate:       req.StartDate,
+		EndDate:         req.EndDate,
+		InitialCash:     decimal.NullDecimal{Decimal: decimal.NewFromFloat(req.InitialCash), Valid: true},
+		AllowFractional: true,
+		Status:          model.BTStatusPending,
+	}
+	if req.AllowFractional != nil {
+		pending.AllowFractional = *req.AllowFractional
+	}
+	if err := s.db.WithContext(ctx).Create(pending).Error; err != nil {
+		return nil, Wrap("RunAsync:insert-pending", err)
+	}
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.executeAsyncRun(pending.ID, req)
+	}()
+
+	return pending, nil
+}
+
+// Wait blocks until all in-flight async workers finish. Returns
+// immediately when no workers are active. Called from main.go's
+// graceful-shutdown sequence so a SIGTERM doesn't kill a half-
+// finished backtest mid-persist.
+func (s *BacktestService) Wait() {
+	s.wg.Wait()
+}
+
+// -----------------------------------------------------------------------------
+// Shared core: executeBacktest
+// -----------------------------------------------------------------------------
+
+// executeBacktest runs the validate + kline + engine portion that
+// both Run() and RunAsync() need. It returns a fully-built
+// BacktestRun record (with metrics + equity curve JSON already
+// encoded) plus the trade list, but does NOT write to the database
+// — callers own the persistence step (Create for sync, UPDATE for
+// async).
+func (s *BacktestService) executeBacktest(ctx context.Context, req RunRequest) (*RunResult, error) {
+	if req.TSCode == "" {
+		return nil, Wrap("execute:ts-code-empty", ErrBadRequest)
+	}
+	if req.Strategy == "" {
+		return nil, Wrap("execute:strategy-empty", ErrBadRequest)
+	}
+	if req.StartDate.IsZero() || req.EndDate.IsZero() || !req.EndDate.After(req.StartDate) {
+		return nil, Wrap("execute:bad-date-range", ErrBadRequest)
 	}
 	if s.mkt == nil {
-		return nil, Wrap("Run:no-market-service", ErrBadRequest)
+		return nil, Wrap("execute:no-market-service", ErrBadRequest)
 	}
 	strategy, err := strategyFor(req.Strategy)
 	if err != nil {
-		return nil, Wrap("Run:bad-strategy", ErrBadRequest)
+		return nil, Wrap("execute:bad-strategy", ErrBadRequest)
 	}
 	bars, err := s.mkt.GetKline(ctx, req.TSCode, "daily", req.StartDate, req.EndDate)
 	if err != nil {
-		return nil, Wrap("Run:GetKline", err)
+		return nil, Wrap("execute:GetKline", err)
 	}
 	if len(bars) < 30 {
 		return nil, Wrap(
-			fmt.Sprintf("Run:insufficient-kline:%d", len(bars)),
+			fmt.Sprintf("execute:insufficient-kline:%d", len(bars)),
 			ErrBadRequest,
 		)
 	}
@@ -159,59 +264,124 @@ func (s *BacktestService) Run(ctx context.Context, req RunRequest) (*RunResult, 
 		AllowFractional: allowFrac,
 		CommissionRate:  req.CommissionRate,
 	})
-	run, trades, perr := s.persist(ctx, req, result)
-	if perr != nil {
-		s.log.Warn("backtest persist failed",
-			zap.String("ts_code", req.TSCode),
-			zap.String("strategy", req.Strategy),
-			zap.Error(perr))
-		// Best-effort: still return the in-memory result.
-	}
+	run := buildRunRecord(req, result)
+	trades := convertTrades(result.Trades)
 	return &RunResult{Run: run, Trades: trades}, nil
 }
 
-func (s *BacktestService) persist(ctx context.Context, req RunRequest, r backtest.BacktestResult) (*model.BacktestRun, []model.BacktestTrade, error) {
-	metricsJSON, _ := json.Marshal(r.Metrics)
-	equityJSON, _ := json.Marshal(r.Equity)
-
-	run := &model.BacktestRun{
-		TSCode:          req.TSCode,
-		Strategy:        req.Strategy,
-		StartDate:       req.StartDate,
-		EndDate:         req.EndDate,
-		InitialCash:     decimal.NullDecimal{Decimal: decimal.NewFromFloat(req.InitialCash), Valid: true},
-		AllowFractional: true,
-		FinalEquity:     decimal.NullDecimal{Decimal: decimal.NewFromFloat(r.Metrics.FinalEquity), Valid: true},
-		Metrics:         string(metricsJSON),
-		EquityCurve:     string(equityJSON),
+// executeAsyncRun is the worker goroutine body for RunAsync. It
+// transitions the row through "running" → terminal state. Errors
+// are written into the row's error_message column so the caller
+// polling GET /backtest/runs/:id sees the failure reason without
+// needing log access.
+//
+// The background context is used because the caller's request
+// context has already been cancelled by the time this runs.
+func (s *BacktestService) executeAsyncRun(jobID uint64, req RunRequest) {
+	bgCtx := context.Background()
+	startedAt := time.Now()
+	if err := s.db.WithContext(bgCtx).
+		Model(&model.BacktestRun{}).
+		Where("id = ?", jobID).
+		Updates(map[string]interface{}{
+			"status":     model.BTStatusRunning,
+			"started_at": &startedAt,
+		}).Error; err != nil {
+		s.log.Error("async backtest: failed to mark running",
+			zap.Uint64("id", jobID),
+			zap.Error(err))
+		// Without the running marker we still try to finish the
+		// job below — the failure-marker update is more important
+		// than the running marker, and we don't want a transient
+		// model hiccup to lose the outcome.
 	}
-	if req.AllowFractional != nil {
-		run.AllowFractional = *req.AllowFractional
+
+	res, runErr := s.executeBacktest(bgCtx, req)
+	finishedAt := time.Now()
+	if runErr != nil {
+		s.markAsyncFailed(bgCtx, jobID, runErr, finishedAt)
+		return
 	}
 
+	// Success: update the existing job row in place + insert trades
+	// in a single transaction so we never leave a "success" row
+	// without its child trades.
+	//
+	// res.Run.Metrics / EquityCurve are already JSON-encoded strings
+	// (built by buildRunRecord) so we write them verbatim — no
+	// second marshal, that would double-encode the quotes.
+	if perr := s.db.WithContext(bgCtx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.BacktestRun{}).
+			Where("id = ?", jobID).
+			Updates(map[string]interface{}{
+				"status":       model.BTStatusSuccess,
+				"finished_at":  &finishedAt,
+				"metrics":      res.Run.Metrics,
+				"equity_curve": res.Run.EquityCurve,
+				"final_equity": res.Run.FinalEquity,
+			}).Error; err != nil {
+			return fmt.Errorf("update success row: %w", err)
+		}
+		if len(res.Trades) > 0 {
+			rows := make([]model.BacktestTrade, len(res.Trades))
+			for i, t := range res.Trades {
+				rows[i] = t
+				rows[i].RunID = jobID
+			}
+			if err := tx.Create(&rows).Error; err != nil {
+				return fmt.Errorf("insert trades: %w", err)
+			}
+		}
+		return nil
+	}); perr != nil {
+		s.log.Error("async backtest: success path persist failed",
+			zap.Uint64("id", jobID),
+			zap.Error(perr))
+		s.markAsyncFailed(bgCtx, jobID, perr, finishedAt)
+	}
+}
+
+// markAsyncFailed transitions a row to "failed" + writes
+// error_message. error_message column is TEXT (max 65535 bytes in
+// MySQL) so we truncate defensively.
+func (s *BacktestService) markAsyncFailed(ctx context.Context, jobID uint64, runErr error, finishedAt time.Time) {
+	msg := runErr.Error()
+	if len(msg) > 65000 {
+		msg = msg[:65000] + "...(truncated)"
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&model.BacktestRun{}).
+		Where("id = ?", jobID).
+		Updates(map[string]interface{}{
+			"status":        model.BTStatusFailed,
+			"finished_at":   &finishedAt,
+			"error_message": sql.NullString{String: msg, Valid: true},
+		}).Error; err != nil {
+		s.log.Error("async backtest: failed to mark failed",
+			zap.Uint64("id", jobID),
+			zap.Error(err))
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Persistence helpers
+// -----------------------------------------------------------------------------
+
+// persistRun writes a finished BacktestRun + its child trades in a
+// single transaction. The returned trades slice is reloaded from
+// the DB so the IDs assigned by auto_increment are populated.
+func (s *BacktestService) persistRun(ctx context.Context, run *model.BacktestRun, trades []model.BacktestTrade) (*model.BacktestRun, []model.BacktestTrade, error) {
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(run).Error; err != nil {
 			return fmt.Errorf("insert backtest_runs: %w", err)
 		}
-		if len(r.Trades) > 0 {
-			trades := make([]model.BacktestTrade, 0, len(r.Trades))
-			for _, t := range r.Trades {
-				trades = append(trades, model.BacktestTrade{
-					RunID:         run.ID,
-					TradeDate:     t.Date,
-					Side:          string(t.Side),
-					Price:         decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.Price), Valid: true},
-					Qty:           decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.Qty), Valid: true},
-					Notional:      decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.Notional), Valid: true},
-					Commission:    decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.Commission), Valid: true},
-					CashAfter:     decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.CashAfter), Valid: true},
-					PositionAfter: decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.PositionAfter), Valid: true},
-					AvgCostAfter:  decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.AvgCostAfter), Valid: true},
-					RealizedPnL:   decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.RealizedPnL), Valid: true},
-					Note:          t.Note,
-				})
+		if len(trades) > 0 {
+			rows := make([]model.BacktestTrade, len(trades))
+			copy(rows, trades)
+			for i := range rows {
+				rows[i].RunID = run.ID
 			}
-			if err := tx.Create(&trades).Error; err != nil {
+			if err := tx.Create(&rows).Error; err != nil {
 				return fmt.Errorf("insert backtest_trades: %w", err)
 			}
 		}
@@ -222,11 +392,65 @@ func (s *BacktestService) persist(ctx context.Context, req RunRequest, r backtes
 	}
 
 	// Reload the trades to return ids.
-	var trades []model.BacktestTrade
-	if err := s.db.WithContext(ctx).Where("run_id = ?", run.ID).Order("trade_date asc, id asc").Find(&trades).Error; err != nil {
+	var reloaded []model.BacktestTrade
+	if err := s.db.WithContext(ctx).
+		Where("run_id = ?", run.ID).
+		Order("trade_date asc, id asc").
+		Find(&reloaded).Error; err != nil {
 		return run, nil, fmt.Errorf("reload trades: %w", err)
 	}
-	return run, trades, nil
+	return run, reloaded, nil
+}
+
+// buildRunRecord constructs a BacktestRun row in memory — does not
+// touch the DB. Shared by executeBacktest() so sync and async paths
+// produce identical row content.
+func buildRunRecord(req RunRequest, r backtest.BacktestResult) *model.BacktestRun {
+	metricsJSON, _ := json.Marshal(r.Metrics)
+	equityJSON, _ := json.Marshal(r.Equity)
+	run := &model.BacktestRun{
+		TSCode:          req.TSCode,
+		Strategy:        req.Strategy,
+		StartDate:       req.StartDate,
+		EndDate:         req.EndDate,
+		InitialCash:     decimal.NullDecimal{Decimal: decimal.NewFromFloat(req.InitialCash), Valid: true},
+		AllowFractional: true,
+		FinalEquity:     decimal.NullDecimal{Decimal: decimal.NewFromFloat(r.Metrics.FinalEquity), Valid: true},
+		Metrics:         string(metricsJSON),
+		EquityCurve:     string(equityJSON),
+		Status:          model.BTStatusSuccess,
+	}
+	if req.AllowFractional != nil {
+		run.AllowFractional = *req.AllowFractional
+	}
+	return run
+}
+
+// convertTrades maps engine.Trade rows into model rows ready for
+// DB insertion. RunID is left zero — callers (persistRun,
+// executeAsyncRun) stamp it just before INSERT so the value
+// matches the row's actual ID at insert time.
+func convertTrades(src []backtest.Trade) []model.BacktestTrade {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]model.BacktestTrade, len(src))
+	for i, t := range src {
+		out[i] = model.BacktestTrade{
+			TradeDate:     t.Date,
+			Side:          string(t.Side),
+			Price:         decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.Price), Valid: true},
+			Qty:           decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.Qty), Valid: true},
+			Notional:      decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.Notional), Valid: true},
+			Commission:    decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.Commission), Valid: true},
+			CashAfter:     decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.CashAfter), Valid: true},
+			PositionAfter: decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.PositionAfter), Valid: true},
+			AvgCostAfter:  decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.AvgCostAfter), Valid: true},
+			RealizedPnL:   decimal.NullDecimal{Decimal: decimal.NewFromFloat(t.RealizedPnL), Valid: true},
+			Note:          t.Note,
+		}
+	}
+	return out
 }
 
 // BacktestListFilter narrows List. Renamed from ListFilter to avoid
@@ -281,7 +505,10 @@ func (s *BacktestService) GetByID(ctx context.Context, id uint64) (*model.Backte
 		return nil, nil, Wrap("GetByID", err)
 	}
 	var trades []model.BacktestTrade
-	if err := s.db.WithContext(ctx).Where("run_id = ?", id).Order("trade_date asc, id asc").Find(&trades).Error; err != nil {
+	if err := s.db.WithContext(ctx).
+		Where("run_id = ?", id).
+		Order("trade_date asc, id asc").
+		Find(&trades).Error; err != nil {
 		return nil, nil, Wrap("GetByID:trades", err)
 	}
 	return &run, trades, nil
