@@ -77,9 +77,11 @@ func InitRouter() *gin.Engine {
 		// global.AH_INDUSTRY_SVC.
 		apiV1.GET("/industry/:code/stocks", v1.ListIndustryStocksHandler)
 
-		// Backtest (Phase G12.3). Reads global.AH_BACKTEST_SVC.
+		// Backtest (Phase G12.3 sync + G13.1 async). Reads
+		// global.AH_BACKTEST_SVC.
 		apiV1.GET("/backtest/strategies", v1.ListBacktestStrategiesHandler)
 		apiV1.POST("/backtest/run", v1.RunBacktestHandler)
+		apiV1.POST("/backtest/async-run", v1.RunAsyncBacktestHandler)
 		apiV1.GET("/backtest/runs", v1.ListBacktestRunsHandler)
 		apiV1.GET("/backtest/runs/:id", v1.GetBacktestRunHandler)
 	}
