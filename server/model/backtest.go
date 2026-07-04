@@ -1,12 +1,32 @@
 package model
 
 import (
+	"database/sql"
 	"time"
 
 	"github.com/shopspring/decimal"
 )
 
-// BacktestRun is one persisted backtest execution (Phase G12.3).
+// BacktestRun status values (Phase G13.1).
+//
+// "success" / "failed" are the terminal states; "pending" and
+// "running" only appear for rows written by the async path
+// (RunAsync). Sync runs leave Status at its DEFAULT_BT_STATUS
+// ('success') so historical rows remain queryable.
+//
+// The synchronous POST /backtest/run handler writes a finished row
+// directly (status="success"), so the column's default intentionally
+// matches the synchronous happy path — no migration script needed
+// when G13.1 lands on an existing DB.
+const (
+	BTStatusPending = "pending"
+	BTStatusRunning = "running"
+	BTStatusSuccess = "success"
+	BTStatusFailed  = "failed"
+)
+
+// BacktestRun is one persisted backtest execution (Phase G12.3 +
+// G13.1 async path).
 //
 // `strategy` is one of the strategy IDs the engine supports
 // (buy_and_hold / ma_cross / rsi / kdj / boll_breakout /
@@ -14,6 +34,10 @@ import (
 // used as input. `metrics` is a JSON-encoded backtest.Metrics blob
 // so the row holds the headline numbers; the full trade list lives
 // in `backtest_trades` as a child table.
+//
+// Status / StartedAt / ErrorMessage are populated by the async
+// path; synchronous runs leave them at zero values so the JSON
+// omitempty tags suppress them.
 //
 // Composite index on (ts_code, id desc) so the "recent backtests
 // for this stock" query is a single index range scan.
@@ -28,6 +52,10 @@ type BacktestRun struct {
 	FinalEquity  decimal.NullDecimal `gorm:"column:final_equity;type:decimal(18,4)"                             json:"final_equity,omitempty"`
 	Metrics      string          `gorm:"column:metrics;type:json"                                               json:"metrics,omitempty"`
 	EquityCurve  string          `gorm:"column:equity_curve;type:json"                                          json:"equity_curve,omitempty"`
+	Status       string          `gorm:"column:status;size:16;not null;default:'success'"                       json:"status,omitempty"`
+	StartedAt    *time.Time      `gorm:"column:started_at"                                                      json:"started_at,omitempty"`
+	FinishedAt   *time.Time      `gorm:"column:finished_at"                                                     json:"finished_at,omitempty"`
+	ErrorMessage sql.NullString  `gorm:"column:error_message;type:text"                                         json:"error_message,omitempty"`
 	CreatedAt    time.Time       `gorm:"column:created_at;autoCreateTime"                                       json:"created_at"`
 }
 
