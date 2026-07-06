@@ -27,6 +27,7 @@ import (
 	"alphahunter/core"
 	"alphahunter/global"
 	"alphahunter/initialize"
+	"alphahunter/jobs"
 	"alphahunter/model"
 )
 
@@ -37,6 +38,27 @@ func main() {
 	initialize.InitGorm()
 	initialize.InitRedis()
 	mgr := initialize.InitSourceManager()
+	// WebSocket market-data hub (Phase G13.2). Depends on config +
+	// logger only, but must be initialized before InitRouter so the
+	// route can capture the live hub instance.
+	wsHub := initialize.InitWSHub()
+	var wsCancel context.CancelFunc
+	if wsHub != nil {
+		wsCtx, cancel := context.WithCancel(context.Background())
+		wsCancel = cancel
+		go wsHub.Run(wsCtx)
+		go func() {
+			err := jobs.QuotePushTick(wsCtx, wsHub, mgr, jobs.QuotePushConfig{
+				Interval:         global.AH_CONFIG.WS.PushInterval,
+				FetchTimeout:     global.AH_CONFIG.WS.FetchTimeout,
+				TradingHoursOnly: global.AH_CONFIG.WS.TradingHoursOnly,
+				Logger:           global.AH_LOG,
+			})
+			if err != nil && !errors.Is(err, context.Canceled) {
+				global.AH_LOG.Warn("quote push ticker stopped unexpectedly", zap.Error(err))
+			}
+		}()
+	}
 	// LLM (Phase G10.0): independent of DB/Redis, but after config + log.
 	// Returns nil + nil if no providers are enabled (Phase G10.1+
 	// features will refuse to operate in that case).
@@ -147,6 +169,16 @@ func main() {
 		if err := sched.Stop(ctx); err != nil {
 			global.AH_LOG.Warn("scheduler stop incomplete", zap.Error(err))
 		}
+	}
+
+	// Stop the quote push ticker and close upgraded WebSocket clients.
+	// net/http does not own hijacked WebSocket conns after upgrade, so
+	// srv.Shutdown alone would leave them hanging until process exit.
+	if wsCancel != nil {
+		wsCancel()
+	}
+	if wsHub != nil {
+		wsHub.Stop()
 	}
 
 	// Drain in-flight async backtest workers before HTTP closes so

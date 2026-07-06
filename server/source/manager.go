@@ -49,11 +49,20 @@ func NewManager(primary Source, fallbacks []Source, log *zap.Logger) *Manager {
 	return &Manager{primary: primary, fallback: fallbacks, log: log}
 }
 
+// Name returns the primary source name. Manager is a facade, so using
+// the primary keeps logs compatible with existing source-level labels.
+func (m *Manager) Name() string { return m.primary.Name() }
+
 // Primary returns the configured primary source (for /health).
 func (m *Manager) Primary() Source { return m.primary }
 
 // Fallbacks returns the configured fallback sources (read-only view).
 func (m *Manager) Fallbacks() []Source { return m.fallback }
+
+// HealthCheck pings the primary source. It lets Manager itself satisfy
+// Source for call sites that want fallback-enabled Fetch* methods but
+// only need a cheap liveness check against the configured primary.
+func (m *Manager) HealthCheck(ctx context.Context) error { return m.primary.HealthCheck(ctx) }
 
 // HealthReport summarizes primary + fallbacks liveness.
 type HealthReport struct {

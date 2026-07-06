@@ -354,6 +354,52 @@ type BacktestRun struct {
 
 ---
 
+## WebSocket 升级连接不归 `srv.Shutdown` 管
+
+**陷阱**：gorilla/websocket upgrade 后底层连接已 hijack，`net/http.Server.Shutdown`
+不会再负责关闭这些连接。只写 `srv.Shutdown(ctx)` 会让浏览器 WS 连接挂到进程退出，
+quote ticker 也可能继续往 hub 广播。
+
+**触发条件**：
+
+```go
+// main.go (G13.2)
+conn, _ := upgrader.Upgrade(c.Writer, c.Request, nil)
+go client.WritePump()
+client.ReadPump(...)
+
+// ❌ 关停时只做：
+srv.Shutdown(ctx)
+```
+
+**alphahunter 影响范围**：
+
+- G13.2 `GET /ws/market` 实时行情连接
+- 以后所有 WebSocket / SSE / hijacked connection 都同理
+
+**绕开**：
+
+```go
+// ✅ shutdown 顺序里显式停 ticker + hub
+if wsCancel != nil { wsCancel() } // QuotePushTick ctx done
+if wsHub != nil { wsHub.Stop() }  // Hub closeAll clients
+srv.Shutdown(ctx)
+```
+
+`Hub.Run(ctx)` 退出前必须 `closeAll()`，否则只有 ticker 停了，客户端连接仍活着。
+
+**排查路径（30 秒定位）**：
+
+1. SIGTERM 后浏览器 WS 面板迟迟不 close
+2. 看 main.go shutdown 是否只有 `srv.Shutdown`
+3. 看 hub.Stop / ctx cancel 是否会 close live clients，而不是只停 runloop
+
+**参考**：
+- G13.2 `server/core/wshub/hub.go` `closeAll()`
+- G13.2 `server/main.go` WebSocket shutdown 注释
+
+---
+
 ## [占位] 更多 gotcha 待 append
 
 新发现直接加在下方，按"陷阱 / 触发条件 / 影响范围 / 修法 / 参考"五段写。

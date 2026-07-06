@@ -164,3 +164,16 @@ notify:
         smtp_password: ""
         from: ""
         to: ""
+
+# WebSocket market-data hub (Phase G13.2)
+# 当 ws.enabled=true 时，main.go 在 commit 2 启 wshub.Hub + jobs.QuotePushTick goroutine；
+# 关闭则 ws 路由 503。
+ws:
+  enabled: true
+  # 推送间隔（hub.Broadcast 调用频率）；默认 3s。
+  push_interval: 3s
+  # 单次 FetchQuoteRealtime 超时；默认 10s。
+  fetch_timeout: 10s
+  # 仅在 A 股交易时段（Mon-Fri 09:30-11:30 + 13:00-15:00 Asia/Shanghai）拉取；
+  # 非交易时段 ticker 跳过但连接保留。默认 false（24/7 拉，便于 dev / 测试）。
+  trading_hours_only: false

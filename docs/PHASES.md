@@ -80,16 +80,29 @@ prompt 集成（`5892bbd`）。
 
 ---
 
-## G13.1 — 异步回测（🟡 `g13-1-async-backtest` 本 worktree）
+## G13.1 — 异步回测（✅ main `5b75640`）
 
 | 项 | 内容 |
 | --- | --- |
 | 动机 | `POST /backtest/run` 同步跑，大数据量 / 多策略并发场景下 timeout；前端要等响应才看到结果 |
 | 设计 | 复用 `backtest_runs` 表加 4 列（status / started_at / finished_at / error_message），新增 `POST /async-run` 端点，service 启后台 goroutine + WaitGroup + 优雅关闭 |
-| 关键 commit | `0112ee3`（service 核心）+ `9417475`（handler + route + shutdown）+ `b8e11a9`（前端 toggle + 轮询）+ `<pending>`（GOTCHAS + 本文件） |
+| 关键 commit | `0112ee3`（service 核心）+ `9417475`（handler + route + shutdown）+ `b8e11a9`（前端 toggle + 轮询）+ `2ccfc6a`（GOTCHAS + 本文件） |
 | 关联文件 | `server/model/backtest.go` `server/service/backtest_service.go` `server/service/backtest_service_test.go` `server/api/v1/backtest.go` `server/router/router.go` `server/main.go` `frontend/src/api/backtest.ts` `frontend/src/views/BacktestView.vue` `frontend/tests/backtest.test.ts` `docs/GOTCHAS.md` |
 | 关键决策 | 数据模型选方案 3（复用 backtest_runs）而非方案 2（新表）；不引入 KlineFetcher interface（范围控制）；SQLite 测试只用 N=1 + waitForTerminal 轮询（shared-cache 锁不可靠，MySQL 下没问题） |
 | 已知遗留 | graceful shutdown 是 best-effort 5s 超时，超时的 worker goroutine 被 OS kill 时 row 留在 running；生产可加 ctx cancel 推 worker 主动收尾 |
+
+---
+
+## G13.2 — WebSocket 实时行情推送（🟡 `g13-2-websocket` 本 worktree）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | HTTP 轮询只能手动刷新，个股详情页需要低延迟实时价更新 |
+| 设计 | 单进程内存 `wshub.Hub` 管订阅，`/ws/market` + `/api/v1/ws/market` 双入口，`QuotePushTick` 按订阅代码周期拉 `source.FetchQuoteRealtime` 后 fanout |
+| 关键 commit | `<pending>` |
+| 关联文件 | `server/core/wshub/` `server/api/v1/market_ws.go` `server/jobs/quote_push.go` `server/initialize/ws_hub_manager.go` `server/main.go` `server/router/router.go` `frontend/src/composables/useWebSocket.ts` `frontend/src/views/StockDetailView.vue` `docs/GOTCHAS.md` |
+| 关键决策 | v1 不做跨进程共享；多实例后续上 Redis pub/sub；推送 payload 转成浏览器友好 JSON，不暴露 `decimal.NullDecimal` / `sql.NullInt64` 内部结构 |
+| 已知遗留 | 不含交易所节假日日历；`trading_hours_only` 只按工作日 + 交易时段判断；鉴权订阅后续接 G7 用户体系 |
 
 ---
 
@@ -97,7 +110,6 @@ prompt 集成（`5892bbd`）。
 
 见 ARCHITECTURE.md §9.2 候选清单（g13-arch-doc 重写后吸收）：
 
-- G13.2 WebSocket 行情实时推送
 - G13.3 预测模型（sklearn 模型装载）
 - G13.4 ...
 

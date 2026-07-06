@@ -1,0 +1,190 @@
+package wshub
+
+import (
+	"encoding/json"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// Client is one WebSocket connection wrapped with a hub-side identity
+// + a buffered outbound queue.
+//
+// Lifecycle:
+//
+//	client := NewClient(hub, conn, log)
+//	hub.Register(client)
+//	go client.WritePump()
+//	client.ReadPump(onMessage)   // blocking; ReadPump's defer
+//	                              // unregisters the client + closes the conn
+//
+// ReadPump / WritePump are the only methods that touch the websocket
+// connection directly. The hub only ever talks to client.send via
+// fanout (and closes it via Close).
+type Client struct {
+	hub  *Hub
+	conn *websocket.Conn
+	send chan []byte
+
+	closeOnce sync.Once
+	closed    atomic.Bool
+
+	// Optional caller-supplied metadata (e.g. remote IP). Set after
+	// NewClient via SetMeta; treated as opaque by the hub.
+	mu   sync.RWMutex
+	meta map[string]string
+}
+
+// NewClient builds a Client with the standard outbound buffer size.
+// The connection's read limit + initial read deadline are NOT set
+// here — ReadPump owns those so the values stay next to the handler.
+func NewClient(hub *Hub, conn *websocket.Conn) *Client {
+	return &Client{
+		hub:  hub,
+		conn: conn,
+		send: make(chan []byte, SendBufSize),
+	}
+}
+
+// SetMeta stores an arbitrary key/value pair on the client (e.g.
+// "remote_ip" -> "1.2.3.4"). Hub doesn't read these; handlers do
+// for logging.
+func (c *Client) SetMeta(k, v string) {
+	c.mu.Lock()
+	if c.meta == nil {
+		c.meta = make(map[string]string)
+	}
+	c.meta[k] = v
+	c.mu.Unlock()
+}
+
+// Meta returns a copy of the metadata map. Empty string for missing keys.
+func (c *Client) Meta(k string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.meta[k]
+}
+
+// Close releases the websocket connection and marks the client closed.
+// Idempotent. Called by hub.Unregister (in the runloop) and by the
+// handler's defer when ReadPump exits.
+//
+// We deliberately close the underlying conn rather than the send chan
+// here — closing send would race with hub fanout which writes into it.
+// The WritePump interprets a closed conn as "stop".
+func (c *Client) Close() {
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+	})
+}
+
+// IsClosed reports whether Close has run.
+func (c *Client) IsClosed() bool { return c.closed.Load() }
+
+// Hub returns the hub this client is registered with. Handlers use
+// this to call Subscribe / Unsubscribe / Unregister without the
+// hub being passed around as a separate parameter.
+func (c *Client) Hub() *Hub { return c.hub }
+
+// ReadPump reads frames from the socket and dispatches them via
+// onMessage. It blocks until the connection dies (read error,
+// peer close, ping timeout, oversized frame). The defer unregisters
+// the client from the hub and closes the connection.
+//
+// Why onMessage is a callback (instead of the hub exposing its own
+// subscribe API): the wire-format-to-hub-action mapping (action
+// "subscribe" -> hub.Subscribe) belongs at the handler boundary, not
+// in the hub. ReadPump stays protocol-agnostic so a future protocol
+// variant (msgpack, protobuf) can reuse it.
+func (c *Client) ReadPump(onMessage func(*Client, ClientMessage)) {
+	defer func() {
+		c.hub.Unregister(c)
+		c.Close()
+	}()
+	c.conn.SetReadLimit(MaxMessageSize)
+	_ = c.conn.SetReadDeadline(time.Now().Add(PongWait))
+	c.conn.SetPongHandler(func(string) error {
+		_ = c.conn.SetReadDeadline(time.Now().Add(PongWait))
+		return nil
+	})
+	for {
+		_, raw, err := c.conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var msg ClientMessage
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			c.SendError("bad json: " + err.Error())
+			continue
+		}
+		if onMessage != nil {
+			onMessage(c, msg)
+		}
+	}
+}
+
+// WritePump pulls bytes from client.send and writes them to the
+// socket. It also emits Ping frames on PingPeriod so dead peers are
+// detected within PongWait even when they're not sending data.
+//
+// WritePump exits when:
+//   - send is closed AND drained (handler signals "shutdown"), OR
+//   - the connection write fails (peer gone).
+func (c *Client) WritePump() {
+	ticker := time.NewTicker(PingPeriod)
+	defer func() {
+		ticker.Stop()
+		c.Close()
+	}()
+	for {
+		select {
+		case msg, ok := <-c.send:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(WriteWait))
+			if !ok {
+				// send closed -> graceful close frame.
+				_ = c.conn.WriteMessage(websocket.CloseMessage, []byte{})
+				return
+			}
+			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				return
+			}
+		case <-ticker.C:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(WriteWait))
+			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// Send enqueues one message for WritePump. Non-blocking; drops on
+// full buffer (the hub will have already kicked the client off in
+// that case — Send is for handler responses, not fanout).
+func (c *Client) Send(msg []byte) bool {
+	if c.closed.Load() {
+		return false
+	}
+	select {
+	case c.send <- msg:
+		return true
+	default:
+		return false
+	}
+}
+
+// SendServerMessage is a convenience wrapper for the handler path:
+// encode + send in one call. Returns false if the buffer was full.
+func (c *Client) SendServerMessage(sm ServerMessage) bool {
+	return c.Send(EncodeServerMessage(sm))
+}
+
+// SendError emits a {"type":"error",...} frame. Used by the handler
+// when the client sends a bad action / invalid codes.
+func (c *Client) SendError(msg string) bool {
+	return c.SendServerMessage(ServerMessage{Type: "error", Message: msg})
+}

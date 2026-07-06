@@ -5,6 +5,8 @@
 // the YAML keys exactly.
 package config
 
+import "time"
+
 // Server is the HTTP server block.
 type Server struct {
 	Host        string   `mapstructure:"host"`
@@ -107,6 +109,18 @@ type DailyAnalysis struct {
 	Stocks string `mapstructure:"stocks"`
 }
 
+// WS block (Phase G13.2). Tunes the WebSocket market-data hub.
+//
+// Hub is built unconditionally at boot when WS.Enabled is true (no
+// graceful shutdown concern for v1 — the runloop exits on ctx
+// cancel and WritePumps get a connection close).
+type WS struct {
+	Enabled          bool          `mapstructure:"enabled"`
+	PushInterval     time.Duration `mapstructure:"push_interval"`
+	FetchTimeout     time.Duration `mapstructure:"fetch_timeout"`
+	TradingHoursOnly bool          `mapstructure:"trading_hours_only"`
+}
+
 // NotifyChannel is one enabled webhook target. Empty WebhookURL
 // disables the channel at boot (returned channels slice filters it).
 //
@@ -139,4 +153,5 @@ type Config struct {
 	News          News          `mapstructure:"news"`
 	Notify        Notify        `mapstructure:"notify"`
 	DailyAnalysis DailyAnalysis `mapstructure:"daily_analysis"`
+	WS             WS             `mapstructure:"ws"`
 }

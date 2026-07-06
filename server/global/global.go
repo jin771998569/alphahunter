@@ -14,6 +14,7 @@ import (
 
 	"alphahunter/config"
 	"alphahunter/core"
+	"alphahunter/core/wshub"
 	"alphahunter/service"
 	"alphahunter/service/agent"
 	"alphahunter/source"
@@ -96,4 +97,9 @@ var (
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.
 	AH_SCHED *core.Scheduler
+
+	// AH_WS_HUB is the in-memory WebSocket pub/sub hub for live market
+	// data (Phase G13.2). nil when config.ws.enabled=false. The Run
+	// goroutine is started by main.go in commit 2 of G13.2.
+	AH_WS_HUB *wshub.Hub
 )
