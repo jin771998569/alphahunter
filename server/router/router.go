@@ -91,6 +91,12 @@ func InitRouter() *gin.Engine {
 		apiV1.POST("/backtest/async-run", v1.RunAsyncBacktestHandler)
 		apiV1.GET("/backtest/runs", v1.ListBacktestRunsHandler)
 		apiV1.GET("/backtest/runs/:id", v1.GetBacktestRunHandler)
+
+		// Forecast (Phase G13.3). Reads global.AH_FORECAST_SVC.
+		// /forecast/rank is a static path registered before the
+		// /forecast/:code wildcard so Gin routes them independently.
+		apiV1.GET("/forecast/rank", v1.GetForecastRankHandler)
+		apiV1.GET("/forecast/:code", v1.GetForecastHandler)
 	}
 
 	return r

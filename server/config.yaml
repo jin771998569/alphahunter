@@ -177,3 +177,28 @@ ws:
   # 仅在 A 股交易时段（Mon-Fri 09:30-11:30 + 13:00-15:00 Asia/Shanghai）拉取；
   # 非交易时段 ticker 跳过但连接保留。默认 false（24/7 拉，便于 dev / 测试）。
   trading_hours_only: false
+
+# Forecast runtime (Phase G13.3)
+# runtime=static：默认 build 用确定性 StaticRuntime，无需模型文件，开箱即用（dev/CI）。
+# runtime=onnx：真实 ONNX 推理，仅在 `go build -tags onnxruntime` 的二进制里可用；
+#   默认 build 下 NewONNXRuntime 返回 ErrRuntimeUnavailable，服务保持 disabled（handler 503）。
+forecast:
+  enabled: true
+  runtime: static
+  model_name: onnx_forecast
+  version: dev
+  horizon: 1
+  # onnx runtime 专用（runtime=static 时忽略）
+  artifact_path: ""
+  shared_library_path: ""
+  input_name: features
+  output_name: probabilities
+  output_size: 3
+  # 输入特征顺序契约；留空则 service 回退到内置 6 特征默认集。
+  feature_names:
+    - return_1d
+    - return_5d
+    - ma5_gap
+    - ma20_gap
+    - vol_ratio_5d
+    - turnover_rate
