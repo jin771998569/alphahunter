@@ -140,6 +140,34 @@ type Notify struct {
 	Channels []NotifyChannel `mapstructure:"channels"`
 }
 
+// Forecast block (Phase G13.3). Drives initialize/forecast_manager.go.
+//
+// Runtime selects the inference backend:
+//   - "static" — deterministic in-process double (default build). No
+//     model artifact needed; every prediction returns the neutral
+//     StaticRuntime result. Good for dev / smoke / CI.
+//   - "onnx"   — real ONNX Runtime Go adapter. Only usable on a binary
+//     built with `-tags onnxruntime`; otherwise the service stays
+//     disabled (handlers 503) because NewONNXRuntime returns
+//     ErrRuntimeUnavailable in the default build.
+//
+// FeatureNames is the ordered input contract; it must match the trained
+// artifact's input dimension when Runtime="onnx". Leave empty to let the
+// service fall back to its built-in 6-feature default set.
+type Forecast struct {
+	Enabled           bool     `mapstructure:"enabled"`
+	Runtime           string   `mapstructure:"runtime"`
+	ModelName         string   `mapstructure:"model_name"`
+	Version           string   `mapstructure:"version"`
+	Horizon           int      `mapstructure:"horizon"`
+	ArtifactPath      string   `mapstructure:"artifact_path"`
+	SharedLibraryPath string   `mapstructure:"shared_library_path"`
+	InputName         string   `mapstructure:"input_name"`
+	OutputName        string   `mapstructure:"output_name"`
+	OutputSize        int      `mapstructure:"output_size"`
+	FeatureNames      []string `mapstructure:"feature_names"`
+}
+
 // Config is the top-level struct that mirrors config.yaml.
 type Config struct {
 	Server     Server     `mapstructure:"server"`
@@ -154,4 +182,5 @@ type Config struct {
 	Notify        Notify        `mapstructure:"notify"`
 	DailyAnalysis DailyAnalysis `mapstructure:"daily_analysis"`
 	WS             WS             `mapstructure:"ws"`
+	Forecast       Forecast       `mapstructure:"forecast"`
 }

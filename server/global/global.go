@@ -94,6 +94,13 @@ var (
 	// nil when db isn't available.
 	AH_INDUSTRY_SVC *service.IndustryService
 
+	// AH_FORECAST_SVC is the ONNX forecast service (Phase G13.3).
+	// Built in initialize/forecast_manager.go. nil when db is
+	// missing, forecast.enabled=false, or the configured runtime
+	// can't start (e.g. runtime="onnx" on a binary built without
+	// -tags onnxruntime). Handlers return 503 when nil.
+	AH_FORECAST_SVC *service.ForecastService
+
 	// AH_SCHED is the cron Scheduler singleton, nil when scheduler is
 	// disabled in config. Set in main.go after InitScheduler.
 	AH_SCHED *core.Scheduler

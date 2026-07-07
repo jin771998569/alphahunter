@@ -87,6 +87,10 @@ func main() {
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()
 	initialize.InitIndustryService()
+	// Forecast service (Phase G13.3). Depends only on db. Runtime is
+	// "static" by default (deterministic double); "onnx" requires a
+	// binary built with -tags onnxruntime or the service stays 503.
+	initialize.InitForecastService()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone. The catalog lives in
