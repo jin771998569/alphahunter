@@ -400,6 +400,151 @@ srv.Shutdown(ctx)
 
 ---
 
+## Vite proxy 端口跨时代漂移
+
+**陷阱**：前端 `vite.config.ts` 的 dev-server 代理端口必须严格对齐后端
+**真实**监听端口；Python era 用 `:8000`（FastAPI uvicorn 默认），Go era 用
+`:8888`。前后端启动顺序的"看不见的错位"导致 `npm run dev` 后所有 `/api/*`
+请求拿到 `ECONNREFUSED` 或 proxy 报 `504 connect failed`，**UI 不报错只显示
+空数据**，排查方向容易跑偏到 API 客户端或 Axios 拦截器。
+
+**触发条件**：
+
+```ts
+// frontend/vite.config.ts (Python era)
+server: {
+  proxy: {
+    '/api': { target: 'http://localhost:8000', changeOrigin: true },  // ← 旧
+  },
+},
+```
+
+切到 Go era 后没改 proxy target → 全 `ECONNREFUSED`。
+
+**alphahunter 影响范围**：
+
+| Phase | 时点 | 端口 | 状态 |
+| --- | --- | --- | --- |
+| Python era (≤2026-06) | FastAPI uvicorn | `:8000` | 已废 |
+| G0.3+ | Gin server | `:8888` | 当前默认（AGENTS.md §3.2） |
+
+任何新 worktree 在切到新 phase 后第一次跑前端联调都会撞一次。
+
+**绕开（临时）**：
+
+```ts
+// frontend/vite.config.ts
+proxy: { '/api': { target: 'http://localhost:8888', changeOrigin: true } }
+```
+
+改完必须 `npm run dev` 重启（Vite HMR 不重载 server.proxy）。
+
+**根治（写在文档里）**：
+
+AGENTS.md §3.2「后端代理」段已经把 `:8888` 钉死，新人按文档走不踩。
+**务必在 PR 描述里写「Vite proxy 端口检查」**，明确告诉 reviewer 已对齐
+8888。
+
+**排查路径（30 秒定位）**：
+
+```bash
+# 1. 后端到底在哪？
+lsof -iTCP:8888 -sTCP:LISTEN 2>/dev/null | head -3
+lsof -iTCP:8000 -sTCP:LISTEN 2>/dev/null | head -3
+
+# 2. 后端 curl 直连
+curl -s http://localhost:8888/health   # Go era 应返回 200 + ok
+
+# 3. 前端浏览器 Network 看 /api/* 实际请求
+#   状态码 ENOTFOUND / ECONNREFUSED → proxy 端口错
+#   状态码 404 + html → proxy 通了但路由没注册（另查 router.go）
+#   状态码 200 + 空 body → 后端通了，前端 API 客户端解析错
+```
+
+**参考**：
+- `frontend/vite.config.ts:32`（Go era 真实端口）
+- AGENTS.md §3.2
+- commit: alphahunter `9224cf0` `fix(frontend): Vite proxy port`
+
+---
+
+## MySQL 自动建库的 DSN bootstrap 模式
+
+**陷阱**：alphahunter 启动时如果 `mysql.dsn` 指定的 database 不存在，
+**不会**直接报错退，而是先 parse DSN → strip DBName → 用裸 server DSN
+连接 → 手动跑 `CREATE DATABASE IF NOT EXISTS` → 再用全 DSN 连一次。
+这跟 `go-sql-driver/mysql` 的 `?createDatabaseIfNotExist=true` native
+option 是两套机制，开发者直觉以为 GORM 帮你兜底，但实际兜底来自
+`ensureDatabase()`。
+
+**触发条件**：
+
+```go
+// server/initialize/gorm.go:96 ensureDatabase
+func ensureDatabase(dsn string) error {
+    cfg, _ := goMysql.ParseDSN(dsn)
+    if cfg.DBName == "" {
+        return fmt.Errorf("dsn has no database name; cannot auto-create")
+    }
+    cfg.DBName = ""                                         // ← 裸 server
+    bootstrapDSN := cfg.FormatDSN()
+    conn, _ := sql.Open("mysql", bootstrapDSN)
+    defer conn.Close()
+    conn.SetConnMaxLifetime(10 * time.Second)
+    if err := conn.Ping(); err != nil { ... }
+    stmt := fmt.Sprintf(
+        "CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+        dbName,
+    )
+    conn.Exec(stmt)                                         // ← 手动建库
+    // 再用全 DSN 连一次
+}
+```
+
+G12.6 引入并启用。任何新 phase + 新 DB（如 G5 / G7）的 local dev 流程都依赖
+它，包括：
+
+- `make run` / `go run .`（开发）
+- `docker compose up`（CI / 生产）
+- 备份恢复场景（旧 DB 名被改了）
+
+**绕开（target 端处理）**：
+
+- 用户权限不足（实际开发用户是 root，无所谓）
+- dsn 含 `?charset=utf8mb4&parseTime=True&loc=Local` → bootstrap DSN 仍带
+  这些参数；DSN 里**别**带 `multiStatements=true` 之类敏感项，免得在
+  bootstrap 时被回放
+- dsn 中 DBName 含反引号 → 被 ReplaceAll 兜底，安全
+
+**根治（关掉自动建库，不推荐）**：
+
+目前 **没有** `db.skip_init: true` 这个 config 开关。如果未来想要，得手
+动 disable `ensureDatabase` 调用，并在文档里说清楚"DB 必须预先建好"。
+
+**排查路径（30 秒定位）**：
+
+启动报 `create database "alphahunter": Error 1044: Access denied` → 用户的
+CREATE 权限被回收，**不是** GORM 也不是 `?createDatabaseIfNotExist` 的锅：
+
+```bash
+# 1. 用 root 跑一次 ensureDatabase 看 bootstrap DSN 能不能连
+mysql -h 127.0.0.1 -P 3306 -uroot -p \
+      -e "CREATE DATABASE IF NOT EXISTS alphahunter CHARACTER SET utf8mb4;"
+
+# 2. 启动 server 看 logs（应含 "database ensured"）
+go run . 2>&1 | grep -i 'database ensured'
+```
+
+如果 `2.` 没打日志，说明 `ensureDatabase` 根本没被调用 → 那大概率是
+`cfg.db_name` 为空，请检查 `config.yaml` 的 `mysql.dbname`。
+
+**参考**：
+- `server/initialize/gorm.go:82-134` (`ensureDatabase`)
+- `server/initialize/gorm.go:18-23`（导入说明）
+- ARCH §3.1 启动顺序第 6 步
+
+---
+
 ## [占位] 更多 gotcha 待 append
 
 新发现直接加在下方，按"陷阱 / 触发条件 / 影响范围 / 修法 / 参考"五段写。
