@@ -1,0 +1,48 @@
+package model
+
+import "gorm.io/gorm"
+
+// MigrateAll runs GORM AutoMigrate against every persistent model in
+// this package, creating tables / columns / indexes that don't yet
+// exist and leaving existing schema alone. Idempotent — safe to call
+// on every process boot and every test setup.
+//
+// Single source of truth for the AutoMigrate catalog. main.go's
+// bootstrap and the model_test.go / job_log_test.go TestMain setups
+// both call this helper so production and test environments stay in
+// lockstep with the Go struct tags.
+//
+// Phase G13 fix follow-up: previously the model list lived inline in
+// main.go only, and the TestMain setups relied on the operator having
+// run alembic / `make run` once before `go test`. That coupling bit
+// any contributor who wiped their DB — 8 G7 / forecast / job_log
+// tables stayed missing until the next production boot. Centralising
+// it here removes that foot-gun.
+func MigrateAll(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	return db.AutoMigrate(
+		// Catalog / market (G1)
+		&Stock{}, &IndexBasic{}, &Industry{},
+		&KlineDaily{}, &Kline30M{}, &QuoteRealtime{},
+		// Financial (G5)
+		&FinancialBalance{}, &FinancialCashflow{},
+		&FinancialIncome{}, &FinancialIndicator{},
+		// Forecast (G6)
+		&Prediction{}, &ModelTraining{},
+		// AI analysis (G10.2)
+		&AnalysisReport{}, &IndustrySnapshot{},
+		// Agent chat (G10.9)
+		&AgentConversation{},
+		// Technical analysis (G11.4)
+		&TechAnalysisResult{}, &SignalPoint{},
+		// Backtest (G12.3)
+		&BacktestRun{}, &BacktestTrade{},
+		// User domain (G7)
+		&User{}, &Watchlist{},
+		&Portfolio{}, &Position{},
+		// Scheduler job log (G3)
+		&JobLog{},
+	)
+}
