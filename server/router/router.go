@@ -15,9 +15,9 @@ import (
 // InitRouter builds the Gin engine with middleware + routes.
 //
 // Middleware order matters:
-//   1. ZapLogger  — captures status / latency after handler runs
-//   2. Recovery   — catches panics in handlers
-//   3. Cors       — handles preflight + adds CORS headers
+//  1. ZapLogger  — captures status / latency after handler runs
+//  2. Recovery   — catches panics in handlers
+//  3. Cors       — handles preflight + adds CORS headers
 func InitRouter() *gin.Engine {
 	gin.SetMode(global.AH_CONFIG.Server.Mode)
 
@@ -26,6 +26,12 @@ func InitRouter() *gin.Engine {
 
 	// Health (no /api prefix — k8s probe convention)
 	r.GET("/health", v1.HealthHandler)
+
+	// Market WebSocket (Phase G13.2). Expose both /ws/market for
+	// the Vite /ws proxy and /api/v1/ws/market for API-versioned clients.
+	wsMarketHandler := v1.MakeMarketWSHandler(global.AH_WS_HUB)
+	wsStatsHandler := v1.MakeWSStatsHandler(global.AH_WS_HUB)
+	r.GET("/ws/market", wsMarketHandler)
 
 	// API v1 group
 	apiV1 := r.Group("/api/v1")
@@ -39,15 +45,16 @@ func InitRouter() *gin.Engine {
 		// the daily kline endpoint falls through to source.Manager on
 		// DB miss and writes the result back.
 		apiV1.GET("/stocks", v1.ListStocksHandler)
+		// Batch quote endpoint must be registered before /stocks/:code;
+		// otherwise Gin can route /stocks/quote to the wildcard handler.
+		apiV1.GET("/stocks/quote", v1.GetQuotesBatchHandler)
 		apiV1.GET("/stocks/:code", v1.GetStockHandler)
 		apiV1.GET("/stocks/:code/kline", v1.GetKlineHandler)
 		apiV1.GET("/stocks/:code/quote", v1.GetQuoteHandler)
-		// Batch quote endpoint. Distinct from /stocks/:code/quote above
-		// (static "/stocks/quote" vs wildcard ":code") so Gin routes
-		// them independently — verified by e2e smoke test.
-		apiV1.GET("/stocks/quote", v1.GetQuotesBatchHandler)
 		apiV1.GET("/indices", v1.ListIndicesHandler)
 		apiV1.GET("/industries", v1.ListIndustriesHandler)
+		apiV1.GET("/ws/market", wsMarketHandler)
+		apiV1.GET("/ws/stats", wsStatsHandler)
 
 		// AI analysis (Phase G10.2). Reads global.AH_ANALYSIS_SVC;
 		// returns 503 if LLM providers are not configured.

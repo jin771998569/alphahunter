@@ -66,20 +66,24 @@ onMounted(loadRank)
       <div v-if="result">
         <el-row :gutter="16">
           <el-col :span="6">
-            <el-statistic
-              title="方向"
-              :value="result.prediction.direction === 1 ? '看涨 ▲' : '看跌 ▼'"
-              :value-style="{ color: result.prediction.direction === 1 ? '#f56c6c' : '#67c23a' }"
-            />
+            <div class="stat-card">
+              <div class="stat-title">方向</div>
+              <div
+                class="direction-text"
+                :style="{ color: result.prediction.direction === 1 ? '#f56c6c' : '#67c23a' }"
+              >
+                {{ result.prediction.direction === 1 ? '看涨 ▲' : '看跌 ▼' }}
+              </div>
+            </div>
           </el-col>
           <el-col :span="6">
-            <el-statistic title="上涨概率" :value="(result.prediction.prob_up * 100).toFixed(1)" suffix="%" />
+            <el-statistic title="上涨概率" :value="result.prediction.prob_up * 100" :precision="1" suffix="%" />
           </el-col>
           <el-col :span="6">
-            <el-statistic title="下跌概率" :value="(result.prediction.prob_down * 100).toFixed(1)" suffix="%" />
+            <el-statistic title="下跌概率" :value="result.prediction.prob_down * 100" :precision="1" suffix="%" />
           </el-col>
           <el-col :span="6">
-            <el-statistic title="置信度" :value="(result.prediction.confidence * 100).toFixed(1)" suffix="%" />
+            <el-statistic title="置信度" :value="result.prediction.confidence * 100" :precision="1" suffix="%" />
           </el-col>
         </el-row>
 
@@ -148,6 +152,18 @@ onMounted(loadRank)
 }
 .mt {
   margin-top: 24px;
+}
+.stat-card {
+  padding: 4px 0;
+}
+.stat-title {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.direction-text {
+  font-size: 24px;
+  font-weight: 600;
 }
 code {
   background: var(--el-fill-color-light);

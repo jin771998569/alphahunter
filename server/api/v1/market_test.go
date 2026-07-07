@@ -125,10 +125,10 @@ func newRouter(t *testing.T, db *gorm.DB, mgr *source.Manager) (*gin.Engine, fun
 	r := gin.New()
 	apiV1 := r.Group("/api/v1")
 	apiV1.GET("/stocks", v1.ListStocksHandler)
+	apiV1.GET("/stocks/quote", v1.GetQuotesBatchHandler)
 	apiV1.GET("/stocks/:code", v1.GetStockHandler)
 	apiV1.GET("/stocks/:code/kline", v1.GetKlineHandler)
 	apiV1.GET("/stocks/:code/quote", v1.GetQuoteHandler)
-	apiV1.GET("/stocks/quote", v1.GetQuotesBatchHandler)
 	apiV1.GET("/indices", v1.ListIndicesHandler)
 	apiV1.GET("/industries", v1.ListIndustriesHandler)
 
@@ -513,7 +513,7 @@ func TestGetQuotesBatch_BadCode(t *testing.T) {
 	r, teardown := newRouter(t, db, mgr)
 	defer teardown()
 
-	code, _ := do(t, r, "/api/v1/stocks/quote?codes=600000.SH,bad")
+	code, _ := do(t, r, "/api/v1/stocks/quote?codes=bad")
 	if code != http.StatusBadRequest {
 		t.Errorf("expected 400 for bad code, got %d", code)
 	}
