@@ -27,6 +27,14 @@ func TestMain(m *testing.M) {
 	if global.AH_DB == nil {
 		panic("AH_DB not initialized; cannot run job_log tests")
 	}
+	// AutoMigrate every persistent model so the suite is self-
+	// contained — same helper main.go bootstraps (G13 fix follow-up).
+	// Without this, RunWithLogging writes into `job_log` which doesn't
+	// exist on a freshly-wiped DB and TestRunWithLogging_*_X all fail
+	// with Table 'alphahunter.job_log' doesn't exist.
+	if err := model.MigrateAll(global.AH_DB); err != nil {
+		panic(fmt.Errorf("automigrate: %w", err))
+	}
 	os.Exit(m.Run())
 }
 

@@ -89,34 +89,11 @@ func main() {
 	initialize.InitIndustryService()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
-	// exist, leaves existing ones alone.
-	migrateErr := global.AH_DB.AutoMigrate(
-		// Catalog / market (G1)
-		&model.Stock{}, &model.IndexBasic{}, &model.Industry{},
-		&model.KlineDaily{}, &model.Kline30M{}, &model.QuoteRealtime{},
-		// Financial (G5; listed here so they're created at boot even
-		// before G5 handlers are wired)
-		&model.FinancialBalance{}, &model.FinancialCashflow{},
-		&model.FinancialIncome{}, &model.FinancialIndicator{},
-		// Forecast (G6)
-		&model.Prediction{}, &model.ModelTraining{},
-		// AI analysis (G10.2)
-		&model.AnalysisReport{}, &model.IndustrySnapshot{},
-		// Agent chat (G10.9)
-		&model.AgentConversation{},
-		// Technical analysis (G11.4)
-		&model.TechAnalysisResult{}, &model.SignalPoint{},
-		// Backtest (G12.3)
-		&model.BacktestRun{}, &model.BacktestTrade{},
-		// User domain (G7: user / watchlist / portfolio / position)
-		&model.User{}, &model.Watchlist{},
-		&model.Portfolio{}, &model.Position{},
-		// Scheduler job log (G3; required by jobs.RunWithLogging so
-		// cron jobs can write execution records on first boot)
-		&model.JobLog{},
-	)
-	if migrateErr != nil {
-		global.AH_LOG.Fatal("automigrate failed", zap.Error(migrateErr))
+	// exist, leaves existing ones alone. The catalog lives in
+	// model.MigrateAll so production and the model/jobs TestMain
+	// setups share one source of truth (G13 fix follow-up).
+	if err := model.MigrateAll(global.AH_DB); err != nil {
+		global.AH_LOG.Fatal("automigrate failed", zap.Error(err))
 	}
 	global.AH_LOG.Info("automigrate complete")
 	r := initialize.InitRouter()

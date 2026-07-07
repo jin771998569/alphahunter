@@ -1,6 +1,7 @@
 package model_test
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
@@ -10,12 +11,12 @@ import (
 )
 
 // TestMain wires up config + logger + gorm once for all model tests in
-// this package. Working directory must be server/ so Viper finds
-// config.yaml; tests run from server/model/ by default, so we chdir
-// up one level here.
+// this package, then AutoMigrates every persistent model so the suite
+// is self-contained — contributors no longer need to have run
+// `make run` / alembic once before `go test ./model/...`.
 //
-// Skip the entire suite gracefully if the DB env isn't reachable so
-// `go test ./...` works in CI without MySQL.
+// Working directory must be server/ so Viper finds config.yaml;
+// tests run from server/model/ by default, so we chdir up one level.
 func TestMain(m *testing.M) {
 	if err := os.Chdir(".."); err != nil {
 		// Fall back: try again from cwd, Viper will error if config missing.
@@ -24,6 +25,13 @@ func TestMain(m *testing.M) {
 	initialize.InitConfig()
 	initialize.InitLogger()
 	initialize.InitGorm()
+	if global.AH_DB != nil {
+		// Same catalog main.go bootstraps — single source of truth
+		// in model.MigrateAll (G13 fix follow-up).
+		if err := model.MigrateAll(global.AH_DB); err != nil {
+			panic(fmt.Errorf("automigrate: %w", err))
+		}
+	}
 	os.Exit(m.Run())
 }
 
