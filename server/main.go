@@ -93,21 +93,27 @@ func main() {
 	migrateErr := global.AH_DB.AutoMigrate(
 		// Catalog / market (G1)
 		&model.Stock{}, &model.IndexBasic{}, &model.Industry{},
-		&model.KlineDaily{}, &model.QuoteRealtime{},
+		&model.KlineDaily{}, &model.Kline30M{}, &model.QuoteRealtime{},
 		// Financial (G5; listed here so they're created at boot even
 		// before G5 handlers are wired)
 		&model.FinancialBalance{}, &model.FinancialCashflow{},
 		&model.FinancialIncome{}, &model.FinancialIndicator{},
 		// Forecast (G6)
-		&model.Prediction{},
+		&model.Prediction{}, &model.ModelTraining{},
 		// AI analysis (G10.2)
-		&model.AnalysisReport{},
+		&model.AnalysisReport{}, &model.IndustrySnapshot{},
 		// Agent chat (G10.9)
 		&model.AgentConversation{},
 		// Technical analysis (G11.4)
 		&model.TechAnalysisResult{}, &model.SignalPoint{},
 		// Backtest (G12.3)
 		&model.BacktestRun{}, &model.BacktestTrade{},
+		// User domain (G7: user / watchlist / portfolio / position)
+		&model.User{}, &model.Watchlist{},
+		&model.Portfolio{}, &model.Position{},
+		// Scheduler job log (G3; required by jobs.RunWithLogging so
+		// cron jobs can write execution records on first boot)
+		&model.JobLog{},
 	)
 	if migrateErr != nil {
 		global.AH_LOG.Fatal("automigrate failed", zap.Error(migrateErr))
