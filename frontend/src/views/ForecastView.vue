@@ -1,13 +1,31 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import dayjs from 'dayjs'
+import {
+  fetchForecast,
+  fetchForecastRank,
+  directionLabel,
+  directionTagType,
+  type ForecastRankItem,
+  type ForecastResp,
+} from '@/api/forecast'
 
-import { fetchForecast, fetchForecastRank, type ForecastRankItem } from '@/api/forecast'
+const route = useRoute()
 
-const tsCode = ref('600519.SH')
+// /forecast/:code?  → use the route param when present so the page
+// also serves as the per-stock forecast card (the rank view is still
+// the default at /forecast).
+const tsCode = ref(typeof route.params.code === 'string' ? route.params.code : '600519.SH')
+
 const loading = ref(false)
 const error = ref<string | null>(null)
-const result = ref<Awaited<ReturnType<typeof fetchForecast>> | null>(null)
+const result = ref<ForecastResp | null>(null)
+
+const rankLoading = ref(false)
+const rankError = ref<string | null>(null)
 const rankItems = ref<ForecastRankItem[]>([])
+const rankMeta = ref<{ model_name: string; version: string; horizon: number } | null>(null)
 
 async function load() {
   loading.value = true
@@ -16,39 +34,61 @@ async function load() {
     result.value = await fetchForecast(tsCode.value, { horizon: 1 })
   } catch (e) {
     error.value = (e as Error).message
+    result.value = null
   } finally {
     loading.value = false
   }
 }
 
 async function loadRank() {
-  loading.value = true
-  error.value = null
+  rankLoading.value = true
+  rankError.value = null
   try {
     const r = await fetchForecastRank({ horizon: 1, limit: 20 })
     rankItems.value = r.items
+    rankMeta.value = { model_name: r.model_name, version: r.version, horizon: r.horizon }
   } catch (e) {
-    error.value = (e as Error).message
+    rankError.value = (e as Error).message
+    rankItems.value = []
   } finally {
-    loading.value = false
+    rankLoading.value = false
   }
 }
 
-onMounted(loadRank)
+function featuresSorted() {
+  if (!result.value) return [] as [string, number][]
+  return Object.entries(result.value.features).slice(0, 12)
+}
+
+function pct(v: number): string {
+  return `${(v * 100).toFixed(1)}%`
+}
+
+function fmtTime(iso: string): string {
+  return dayjs(iso).format('YYYY-MM-DD HH:mm:ss')
+}
+
+onMounted(() => {
+  loadRank()
+  if (tsCode.value) {
+    load()
+  }
+})
 </script>
 
 <template>
   <div>
     <h2>AI 预测</h2>
     <p class="lead">
-      基线模型：Random Forest（rf_v1）。预测 1/5/20 日后涨跌概率 + 置信度。
-      Phase 6 后段补 XGBoost + LSTM/Transformer。
+      当前模型: <code>{{ rankMeta?.model_name ?? result?.model_name ?? 'onnx_forecast' }}</code>
+      · runtime: <code>{{ result?.runtime ?? '-' }}</code>
+      。G13.3 接通 ONNX runtime 边界,G13.4 跑批量 cron 写库,<code>/forecast/rank</code> 现在能看到真实预测。
     </p>
 
     <el-alert
       v-if="error"
       type="error"
-      :title="error"
+      :title="`单股预测失败: ${error}`"
       show-icon
       :closable="false"
       class="section"
@@ -58,7 +98,12 @@ onMounted(loadRank)
       <template #header>
         <div class="bar">
           <span>单股预测</span>
-          <el-input v-model="tsCode" placeholder="ts_code e.g. 600519.SH" style="width: 240px" @keyup.enter="load" />
+          <el-input
+            v-model="tsCode"
+            placeholder="ts_code e.g. 600519.SH"
+            style="width: 240px"
+            @keyup.enter="load"
+          />
           <el-button type="primary" :loading="loading" @click="load">预测</el-button>
         </div>
       </template>
@@ -68,27 +113,52 @@ onMounted(loadRank)
           <el-col :span="6">
             <div class="stat-card">
               <div class="stat-title">方向</div>
-              <div
-                class="direction-text"
-                :style="{ color: result.prediction.direction === 1 ? '#f56c6c' : '#67c23a' }"
-              >
-                {{ result.prediction.direction === 1 ? '看涨 ▲' : '看跌 ▼' }}
-              </div>
+              <div class="direction-text">{{ directionLabel(result.prediction.direction) }}</div>
             </div>
           </el-col>
           <el-col :span="6">
-            <el-statistic title="上涨概率" :value="result.prediction.prob_up * 100" :precision="1" suffix="%" />
+            <el-statistic
+              title="上涨概率"
+              :value="result.prediction.prob_up * 100"
+              :precision="1"
+              suffix="%"
+            />
           </el-col>
           <el-col :span="6">
-            <el-statistic title="下跌概率" :value="result.prediction.prob_down * 100" :precision="1" suffix="%" />
+            <el-statistic
+              title="下跌概率"
+              :value="result.prediction.prob_down * 100"
+              :precision="1"
+              suffix="%"
+            />
           </el-col>
           <el-col :span="6">
-            <el-statistic title="置信度" :value="result.prediction.confidence * 100" :precision="1" suffix="%" />
+            <el-statistic
+              title="置信度"
+              :value="result.prediction.confidence * 100"
+              :precision="1"
+              suffix="%"
+            />
           </el-col>
         </el-row>
 
-        <h4 class="mt">特征 (前 12 个)</h4>
-        <el-table :data="Object.entries(result.features).slice(0, 12)" size="small" :show-header="false">
+        <el-row :gutter="16" class="meta-row">
+          <el-col :span="6">
+            <div class="meta"><span class="meta-key">horizon</span>{{ result.horizon }} d</div>
+          </el-col>
+          <el-col :span="6">
+            <div class="meta"><span class="meta-key">model</span>{{ result.model_name }}@{{ result.version }}</div>
+          </el-col>
+          <el-col :span="6">
+            <div class="meta"><span class="meta-key">runtime</span>{{ result.runtime }}</div>
+          </el-col>
+          <el-col :span="6">
+            <div class="meta"><span class="meta-key">predicted_at</span>{{ fmtTime(result.predicted_at) }}</div>
+          </el-col>
+        </el-row>
+
+        <h4 class="mt">输入特征 (前 {{ Math.min(12, result.feature_count) }} 个)</h4>
+        <el-table :data="featuresSorted()" size="small" :show-header="false">
           <el-table-column label="特征" width="200">
             <template #default="{ row }">
               <code>{{ row[0] }}</code>
@@ -96,7 +166,7 @@ onMounted(loadRank)
           </el-table-column>
           <el-table-column>
             <template #default="{ row }">
-              {{ row[1].toFixed(4) }}
+              {{ (row[1] as number).toFixed(4) }}
             </template>
           </el-table-column>
         </el-table>
@@ -107,33 +177,64 @@ onMounted(loadRank)
     <el-card class="section">
       <template #header>
         <div class="bar">
-          <span>预测排行（Top 20 · 按置信度）</span>
-          <el-button size="small" :loading="loading" @click="loadRank">刷新</el-button>
+          <span>预测排行（Top 20 · 按当日预测快照 + 置信度）</span>
+          <el-button size="small" :loading="rankLoading" @click="loadRank">刷新</el-button>
         </div>
       </template>
 
-      <el-table v-if="rankItems.length > 0" :data="rankItems" stripe size="small">
-        <el-table-column prop="ts_code" label="代码" width="120" />
-        <el-table-column prop="name" label="名称" />
-        <el-table-column label="方向" width="80">
+      <el-alert
+        v-if="rankError"
+        type="error"
+        :title="`排行加载失败: ${rankError}`"
+        show-icon
+        :closable="false"
+        class="section"
+      />
+
+      <el-table
+        v-else-if="rankItems.length > 0"
+        :data="rankItems"
+        stripe
+        size="small"
+      >
+        <el-table-column prop="ts_code" label="代码" width="120">
           <template #default="{ row }">
-            <el-tag :type="row.direction === 1 ? 'danger' : 'success'">
-              {{ row.direction === 1 ? '看涨' : '看跌' }}
+            <router-link :to="`/forecast/${row.ts_code}`" class="code-link">{{ row.ts_code }}</router-link>
+          </template>
+        </el-table-column>
+        <el-table-column prop="name" label="名称" />
+        <el-table-column label="方向" width="90">
+          <template #default="{ row }">
+            <el-tag :type="directionTagType(row.direction)">
+              {{ directionLabel(row.direction) }}
             </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="上涨%" width="100">
           <template #default="{ row }">
-            {{ (row.prob_up * 100).toFixed(1) }}%
+            {{ pct(row.prob_up) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="下跌%" width="100">
+          <template #default="{ row }">
+            {{ pct(row.prob_down) }}
           </template>
         </el-table-column>
         <el-table-column label="置信%" width="100">
           <template #default="{ row }">
-            {{ (row.confidence * 100).toFixed(1) }}%
+            {{ pct(row.confidence) }}
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-else description="无数据：先跑模型训练 (Phase 6 后段)" />
+
+      <el-empty
+        v-else
+        :description="
+          rankLoading
+            ? '加载中…'
+            : '暂无排行: 默认 config.yaml 已关掉 forecast_batch 任务，开启后会有 hourly/daily 调度；或者先把跑模型训练 (G13.5+ 路径)'
+        "
+      />
     </el-card>
   </div>
 </template>
@@ -153,6 +254,19 @@ onMounted(loadRank)
 .mt {
   margin-top: 24px;
 }
+.meta-row {
+  margin-top: 16px;
+}
+.meta {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.meta-key {
+  display: inline-block;
+  min-width: 76px;
+  color: var(--el-text-color-tertiary);
+  margin-right: 6px;
+}
 .stat-card {
   padding: 4px 0;
 }
@@ -164,6 +278,13 @@ onMounted(loadRank)
 .direction-text {
   font-size: 24px;
   font-weight: 600;
+}
+.code-link {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+.code-link:hover {
+  text-decoration: underline;
 }
 code {
   background: var(--el-fill-color-light);
