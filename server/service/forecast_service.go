@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -67,6 +68,17 @@ type ForecastService struct {
 	log    *zap.Logger
 }
 
+// locAsiaShanghai is lazily resolved once at package init; we fall back
+// to UTC if the local tzdata isn't available (minimal Alpine containers
+// without golang.org/x/text/dateutil rely on this).
+var locAsiaShanghai = func() *time.Location {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil || loc == nil {
+		return time.UTC
+	}
+	return loc
+}()
+
 func NewForecastService(db *gorm.DB, engine *forecast.Engine, log *zap.Logger) *ForecastService {
 	if db == nil {
 		panic("service.ForecastService: db is required")
@@ -117,8 +129,172 @@ func (s *ForecastService) Predict(ctx context.Context, tsCode string, horizon in
 	}, nil
 }
 
-func (s *ForecastService) Rank(ctx context.Context, horizon, limit int, modelName, version string) (ForecastRankResult, error) {
+// RunStats is the structured summary of a single batch pass.
+//
+//   - Processed: count that produced a fresh row in `prediction`.
+//   - Skipped:   count dropped because Predict returned a sentinel we'd
+//     rather ignore for the batch path (ErrNotFound from <6 kline
+//     rows, ErrBadRequest from a bad horizon).
+//   - Errors:    count that errored mid-run (logged warn, didn't stop).
+//   - Total:     total candidates pulled from the stock catalog.
+//
+// job_log.records_affected should reflect Processed; operators reading
+// the JobLog row need that to be "real wins", not "we tried N things".
+type RunStats struct {
+	Total     int
+	Processed int
+	Skipped   int
+	Errors    int
+}
+
+// RunOnce scans the active stock catalog and writes one prediction
+// row per code. This is what jobs/forecast_batch wires into the cron
+// tick — it's also reachable via a future POST /forecast/batch (not
+// built in G13.4) for on-demand refreshes.
+//
+// Failure policy: a single stock failing does NOT stop the run; we
+// count it under stats.Errors and log warn. Only an outright catalog
+// read failure (db.WithContext on the stock table) returns an error,
+// because in that case there is nothing useful to do and we want
+// job_log to record the failure clearly.
+//
+// Same-day reruns replace the previous snapshot for each (ts_code,
+// model_name, predict_date, horizon) tuple — see RecordOne for the
+// idempotency strategy.
+func (s *ForecastService) RunOnce(ctx context.Context) (RunStats, error) {
+	var codes []string
+	if err := s.db.WithContext(ctx).
+		Model(&model.Stock{}).
+		Where("is_active = ?", 1).
+		Order("ts_code asc").
+		Pluck("ts_code", &codes).Error; err != nil {
+		return RunStats{}, Wrap("ForecastBatch:list-codes", ErrSourceError)
+	}
+	stats := RunStats{Total: len(codes)}
+	if len(codes) == 0 {
+		s.log.Warn("forecast_batch: no active stocks in catalog")
+		return stats, nil
+	}
+	horizon := s.engine.Horizon()
+	modelName := s.engine.ModelName()
+	predDate := dateInLoc(time.Now(), locAsiaShanghai)
+	targetDate := predDate.AddDate(0, 0, horizon)
+
+	s.log.Info("forecast_batch: starting",
+		zap.Int("candidates", len(codes)),
+		zap.String("model_name", modelName),
+		zap.Int("horizon", horizon),
+		zap.Time("predict_date", predDate),
+	)
+
+	for _, code := range codes {
+		if err := s.RecordOne(ctx, code, horizon, modelName, predDate, targetDate); err != nil {
+			switch {
+			case errors.Is(err, ErrNotFound), errors.Is(err, ErrBadRequest):
+				// <6 kline rows / bad horizon — drop silently for batch.
+				stats.Skipped++
+			default:
+				stats.Errors++
+				s.log.Warn("forecast_batch: record failed",
+					zap.String("ts_code", code),
+					zap.Error(err),
+				)
+			}
+			continue
+		}
+		stats.Processed++
+	}
+
+	s.log.Info("forecast_batch: done",
+		zap.Int("total", stats.Total),
+		zap.Int("processed", stats.Processed),
+		zap.Int("skipped", stats.Skipped),
+		zap.Int("errors", stats.Errors),
+	)
+	return stats, nil
+}
+
+// RecordOne is the single-stock building block used by RunOnce.
+//
+// predDate / targetDate are pinned by the caller so the whole batch
+// shares one (predict_date, target_date) pair — that's what keeps the
+// rank query (predict_date desc, confidence desc) returning a clean
+// "today's snapshot" view instead of mixed dates.
+//
+// Idempotency: we DELETE any existing row with the same natural key
+// before INSERTing the new one. The legacy prediction table doesn't
+// carry a unique index on (ts_code, model_name, predict_date, horizon),
+// and adding one via AutoMigrate isn't safe on the production schema
+// (it would need CREATE UNIQUE INDEX that can fail on duplicate
+// historical rows). DELETE-then-INSERT gives us the same dedupe
+// guarantee without DDL churn.
+func (s *ForecastService) RecordOne(
+	ctx context.Context,
+	code string,
+	horizon int,
+	modelName string,
+	predDate, targetDate time.Time,
+) error {
+	if err := ValidateTsCode(code); err != nil {
+		return Wrap("Forecast:RecordOne:bad-ts-code", err)
+	}
 	if horizon <= 0 {
+		horizon = defaultForecastHorizon
+	}
+	if horizon != s.engine.Horizon() {
+		return Wrap(fmt.Sprintf("Forecast:RecordOne:horizon:%d", horizon), ErrBadRequest)
+	}
+	fv, err := s.extractFeatures(ctx, code)
+	if err != nil {
+		// <6 kline → ErrNotFound, bad ts_code → ErrBadRequest; bubble up
+		// so RunOnce can bucket it as Skipped.
+		return err
+	}
+	pred, err := s.engine.Predict(ctx, fv)
+	if err != nil {
+		if errors.Is(err, forecast.ErrBadFeatureVector) {
+			return Wrap("Forecast:RecordOne:features", ErrBadRequest)
+		}
+		return Wrap("Forecast:RecordOne:engine", err)
+	}
+
+	featsBlob, mErr := json.Marshal(fv.FeatureMap())
+	if mErr != nil {
+		return Wrap("Forecast:RecordOne:features-encode", ErrSourceError)
+	}
+
+	// Idempotency: blow away today's duplicate, then insert fresh.
+	delRes := s.db.WithContext(ctx).
+		Where("ts_code = ? AND model_name = ? AND predict_date = ? AND horizon = ?",
+			code, modelName, predDate, horizon).
+		Delete(&model.Prediction{})
+	if delRes.Error != nil {
+		return Wrap("Forecast:RecordOne:delete-prev", delRes.Error)
+	}
+
+	direction := pred.Direction
+	probUp := pred.ProbUp
+	probDown := pred.ProbDown
+	confidence := pred.Confidence
+	row := model.Prediction{
+		TSCode:      code,
+		ModelName:   modelName,
+		PredictDate: predDate,
+		TargetDate:  targetDate,
+		Horizon:     int16(horizon),
+		Direction:   direction,
+		ProbUp:      &probUp,
+		ProbDown:    &probDown,
+		Confidence:  &confidence,
+		Features:    featsBlob,
+	}
+	if err := s.db.WithContext(ctx).Create(&row).Error; err != nil {
+		return Wrap("Forecast:RecordOne:insert", err)
+	}
+	return nil
+}
+
+func (s *ForecastService) Rank(ctx context.Context, horizon, limit int, modelName, version string) (ForecastRankResult, error) {	if horizon <= 0 {
 		horizon = s.engine.Horizon()
 	}
 	if limit <= 0 || limit > maxForecastRankLimit {
@@ -262,4 +438,16 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// dateInLoc returns t's date component expressed as a UTC-midnight
+// time.Time in the requested location. We store DATE-only columns with
+// the time-of-day zeroed so equality checks in queries stay trivially
+// correct regardless of which tz produced the value.
+func dateInLoc(t time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.UTC
+	}
+	local := t.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
 }

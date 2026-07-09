@@ -110,6 +110,17 @@ scheduler:
       # 工作日 18:00 — 盘后跑当日决策仪表盘并推送
       spec: "0 0 18 * * 1-5"
       enabled: false   # 默认关闭；想跑就 enabled: true（watchlist 在 daily_analysis.stocks）
+    # ---- Batch forecast (G13.4) ----
+    # Drives service.ForecastService.RunOnce over the active stock
+    # catalog. Default-disabled so operators opt-in once their
+    # forecast runtime is wired (real ONNX with a trained artifact,
+    # or accept StaticRuntime smoke fills). Schedule suggestion:
+    # workday 17:00 — after kline_sync (16:30) so daily kline is
+    # fresh, before daily_analysis (18:00) so the dashboard isn't
+    # backed by a stale prediction snapshot.
+    - name: "forecast_batch"
+      spec: "0 0 17 * * 1-5"
+      enabled: false
 
 # 新闻聚合（Phase G10.6）
 news:

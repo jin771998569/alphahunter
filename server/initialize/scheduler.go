@@ -21,10 +21,18 @@ import (
 // Each registered job is wrapped in jobs.RunWithLogging so every
 // execution (success or failure) writes a job_log row.
 //
-// analysisSvc and notifyMgr may be nil (when LLM providers / notify
-// channels are disabled) — daily_analysis registers only when both
-// are non-nil.
-func InitScheduler(mgr *source.Manager, db *gorm.DB, analysisSvc *service.AnalysisService, notifyMgr *notify.Manager) *core.Scheduler {
+// analysisSvc / notifyMgr / forecastSvc may be nil (when LLM
+// providers / notify channels / forecast runtime are disabled) —
+// daily_analysis and forecast_batch register only when their service
+// dependency is non-nil, since running them without it would be a
+// silent no-op or a stuck cron tick.
+func InitScheduler(
+	mgr *source.Manager,
+	db *gorm.DB,
+	analysisSvc *service.AnalysisService,
+	notifyMgr *notify.Manager,
+	forecastSvc *service.ForecastService,
+) *core.Scheduler {
 	cfg := global.AH_CONFIG.Scheduler
 	if !cfg.Enabled {
 		global.AH_LOG.Info("scheduler disabled in config")
@@ -50,7 +58,7 @@ func InitScheduler(mgr *source.Manager, db *gorm.DB, analysisSvc *service.Analys
 			continue
 		}
 
-		fn, ok := buildJobFunc(jobCfg.Name, mgr, db, analysisSvc, notifyMgr)
+		fn, ok := buildJobFunc(jobCfg.Name, mgr, db, analysisSvc, notifyMgr, forecastSvc)
 		if !ok {
 			global.AH_LOG.Warn("unknown job name, skipping",
 				zap.String("name", jobCfg.Name),
@@ -81,7 +89,14 @@ func InitScheduler(mgr *source.Manager, db *gorm.DB, analysisSvc *service.Analys
 // so tests can pass a mock source directly.
 //
 // Add new jobs here.
-func buildJobFunc(name string, mgr *source.Manager, db *gorm.DB, analysisSvc *service.AnalysisService, notifyMgr *notify.Manager) (func(), bool) {
+func buildJobFunc(
+	name string,
+	mgr *source.Manager,
+	db *gorm.DB,
+	analysisSvc *service.AnalysisService,
+	notifyMgr *notify.Manager,
+	forecastSvc *service.ForecastService,
+) (func(), bool) {
 	primary := mgr.Primary()
 	switch name {
 	case "stock_list_sync":
@@ -131,6 +146,22 @@ func buildJobFunc(name string, mgr *source.Manager, db *gorm.DB, analysisSvc *se
 		}
 		return jobs.RunWithLogging(db, name,
 			jobs.DailyAnalysis(analysisSvc, notifyMgr, db, global.AH_LOG)), true
+
+	case "forecast_batch":
+		// Phase G13.4 — drives ForecastService.RunOnce across the
+		// active stock catalog. Disabled-by-default in config.yaml so
+		// that operators opt in once their forecast runtime is
+		// wired (real ONNX with a trained artifact, or accept the
+		// deterministic StaticRuntime for smoke fills). Returns
+		// ok=false when forecastSvc is nil so job_log doesn't
+		// accumulate cron entries that bubble "forecast not wired"
+		// every tick.
+		if forecastSvc == nil {
+			global.AH_LOG.Warn("forecast_batch: forecastSvc nil, skipping registration")
+			return nil, false
+		}
+		return jobs.RunWithLogging(db, name,
+			jobs.ForecastBatch(forecastSvc, global.AH_LOG)), true
 
 	default:
 		return nil, false
