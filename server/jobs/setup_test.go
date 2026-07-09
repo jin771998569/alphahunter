@@ -42,6 +42,7 @@ func newTestDB(t testingT) *gorm.DB {
 		&model.IndexBasic{},
 		&model.Industry{},
 		&model.JobLog{},
+		&model.Prediction{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}

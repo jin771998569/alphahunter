@@ -105,7 +105,7 @@ func main() {
 	// ---- scheduler (optional) ----
 	var sched *core.Scheduler
 	if global.AH_CONFIG.Scheduler.Enabled {
-		sched = initialize.InitScheduler(mgr, global.AH_DB, analysisSvc, global.AH_NOTIFY_MGR)
+		sched = initialize.InitScheduler(mgr, global.AH_DB, analysisSvc, global.AH_NOTIFY_MGR, global.AH_FORECAST_SVC)
 		global.AH_SCHED = sched
 		if sched != nil {
 			sched.Start()
