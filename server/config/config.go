@@ -60,8 +60,8 @@ type DataSource struct {
 //
 // See source/llm/manager.go for how this gets mapped.
 type LLM struct {
-	DefaultProvider string                 `mapstructure:"default_provider"`
-	Providers       []LLMProviderConfig    `mapstructure:"providers"`
+	DefaultProvider string              `mapstructure:"default_provider"`
+	Providers       []LLMProviderConfig `mapstructure:"providers"`
 }
 
 // LLMProviderConfig is one entry under llm.providers. The fields
@@ -168,19 +168,35 @@ type Forecast struct {
 	FeatureNames      []string `mapstructure:"feature_names"`
 }
 
+// Metrics block (Phase G13.6). Toggles the Prometheus /metrics
+// scrape endpoint and the HTTP request counter / latency middleware.
+//
+// When Enabled=false the /metrics route is not registered and the
+// HTTPMiddleware is not added to the engine — there is no runtime
+// cost on the hot path beyond the gin.HandlerFunc check.
+//
+// Path is the URL the scrape endpoint is mounted on. Defaults to
+// "/metrics" if empty. Use a non-guessable path (e.g. "/_internal/metrics")
+// if you don't want to expose it on the public listener.
+type Metrics struct {
+	Enabled bool   `mapstructure:"enabled"`
+	Path    string `mapstructure:"path"`
+}
+
 // Config is the top-level struct that mirrors config.yaml.
 type Config struct {
-	Server     Server     `mapstructure:"server"`
-	Log        Log        `mapstructure:"log"`
-	DB         DB         `mapstructure:"db"`
-	Redis      Redis      `mapstructure:"redis"`
-	JWT        JWT        `mapstructure:"jwt"`
-	DataSource DataSource `mapstructure:"data_source"`
+	Server        Server        `mapstructure:"server"`
+	Log           Log           `mapstructure:"log"`
+	DB            DB            `mapstructure:"db"`
+	Redis         Redis         `mapstructure:"redis"`
+	JWT           JWT           `mapstructure:"jwt"`
+	DataSource    DataSource    `mapstructure:"data_source"`
 	LLM           LLM           `mapstructure:"llm"`
 	Scheduler     Scheduler     `mapstructure:"scheduler"`
 	News          News          `mapstructure:"news"`
 	Notify        Notify        `mapstructure:"notify"`
 	DailyAnalysis DailyAnalysis `mapstructure:"daily_analysis"`
-	WS             WS             `mapstructure:"ws"`
-	Forecast       Forecast       `mapstructure:"forecast"`
+	WS            WS            `mapstructure:"ws"`
+	Forecast      Forecast      `mapstructure:"forecast"`
+	Metrics       Metrics       `mapstructure:"metrics"`
 }

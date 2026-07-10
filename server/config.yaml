@@ -213,3 +213,13 @@ forecast:
     - ma20_gap
     - vol_ratio_5d
     - turnover_rate
+
+# Metrics (Phase G13.6)
+# 暴露 Prometheus /metrics 端点（标准 go_*/process_* + http_requests_*/http_request_duration_*），
+# 配合 Grafana / Alertmanager 做服务可观测性。
+# 关掉则 /metrics 不挂载、HTTP 中间件也不注册，热路径零开销。
+# 生产建议放在内网端口（nginx 转发 / 通过 service 暴露 sidecar），不要直接对外。
+metrics:
+  enabled: true
+  # scrape 端点路径；留空走默认 "/metrics"
+  path: "/metrics"

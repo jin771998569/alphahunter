@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"alphahunter/api/v1"
+	"alphahunter/core/metrics"
 	"alphahunter/global"
 	"alphahunter/middleware"
 )
@@ -15,17 +16,47 @@ import (
 // InitRouter builds the Gin engine with middleware + routes.
 //
 // Middleware order matters:
-//  1. ZapLogger  — captures status / latency after handler runs
-//  2. Recovery   — catches panics in handlers
-//  3. Cors       — handles preflight + adds CORS headers
+//  1. ZapLogger     — captures status / latency after handler runs
+//  2. Recovery      — catches panics in handlers
+//  3. Cors          — handles preflight + adds CORS headers
+//  4. Metrics       — records per-request counters + latency histograms
+//     (Phase G13.6). Skips /ws/* + unknown routes;
+//     see core/metrics/middleware.go for rationale.
+//     Only added when config.metrics.enabled=true.
 func InitRouter() *gin.Engine {
 	gin.SetMode(global.AH_CONFIG.Server.Mode)
 
+	// Base middleware chain (always on).
+	chain := []gin.HandlerFunc{
+		middleware.ZapLogger(),
+		gin.Recovery(),
+		middleware.Cors(),
+	}
+	// Append the metrics middleware if enabled. The conditional
+	// happens at registration time (not at request time) so the
+	// hot path has zero overhead when metrics is off.
+	if global.AH_CONFIG.Metrics.Enabled {
+		chain = append(chain, metrics.HTTPMiddleware())
+	}
+
 	r := gin.New()
-	r.Use(middleware.ZapLogger(), gin.Recovery(), middleware.Cors())
+	r.Use(chain...)
 
 	// Health (no /api prefix — k8s probe convention)
 	r.GET("/health", v1.HealthHandler)
+
+	// Prometheus scrape endpoint (Phase G13.6). Top-level (no /api
+	// prefix) so Prometheus can scrape without the v1 namespace.
+	// Path defaults to "/metrics" but is overridable via
+	// config.metrics.path so operators can hide it on a non-guessable
+	// URL if the listener is internet-facing.
+	if global.AH_CONFIG.Metrics.Enabled {
+		scrapePath := global.AH_CONFIG.Metrics.Path
+		if scrapePath == "" {
+			scrapePath = "/metrics"
+		}
+		r.GET(scrapePath, gin.WrapH(metrics.Handler()))
+	}
 
 	// Market WebSocket (Phase G13.2). Expose both /ws/market for
 	// the Vite /ws proxy and /api/v1/ws/market for API-versioned clients.
