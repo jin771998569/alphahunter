@@ -12,20 +12,28 @@ import (
 
 	"gorm.io/gorm"
 
+	"alphahunter/core/metrics"
 	"alphahunter/model"
 )
 
-// RunWithLogging wraps a job function with job_log persistence.
+// RunWithLogging wraps a job function with job_log persistence and
+// per-job Prometheus metrics emission (Phase G13.6.3).
 //
 // On entry: insert a row with status="running", started_at=now.
 // On exit: update the row with status (success / failed),
-// finished_at, records_affected, error_message.
+// finished_at, records_affected, error_message; emit
+// metrics.RecordJobExecution for the same execution.
 //
 // Returns the underlying err so callers can decide whether to bubble
 // it up (cron will keep firing regardless).
 //
 // Note: error_message column is TEXT (max 65535 bytes in MySQL). We
 // truncate to be safe.
+//
+// Metrics-vs-log write ordering: we emit Prometheus metrics BEFORE
+// the log Save so a log-write failure (DB outage, etc.) cannot
+// suppress the metric. Dashboards see what the job actually did,
+// independent of the audit trail.
 func RunWithLogging(db *gorm.DB, jobName string, fn func() (int, error)) func() {
 	return func() {
 		startedAt := time.Now()
@@ -44,6 +52,13 @@ func RunWithLogging(db *gorm.DB, jobName string, fn func() (int, error)) func() 
 
 		records, runErr := fn()
 		finishedAt := time.Now()
+		elapsed := finishedAt.Sub(startedAt)
+
+		// Emit metrics first — never let a downstream Save error
+		// (DB outage, lost connection) suppress the metric
+		// emission. Dashboards want to see what the job actually
+		// did, independent of the audit-trail write.
+		metrics.RecordJobExecution(jobName, runErr == nil, records, elapsed)
 
 		log.FinishedAt = &finishedAt
 		log.RecordsAffected = records
