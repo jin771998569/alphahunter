@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"alphahunter/core/metrics"
 	"alphahunter/global"
 )
 
@@ -77,6 +78,40 @@ func InitGorm() {
 		zap.Int("max_idle_conns", cfg.MaxIdleConns),
 		zap.Int("max_open_conns", cfg.MaxOpenConns),
 	)
+
+	// Phase G13.6.2: wire database/sql pool stats into the
+	// Prometheus registry (go_sql_* series). Gated on
+	// config.metrics.enabled so the hot path has zero overhead
+	// when metrics are off — the collector isn't registered, so
+	// promhttp never reaches it.
+	if global.AH_CONFIG.Metrics.Enabled {
+		dbName := dbNameFromDSN(cfg.DSN)
+		if _, err := metrics.RegisterDBStats(sqlDB, dbName); err != nil {
+			// Registration-time error here means InitGorm was
+			// called twice, which is a programming error. Log a
+			// warning and continue — a missing pool metric is
+			// strictly worse than a panic, but not catastrophic.
+			global.AH_LOG.Warn("register db stats collector failed",
+				zap.String("db_name", dbName),
+				zap.Error(err),
+			)
+		}
+	}
+}
+
+// dbNameFromDSN extracts the database name from a go-sql-driver
+// DSN. Used as the "db_name" label value on go_sql_* metrics so
+// dashboards can distinguish alphahunter's MySQL pool from other
+// services that may share a Prometheus instance.
+//
+// Returns "" if the DSN can't be parsed — the collector still
+// works with an empty label, dashboards just see a single bucket.
+func dbNameFromDSN(dsn string) string {
+	cfg, err := goMysql.ParseDSN(dsn)
+	if err != nil {
+		return ""
+	}
+	return cfg.DBName
 }
 
 // ensureDatabase parses the DSN, opens a connection WITHOUT a

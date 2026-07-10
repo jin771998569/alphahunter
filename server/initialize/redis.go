@@ -7,6 +7,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"alphahunter/core/metrics"
 	"alphahunter/global"
 )
 
@@ -39,4 +40,24 @@ func InitRedis() {
 	}
 
 	global.AH_REDIS = rdb
+
+	// Phase G13.6.2: wire go-redis pool stats into the Prometheus
+	// registry (redis_pool_* series). Gated on
+	// config.metrics.enabled so the hot path has zero overhead
+	// when metrics are off — the collector isn't registered, so
+	// promhttp never reaches it.
+	//
+	// Soft dependency: Redis init never panics on a ping failure,
+	// so we register the pool collector regardless of whether the
+	// server is reachable. The collector reads PoolStats() at
+	// scrape time and will publish zeros until the first real
+	// op — which is exactly what dashboards want.
+	if global.AH_CONFIG.Metrics.Enabled {
+		if _, err := metrics.RegisterRedisPoolStats(rdb); err != nil {
+			global.AH_LOG.Warn("register redis pool stats collector failed",
+				zap.String("addr", cfg.Addr),
+				zap.Error(err),
+			)
+		}
+	}
 }
