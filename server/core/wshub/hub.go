@@ -8,6 +8,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"alphahunter/core/metrics"
 	"alphahunter/model"
 )
 
@@ -112,6 +113,7 @@ func (h *Hub) Run(ctx context.Context) {
 			h.mu.Lock()
 			h.clients[c] = struct{}{}
 			h.mu.Unlock()
+			metrics.RecordWSConnection("open")
 			h.log.Debug("ws client registered", zap.Int("total", len(h.clients)))
 		case c := <-h.unregister:
 			h.mu.Lock()
@@ -126,6 +128,7 @@ func (h *Hub) Run(ctx context.Context) {
 				// Idempotent: Close uses sync.Once internally, so even
 				// if the client already closed, this is a no-op.
 				c.Close()
+				metrics.RecordWSConnection("close")
 			}
 			h.mu.Unlock()
 			h.log.Debug("ws client unregistered", zap.Int("total", len(h.clients)))
@@ -180,6 +183,8 @@ func (h *Hub) Register(c *Client) {
 	case h.register <- c:
 	default:
 		h.dropCount.Add(1)
+		metrics.RecordWSDrop("register")
+		metrics.RecordWSConnection("drop")
 		h.log.Warn("ws hub: register dropped (runloop busy)")
 	}
 }
@@ -191,6 +196,7 @@ func (h *Hub) Unregister(c *Client) {
 	case h.unregister <- c:
 	default:
 		h.dropCount.Add(1)
+		metrics.RecordWSDrop("unregister")
 		h.log.Warn("ws hub: unregister dropped (runloop busy)")
 	}
 }
@@ -209,6 +215,7 @@ func (h *Hub) Subscribe(c *Client, codes []string) {
 	case h.subscribe <- subscribeReq{client: c, codes: cp}:
 	default:
 		h.dropCount.Add(1)
+		metrics.RecordWSDrop("subscribe")
 		h.log.Warn("ws hub: subscribe dropped (runloop busy)")
 	}
 }
@@ -224,6 +231,7 @@ func (h *Hub) Unsubscribe(c *Client, codes []string) {
 	case h.unsubscribe <- unsubscribeReq{client: c, codes: cp}:
 	default:
 		h.dropCount.Add(1)
+		metrics.RecordWSDrop("unsubscribe")
 		h.log.Warn("ws hub: unsubscribe dropped (runloop busy)")
 	}
 }
@@ -241,6 +249,7 @@ func (h *Hub) Broadcast(snaps []model.QuoteRealtime) {
 		h.bcstCount.Add(1)
 	default:
 		h.dropCount.Add(1)
+		metrics.RecordWSDrop("broadcast")
 		h.log.Warn("ws hub: broadcast dropped (runloop busy)",
 			zap.Int("snapshots", len(snaps)))
 	}
@@ -273,12 +282,15 @@ func (h *Hub) fanout(snaps []model.QuoteRealtime) {
 			select {
 			case c.send <- msg:
 				h.fanoutCount.Add(1)
+				metrics.RecordWSMessage("out", "quote")
 			default:
 				// Client's send buffer is full. Schedule an
 				// Unregister without holding RLock — the runloop
 				// will re-acquire Lock and clean up.
 				go h.Unregister(c)
 				h.dropCount.Add(1)
+				metrics.RecordWSDrop("slow_client")
+				metrics.RecordWSConnection("drop")
 			}
 		}
 	}

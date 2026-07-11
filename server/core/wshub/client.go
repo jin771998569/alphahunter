@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"alphahunter/core/metrics"
 )
 
 // Client is one WebSocket connection wrapped with a hub-side identity
@@ -117,11 +119,23 @@ func (c *Client) ReadPump(onMessage func(*Client, ClientMessage)) {
 		if err != nil {
 			return
 		}
+		// Inbound message metric. "ping" is a known control frame;
+		// anything else falls into "other" (subscribe / unsubscribe
+		// / future actions). Decoded below — we still need a kind
+		// label even on bad json so dashboards can spot malformed
+		// clients by an elevated "other" rate.
 		var msg ClientMessage
-		if err := json.Unmarshal(raw, &msg); err != nil {
-			c.SendError("bad json: " + err.Error())
+		if jerr := json.Unmarshal(raw, &msg); jerr != nil {
+			metrics.RecordWSMessage("in", "other")
+			c.SendError("bad json: " + jerr.Error())
 			continue
 		}
+		kind := "other"
+		switch msg.Action {
+		case "ping":
+			kind = "control"
+		}
+		metrics.RecordWSMessage("in", kind)
 		if onMessage != nil {
 			onMessage(c, msg)
 		}
