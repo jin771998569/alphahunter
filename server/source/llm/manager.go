@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"alphahunter/core/metrics"
 )
 
 // Config is the typed mirror of the `llm:` block in config.yaml.
@@ -248,6 +250,12 @@ func (m *Manager) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, err
 //
 // The returned response.Provider reflects which provider actually
 // served the call (matters when a fallback fired).
+//
+// Metrics: every observable outcome is recorded via
+// core/metrics (Phase G13.6.4b). All metric emissions are
+// fire-and-forget at this layer; the helpers are atomic and
+// cheap, and gating them on config.metrics.enabled would add a
+// branch on every call for no real win.
 func (m *Manager) ChatWith(ctx context.Context, name string, req ChatRequest) (*ChatResponse, error) {
 	start := time.Now()
 	primary, ok := m.providers[name]
@@ -257,8 +265,10 @@ func (m *Manager) ChatWith(ctx context.Context, name string, req ChatRequest) (*
 
 	resp, err := m.tryProvider(ctx, primary, req)
 	if err == nil {
-		resp.Latency = time.Since(start)
+		elapsed := time.Since(start)
+		resp.Latency = elapsed
 		resp.Provider = primary.Name()
+		metrics.RecordLLMCallSuccess(primary.Name(), "", elapsed)
 		return resp, nil
 	}
 	if !IsTransient(err) {
@@ -266,9 +276,13 @@ func (m *Manager) ChatWith(ctx context.Context, name string, req ChatRequest) (*
 			zap.String("provider", primary.Name()),
 			zap.Error(err),
 		)
+		metrics.RecordLLMCallFailure(primary.Name())
 		return nil, err
 	}
 
+	// Transient failure on primary: record it (so dashboards see
+	// "primary was unreliable") then walk the fallback chain.
+	metrics.RecordLLMCallTransient(primary.Name())
 	m.log.Warn("llm chat failed (transient), trying fallbacks",
 		zap.String("provider", primary.Name()),
 		zap.Error(err),
@@ -280,12 +294,15 @@ func (m *Manager) ChatWith(ctx context.Context, name string, req ChatRequest) (*
 		fb := m.providers[fbName]
 		resp, fbErr := m.tryProvider(ctx, fb, req)
 		if fbErr == nil {
+			elapsed := time.Since(start)
 			m.log.Info("llm chat succeeded via fallback",
 				zap.String("from", primary.Name()),
 				zap.String("to", fb.Name()),
 			)
-			resp.Latency = time.Since(start)
+			resp.Latency = elapsed
 			resp.Provider = fb.Name()
+			// fromProvider != provider → fallbacks_total{from,to}++.
+			metrics.RecordLLMCallSuccess(fb.Name(), primary.Name(), elapsed)
 			return resp, nil
 		}
 		if !IsTransient(fbErr) {
@@ -295,9 +312,14 @@ func (m *Manager) ChatWith(ctx context.Context, name string, req ChatRequest) (*
 			)
 			// Permanent error from fallback — still return the
 			// primary's transient error so caller knows the original
-			// cause.
+			// cause. Primary's failure is already recorded.
 			return nil, err
 		}
+		// Transient from fallback: try the next one. The primary's
+		// failure was already recorded above; we deliberately do
+		// NOT add a calls_total increment per transient fallback
+		// tried, because that would over-count one user-perceived
+		// failure as N.
 	}
 	return nil, err
 }
