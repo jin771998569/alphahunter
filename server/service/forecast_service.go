@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"alphahunter/core/metrics"
 	"alphahunter/forecast"
 	"alphahunter/model"
 )
@@ -31,15 +32,15 @@ type ForecastPrediction struct {
 
 // ForecastResult is returned by GET /api/v1/forecast/:code.
 type ForecastResult struct {
-	TSCode       string               `json:"ts_code"`
-	Horizon      int                  `json:"horizon"`
-	ModelName    string               `json:"model_name"`
-	Version      string               `json:"version"`
-	Runtime      string               `json:"runtime"`
-	Features     map[string]float32   `json:"features"`
-	Prediction   ForecastPrediction   `json:"prediction"`
-	FeatureCount int                  `json:"feature_count"`
-	PredictedAt  time.Time            `json:"predicted_at"`
+	TSCode       string             `json:"ts_code"`
+	Horizon      int                `json:"horizon"`
+	ModelName    string             `json:"model_name"`
+	Version      string             `json:"version"`
+	Runtime      string             `json:"runtime"`
+	Features     map[string]float32 `json:"features"`
+	Prediction   ForecastPrediction `json:"prediction"`
+	FeatureCount int                `json:"feature_count"`
+	PredictedAt  time.Time          `json:"predicted_at"`
 }
 
 // ForecastRankItem is the dashboard table row for existing predictions.
@@ -162,15 +163,43 @@ type RunStats struct {
 // model_name, predict_date, horizon) tuple — see RecordOne for the
 // idempotency strategy.
 func (s *ForecastService) RunOnce(ctx context.Context) (RunStats, error) {
+	// Metric emission: every return point calls this. We use a
+	// named return + defer so the metric is emitted even if a
+	// future code change adds a return in the middle of the
+	// function. The `stats` and `err` named returns are the
+	// data the defer reads; they shadow the function's
+	// anonymous-return semantics for the caller.
+	startedAt := time.Now()
+	var (
+		stats RunStats
+		err   error
+	)
+	defer func() {
+		// Emit on every return path, including the
+		// catalog-read-failed one (stats is zero there).
+		// RunStats maps 1:1 to metrics.RunBatchStats — the
+		// only field not exposed as a metric is Total, which
+		// is derivable as Processed+Skipped+Errors in PromQL.
+		metrics.RecordForecastBatch(
+			metrics.RunBatchStats{
+				Processed: stats.Processed,
+				Skipped:   stats.Skipped,
+				Errors:    stats.Errors,
+			},
+			time.Since(startedAt),
+		)
+	}()
+
 	var codes []string
-	if err := s.db.WithContext(ctx).
+	if derr := s.db.WithContext(ctx).
 		Model(&model.Stock{}).
 		Where("is_active = ?", 1).
 		Order("ts_code asc").
-		Pluck("ts_code", &codes).Error; err != nil {
-		return RunStats{}, Wrap("ForecastBatch:list-codes", ErrSourceError)
+		Pluck("ts_code", &codes).Error; derr != nil {
+		err = Wrap("ForecastBatch:list-codes", ErrSourceError)
+		return RunStats{}, err
 	}
-	stats := RunStats{Total: len(codes)}
+	stats = RunStats{Total: len(codes)}
 	if len(codes) == 0 {
 		s.log.Warn("forecast_batch: no active stocks in catalog")
 		return stats, nil
@@ -188,16 +217,16 @@ func (s *ForecastService) RunOnce(ctx context.Context) (RunStats, error) {
 	)
 
 	for _, code := range codes {
-		if err := s.RecordOne(ctx, code, horizon, modelName, predDate, targetDate); err != nil {
+		if rerr := s.RecordOne(ctx, code, horizon, modelName, predDate, targetDate); rerr != nil {
 			switch {
-			case errors.Is(err, ErrNotFound), errors.Is(err, ErrBadRequest):
+			case errors.Is(rerr, ErrNotFound), errors.Is(rerr, ErrBadRequest):
 				// <6 kline rows / bad horizon — drop silently for batch.
 				stats.Skipped++
 			default:
 				stats.Errors++
 				s.log.Warn("forecast_batch: record failed",
 					zap.String("ts_code", code),
-					zap.Error(err),
+					zap.Error(rerr),
 				)
 			}
 			continue
@@ -294,7 +323,8 @@ func (s *ForecastService) RecordOne(
 	return nil
 }
 
-func (s *ForecastService) Rank(ctx context.Context, horizon, limit int, modelName, version string) (ForecastRankResult, error) {	if horizon <= 0 {
+func (s *ForecastService) Rank(ctx context.Context, horizon, limit int, modelName, version string) (ForecastRankResult, error) {
+	if horizon <= 0 {
 		horizon = s.engine.Horizon()
 	}
 	if limit <= 0 || limit > maxForecastRankLimit {
@@ -367,11 +397,11 @@ func buildFeatureMap(desc []model.KlineDaily) map[string]float32 {
 	vol0 := decimalFloat(latest.Vol)
 	vol5 := averageVol(desc, minInt(5, len(desc)))
 	return map[string]float32{
-		"return_1d":    pct(close0, close1),
-		"return_5d":    pct(close0, close5),
-		"ma5_gap":      pct(close0, ma5),
-		"ma20_gap":     pct(close0, ma20),
-		"vol_ratio_5d": ratio(vol0, vol5),
+		"return_1d":     pct(close0, close1),
+		"return_5d":     pct(close0, close5),
+		"ma5_gap":       pct(close0, ma5),
+		"ma20_gap":      pct(close0, ma20),
+		"vol_ratio_5d":  ratio(vol0, vol5),
 		"turnover_rate": decimalFloat(latest.TurnoverRate),
 	}
 }
