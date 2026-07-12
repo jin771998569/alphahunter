@@ -1,0 +1,16 @@
+# Grafana auto-provisioned datasource
+# 容器启动时 Grafana 读到这文件 → 自动加一个叫 "Prometheus" 的 datasource
+# 指向同 compose 网络里的 prometheus service（DNS 名 "prometheus"）
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s
+      httpMethod: POST

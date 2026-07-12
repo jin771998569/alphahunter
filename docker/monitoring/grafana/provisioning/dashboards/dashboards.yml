@@ -1,0 +1,16 @@
+# Grafana auto-provisioned dashboards
+# 容器启动时 Grafana 扫描 /var/lib/grafana/dashboards/*.json 自动 load
+
+apiVersion: 1
+
+providers:
+  - name: alphahunter
+    orgId: 1
+    folder: Alphahunter
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

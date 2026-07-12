@@ -1,0 +1,75 @@
+# alphahunter 监控栈（Prometheus + Grafana）
+#
+# 这个文件**独立**于项目根的 docker-compose.yml，理由：
+#   1) G13.6.5 范围是"让 owner 能看 metric"，不重写项目级 docker 编排
+#   2) 项目根的 docker-compose.yml 还在 Python 时代路径下（backend/src + alembic），
+#      Go 时代的 docker 化是另一个 G phase 的活
+#   3) owner 调试时通常是 host 跑 Go server（`cd server && go run .`），
+#      这个独立 compose 让 prometheus 通过 host.docker.internal:8888 抓 host
+#
+# 启动：
+#   docker compose -f docker/monitoring/docker-compose.yml up -d
+#
+# 端口：
+#   Prometheus:  http://localhost:9090
+#   Grafana:     http://localhost:3000  (admin / admin)
+#
+# 关闭：
+#   docker compose -f docker/monitoring/docker-compose.yml down
+# 销毁数据：
+#   docker compose -f docker/monitoring/docker-compose.yml down -v
+
+name: alphahunter-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: alphahunter-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    extra_hosts:
+      # 让容器内能解析到 host 上的 Go server
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: alphahunter-grafana
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  prometheus_data:
+  grafana_data:
