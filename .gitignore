@@ -50,6 +50,12 @@ build/
 .env.local
 .env.*.local
 
+# G13.9: TLS 自签证书（由 scripts/gen-cert.sh 运行时生成）
+docker/nginx/certs/
+
+# G13.9: backup 产物（scripts/backup.sh 写出）
+backups/
+
 # OS generated
 .fseventsd/
 .Trashes/

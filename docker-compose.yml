@@ -64,6 +64,16 @@ services:
       - --default-authentication-plugin=caching_sha2_password
     networks:
       - alpha-net
+    deploy:
+      resources:
+        limits:
+          cpus: ${MYSQL_CPU_LIMIT:-1.0}
+          memory: ${MYSQL_MEM_LIMIT:-1G}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   redis:
     image: redis:7-alpine
@@ -82,6 +92,16 @@ services:
       retries: 10
     networks:
       - alpha-net
+    deploy:
+      resources:
+        limits:
+          cpus: ${REDIS_CPU_LIMIT:-0.5}
+          memory: ${REDIS_MEM_LIMIT:-512M}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # === 应用：Go server ===
   # dev 默认：go run（源码 mount 进容器，依赖 volume 持久化）
@@ -94,6 +114,13 @@ services:
     image: alphahunter-backend:${BACKEND_BUILD_TARGET:-dev}
     container_name: alphahunter-backend
     restart: unless-stopped
+    # 资源限制（G13.9 防止单容器吃光机器）
+    # 注意：dev 跑 go run 会临时吃更多内存（编译），所以 dev 限制松一点
+    deploy:
+      resources:
+        limits:
+          cpus: ${BACKEND_CPU_LIMIT:-2.0}
+          memory: ${BACKEND_MEM_LIMIT:-1G}
     depends_on:
       mysql:
         condition: service_healthy
@@ -119,7 +146,8 @@ services:
       # dev 期：源码 mount 进去，go run 实时生效
       - ./server:/app:rw
       - backend_go_mod_cache:/go/pkg/mod
-      - backend_logs:/app/logs
+      # G13.9：日志走 stdout（zap console encoder），不再写文件
+      # 之前 backend_logs:/app/logs volume 删了，避免磁盘占满无人清理
     networks:
       - alpha-net
     healthcheck:
@@ -128,6 +156,12 @@ services:
       timeout: 3s
       retries: 5
       start_period: 30s
+    # 日志驱动限制（防止日志爆炸）
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # === 应用：Vue 3 + Vite ===
   # dev 默认：vite dev server（源码 mount 进去，HMR 实时）
@@ -159,6 +193,7 @@ services:
       - alpha-net
 
   # === 反代：Nginx（仅 prod profile）===
+  # G13.9 加 TLS：80 端口 redirect 到 443，443 走自签证书
   nginx:
     image: nginx:1.27-alpine
     container_name: alphahunter-nginx
@@ -167,12 +202,30 @@ services:
       - backend
       - frontend
     ports:
-      - "${NGINX_PORT:-8080}:80"
+      - "${NGINX_HTTP_PORT:-80}:80"
+      - "${NGINX_HTTPS_PORT:-443}:443"
     volumes:
       - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # G13.9：TLS 证书（scripts/gen-cert.sh 生成，不入 git）
+      - ./docker/nginx/certs:/etc/nginx/certs:ro
     networks:
       - alpha-net
     profiles: ["prod"]
+    deploy:
+      resources:
+        limits:
+          cpus: ${NGINX_CPU_LIMIT:-0.5}
+          memory: ${NGINX_MEM_LIMIT:-256M}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "https://localhost/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # === 监控：Prometheus ===
   # 通过 docker network 直连 backend:8888/metrics（同 alpha-net）
@@ -203,6 +256,16 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: ${PROMETHEUS_CPU_LIMIT:-1.0}
+          memory: ${PROMETHEUS_MEM_LIMIT:-1G}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # === 监控：Alertmanager ===
   alertmanager:
@@ -230,6 +293,16 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: ${ALERTMANAGER_CPU_LIMIT:-0.5}
+          memory: ${ALERTMANAGER_MEM_LIMIT:-256M}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # === 监控：Grafana ===
   grafana:
@@ -259,12 +332,21 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: ${GRAFANA_CPU_LIMIT:-0.5}
+          memory: ${GRAFANA_MEM_LIMIT:-512M}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   mysql_data:
   redis_data:
   backend_go_mod_cache:
-  backend_logs:
   frontend_node_modules:
   prometheus_data:
   alertmanager_data:
