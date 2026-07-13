@@ -163,3 +163,56 @@ PROMETHEUS_PORT=9191 ALERTMANAGER_PORT=9193 GRAFANA_PORT=3300 \
 | 4（timeseries） | LLM latency by provider / Forecast throughput | G13.6.4b + G13.6.4c |
 
 dashboard JSON 在 `grafana/dashboards/alphahunter-overview.json`，Grafana provisioning 30s 重读一次。改完直接保存文件即可，**不要在 Grafana UI 里改后导出**（会带 `id` 噪声，不方便 diff）。
+
+## G13.9.2 多副本 backend
+
+`scripts/scale.sh` 提供 backend 多副本启动：
+
+```bash
+./scripts/scale.sh backend 2    # 起 2 副本
+./scripts/scale.sh backend 1    # 收回 1 副本
+```
+
+### 多副本下的行为
+
+| 组件 | 多副本表现 | 风险 |
+| --- | --- | --- |
+| nginx upstream `backend:8888` | docker DNS round-robin 自动 LB | 公平但**不保证均匀**（DNS caching 可能让某 pod 流量偏多） |
+| prometheus scrape | 每次 scrape 随机到 1 个 pod | metric 自动聚合；DSN 一致所以 `db_name` label 一致 |
+| DB pool (go_sql_*) | per-pod 累加正确（所有 pod 共享 DSN） | 无 |
+| WS hub 内存 conn list | **per-pod 独立** | pod A 收 connect，pod B 收 close → counter 分散 |
+| WS 实时消息 | **per-pod 独立 fanout** | 客户端 A 连 pod_1，pod_2 收到 tick 后 **不会** fanout 给 A |
+| 告警规则 | `sum by (job, status) (rate(...))` 形式正确 | counter OK；gauge 类要小心 |
+
+### 已知限制 / TODO
+
+- **WS 实时 quote 推送不能跨 pod**：客户端只连一个 pod，**其他 pod 收到的 tick 推不到这个客户端**。G14+ 计划把 WS hub 抽到 Redis pub/sub，让所有 pod 共享 channel
+- **多副本时 host port 冲突**：scale.sh 自动 unset `BACKEND_PORT`，外部必须走 nginx:443
+- **prometheus 不感知 pod 数量**：所有 pod 的 `service="alphahunter"` label 一致，要看具体 pod 数得查 `docker compose ps` 或加额外 label（默认不开，按需）
+- **scheduled jobs 在多 pod 会跑多次**：默认 backend 多个 pod 都会启 scheduler → 同 job 并发跑。G14+ 给 jobs 加分布式锁（Redis SETNX），或者用 `deploy.replicas=1` 的 sidecar 模式
+- **不引入 k8s / swarm mode**：`deploy.replicas` 在普通 `docker compose up` 模式被忽略；多副本必须用 `--scale` 命令
+
+### 验证多副本
+
+```bash
+# 起 2 副本
+./scripts/scale.sh backend 2
+
+# 看实际 pod 数
+docker compose ps backend
+
+# curl 多次看是否落到不同 pod（多副本时响应时间分布更散）
+for i in {1..10}; do
+  curl -s -o /dev/null -w "%{time_total}\n" https://localhost/api/v1/health
+done
+
+# 看 prometheus scrape target（应该 backend:8888 解析到不同 IP）
+docker compose exec prometheus wget -q -O- http://localhost:9090/api/v1/targets | \
+  python3 -c "import sys,json; d=json.load(sys.stdin); print([t['lastScrape'] for t in d['data']['activeTargets'] if t['labels']['job']=='alphahunter-go'])"
+```
+
+降回单副本：
+
+```bash
+./scripts/scale.sh backend 1
+```

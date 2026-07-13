@@ -16,6 +16,11 @@ scrape_configs:
     metrics_path: /metrics
     scheme: http
     static_configs:
+      # G13.9.2：多副本 backend 时 prometheus scrape 走 docker DNS round-robin
+      # 每次 scrape 随机到一个 pod；所有 pod 共享 DSN（db_name label 一致），
+      # 所以 go_sql_* 在多 pod 时 sum by (db_name) 正确。
+      # 注意：ws_* counter 是 per-pod 累加，sum by (op) 仍正确，
+      # 但 in_flight gauge 等"瞬时状态"指标在 pod 间不一致 → 用 rate() 而非 gauge
       - targets:
           - backend:8888
         labels:

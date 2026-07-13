@@ -106,16 +106,25 @@ services:
   # === 应用：Go server ===
   # dev 默认：go run（源码 mount 进容器，依赖 volume 持久化）
   # prod profile：multi-stage build 出静态 binary 跑
+  #
+  # G13.9.2：多副本支持
+  # - container_name 去掉（--scale 不能跟 container_name 共存）
+  # - deploy.replicas 在 docker swarm mode 生效（docker compose 普通模式忽略）
+  # - 实际多副本启动用 scripts/scale.sh helper（基于 `docker compose up --scale backend=N`）
+  # - nginx upstream backend:8888 自动 docker DNS round-robin，无需 LB
+  # - 限制：WS hub counter 在多 pod 时 per-pod 累加（见 docker/monitoring/README.md G13.9.2 节）
   backend:
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
       target: ${BACKEND_BUILD_TARGET:-dev}
     image: alphahunter-backend:${BACKEND_BUILD_TARGET:-dev}
-    container_name: alphahunter-backend
+    # container_name 注释掉：G13.9.2 多副本时同名冲突
+    # container_name: alphahunter-backend
     restart: unless-stopped
     # 资源限制（G13.9 防止单容器吃光机器）
     # 注意：dev 跑 go run 会临时吃更多内存（编译），所以 dev 限制松一点
+    # 注意：多副本时是 per-replica 限制（2 replica × 1G = 2G）
     deploy:
       resources:
         limits:
@@ -140,6 +149,10 @@ services:
       ALPHAHUNTER__LOG__LEVEL: ${LOG_LEVEL:-info}
       ALPHAHUNTER__LOG__FORMAT: ${LOG_FORMAT:-console}
       ALPHAHUNTER__METRICS__ENABLED: "true"
+    # G13.9.2：多副本时 host 端口冲突
+    # - 1 个 replica（默认）：暴露 8888 → 外部可直接连
+    # - N 个 replica：去掉 host port，外部走 nginx:443 → backend:8888（docker DNS round-robin）
+    # 见 scripts/scale.sh 自动判断
     ports:
       - "${BACKEND_PORT:-8888}:8888"
     volumes:
