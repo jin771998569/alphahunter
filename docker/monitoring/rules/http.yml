@@ -1,0 +1,81 @@
+# HTTP / Gin 流量告警
+# 来源：G13.6.1（http_* metric）
+#
+# 设计原则：
+# - 5xx ratio 至少 1m 持续才报（group_wait 30s + for 1m 合并到 ~1.5m 延迟）
+# - p95 高同时 5xx 比率正常 → 多半是慢查 / 慢下游，不算 critical
+# - in-flight 高 + 5xx ratio 高 → 真负载问题，critical
+# - 所有告警都按 service label 区分（dev / prod 走不同 routing 不可能混）
+
+groups:
+  - name: http.alerts
+    interval: 30s
+    rules:
+      # critical: 5xx 持续高
+      - alert: HTTP5xxRateHigh
+        expr: |
+          (
+            sum by (service) (rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum by (service) (rate(http_requests_total[5m])), 1e-9)
+          ) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          component: http
+        annotations:
+          summary: "alphahunter 5xx 错误率 > 5% (持续 2m)"
+          description: |
+            服务 {{ $labels.service }} 5xx ratio = {{ $value | humanizePercentage }} (5m rolling)
+            立刻看 server 日志 / Grafana HTTP 5xx panel 定位 route。
+
+      # critical: 流量骤降（可能服务挂 / nginx 切走）
+      - alert: HTTPTrafficDropped
+        expr: |
+          (
+            sum by (service) (rate(http_requests_total[5m]))
+            <
+            sum by (service) (rate(http_requests_total[1h] offset 1d))
+            * 0.2
+          )
+          and
+          sum by (service) (rate(http_requests_total[1h] offset 1d)) > 1
+        for: 10m
+        labels:
+          severity: warning
+          component: http
+        annotations:
+          summary: "alphahunter 流量比昨天同时段下降 80% (持续 10m)"
+          description: |
+            服务 {{ $labels.service }} 当前 5m rate = {{ $value }} rps,
+            昨天同时段 = 同期 baseline rate * 0.2 以下。
+            注意：周一 / 节假日 baseline 会偏，alert 阈值要按周调。
+
+      # warning: p95 高（单独看不算 critical，可能下游慢）
+      - alert: HTTPP95High
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, service) (rate(http_request_duration_seconds_bucket[5m]))
+          ) > 1.5
+        for: 5m
+        labels:
+          severity: warning
+          component: http
+        annotations:
+          summary: "alphahunter HTTP p95 > 1.5s (持续 5m)"
+          description: |
+            服务 {{ $labels.service }} p95 = {{ $value | humanizeDuration }}
+            配合 5xx panel 判断是慢还是错。
+
+      # critical: in-flight 暴涨（服务在 backlog）
+      - alert: HTTPInFlightBacklog
+        expr: sum(http_requests_in_flight) > 200
+        for: 3m
+        labels:
+          severity: critical
+          component: http
+        annotations:
+          summary: "alphahunter in-flight HTTP 请求 > 200 (持续 3m)"
+          description: |
+            当前 in-flight = {{ $value }}
+            通常意味着下游依赖卡住 / DB pool 满 / 限流打满。

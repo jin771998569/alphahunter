@@ -11,8 +11,9 @@
 #   docker compose -f docker/monitoring/docker-compose.yml up -d
 #
 # 端口：
-#   Prometheus:  http://localhost:9090
-#   Grafana:     http://localhost:3000  (admin / admin)
+#   Prometheus:   http://localhost:9090
+#   Alertmanager: http://localhost:9093
+#   Grafana:      http://localhost:3000  (admin / admin)
 #
 # 关闭：
 #   docker compose -f docker/monitoring/docker-compose.yml down
@@ -35,12 +36,35 @@ services:
       - "${PROMETHEUS_PORT:-9090}:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./rules:/etc/prometheus/rules:ro
       - prometheus_data:/prometheus
     extra_hosts:
       # 让容器内能解析到 host 上的 Go server
       - "host.docker.internal:host-gateway"
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Alertmanager（G13.7）
+  # 同网络内 prometheus 通过 alertmanager:9094 连进来
+  # UI 暴露 9093 给人看
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: alphahunter-alertmanager
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.external-url=http://localhost:9093
+    ports:
+      - "${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9093/-/ready"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -72,4 +96,5 @@ services:
 
 volumes:
   prometheus_data:
+  alertmanager_data:
   grafana_data:

@@ -1,0 +1,94 @@
+# alphahunter Alertmanager 配置
+#
+# 关键设计：
+# - 通知渠道全部 env-driven：ALERT_WEBHOOK_URL / ALERT_EMAIL_TO / SLACK_WEBHOOK_URL
+#   没设 → 对应 receiver 直接禁用（不是 send 空 URL）
+# - 路由按 severity 分：critical 走 webhook + email（双发），warning 只走 webhook
+# - group_by 强约束：相同告警聚合发送，30s 内不会刷屏
+# - 抑制规则：服务整体宕机时 (up==0) 抑制所有子组件告警
+#
+# webhook 通用格式：JSON body，{ alertname, severity, summary, description, instance }
+# 企微 / 飞书 / Slack 都能消费（不同 receiver 用不同 template）
+# 想对接企微 / 飞书：在 env 设 ALERT_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx
+#                   然后在下面 receivers 的 webhook_configs 块取消注释对应的 message template
+
+global:
+  resolve_timeout: 5m
+
+  # SMTP 留空 → email receiver 不可用但不影响其他
+  smtp_smarthost: ""
+  smtp_from: ""
+  smtp_require_tls: true
+
+route:
+  receiver: default
+  group_by: ["alertname", "service"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # critical 双发：webhook + email
+    - matchers:
+        - severity = "critical"
+      receiver: critical-webhook
+      group_wait: 10s
+      group_interval: 2m
+      repeat_interval: 1h
+      continue: true
+    - matchers:
+        - severity = "critical"
+      receiver: critical-email
+      group_wait: 10s
+      group_interval: 2m
+      repeat_interval: 1h
+
+    # warning 只发 webhook
+    - matchers:
+        - severity = "warning"
+      receiver: warning-webhook
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+
+receivers:
+  # 默认兜底（永远在，但什么也不发）
+  - name: default
+
+  # critical webhook
+  # 启用条件：env ALERT_WEBHOOK_URL 非空
+  # 平台支持：通用 webhook / 企微机器人 / 飞书机器人（传 message 时用 text 字段）
+  - name: critical-webhook
+    webhook_configs:
+      - url: "${ALERT_WEBHOOK_URL}"
+        send_resolved: true
+        max_alerts: 0
+        # 通用 JSON payload（也兼容 Slack incoming webhook 格式）
+        # 企微 / 飞书如需 markdown 格式，可在 receiver 旁挂一个 template 文件
+        # （这里先走通用 JSON，避免越界加 template engine 依赖）
+
+  # critical email
+  - name: critical-email
+    email_configs:
+      - to: "${ALERT_EMAIL_TO}"
+        send_resolved: true
+        headers:
+          Subject: "[alphahunter CRITICAL] {{ .CommonLabels.alertname }}"
+
+  # warning webhook（与 critical 共用 ALERT_WEBHOOK_URL，frequency 不同）
+  - name: warning-webhook
+    webhook_configs:
+      - url: "${ALERT_WEBHOOK_URL}"
+        send_resolved: true
+
+# 抑制：服务整体宕机时不发子组件告警
+inhibit_rules:
+  - source_matchers:
+      - alertname = "ServiceDown"
+    target_matchers:
+      - severity = "critical"
+    equal: ["service"]
+  - source_matchers:
+      - alertname = "ServiceDown"
+    target_matchers:
+      - alertname =~ "JobStale|HTTPP95High|DBPoolSaturation|LLMFailureRateHigh|ForecastBatchStalled"
+    equal: ["service"]

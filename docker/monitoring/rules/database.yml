@@ -1,0 +1,61 @@
+# DB pool / Redis pool 告警
+# 来源：G13.6.2（go_sql_* + redis_pool_* metric）
+#
+# 关键 metric：
+# - go_sql_wait_duration_seconds_total（rate = 平均每次查询等连接的时间）
+# - go_sql_conns_in_use / go_sql_conns_max_open
+# - redis_pool_timeouts_total（counter 累计等连接超时次数）
+
+groups:
+  - name: database.alerts
+    interval: 30s
+    rules:
+      # critical: DB pool 利用率 > 90% 持续 5m
+      - alert: DBPoolSaturation
+        expr: |
+          (
+            sum by (db_name) (go_sql_conns_in_use)
+            /
+            clamp_min(sum by (db_name) (go_sql_conns_max_open), 1)
+          ) > 0.9
+        for: 5m
+        labels:
+          severity: critical
+          component: database
+        annotations:
+          summary: "alphahunter DB pool {{ $labels.db_name }} 利用率 > 90%"
+          description: |
+            当前在用 / max = {{ $value | humanizePercentage }}
+            短时间高峰不算，要持续 5m 才报。
+            看 MySQL slow log / 看 SQL 是否漏 commit / 事务有没有 hold 太久。
+
+      # critical: 业务等连接平均超过 100ms
+      - alert: DBPoolWaitSlow
+        expr: |
+          (
+            rate(go_sql_wait_duration_seconds_total[5m])
+            /
+            clamp_min(rate(go_sql_wait_duration_seconds_count[5m]), 1e-9)
+          ) > 0.1
+        for: 3m
+        labels:
+          severity: critical
+          component: database
+        annotations:
+          summary: "alphahunter 业务等 DB 连接平均 > 100ms"
+          description: |
+            avg wait = {{ $value | humanizeDuration }}（每次 Acquire）
+            通常配合 DBPoolSaturation 一起出现，先救火再找根因。
+
+      # warning: Redis pool 累计超时
+      - alert: RedisPoolTimeoutsElevated
+        expr: rate(redis_pool_timeouts_total[5m]) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          component: redis
+        annotations:
+          summary: "alphahunter Redis 连接池等待超时（每 5m 出现 > 30 次）"
+          description: |
+            timeouts rate = {{ $value | humanize }} /s
+            看 Redis 是否过载 / 连接池配置是否偏小。

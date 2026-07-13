@@ -1,0 +1,108 @@
+# WS / LLM / Forecast 业务指标告警
+# 来源：G13.6.4（ws_* / llm_* / forecast_* metric）
+#
+# 设计原则：
+# - WS drop 暴增是"客户端体验下降"信号：单独 warning（不是 critical）
+# - LLM 失败率高：critical（业务核心路径）
+# - Forecast 持续 0 processed：是"上游返空"的隐性 bug，warning 早发现
+# - 所有告警 `for` 都给 3-5m 缓冲：避免 1 次抖动就报
+
+groups:
+  - name: feature.alerts
+    interval: 30s
+    rules:
+      # warning: WS drop 暴增
+      - alert: WSDropsElevated
+        expr: |
+          (
+            sum(rate(ws_dropped_total[5m]))
+            /
+            clamp_min(sum(rate(ws_connections_total{op="open"}[5m])), 1e-9)
+          ) > 0.3
+        for: 3m
+        labels:
+          severity: warning
+          component: websocket
+        annotations:
+          summary: "alphahunter WS drop 比率 > 30%"
+          description: |
+            drop / open = {{ $value | humanizePercentage }}
+            通常是 hub channel full / 慢客户端 / 订阅风暴。
+            看 server log + Grafana WS panel。
+
+      # critical: LLM 失败率高
+      - alert: LLMFailureRateHigh
+        expr: |
+          (
+            sum by (provider) (rate(llm_calls_total{status="failed"}[5m]))
+            /
+            clamp_min(sum by (provider) (rate(llm_calls_total[5m])), 1e-9)
+          ) > 0.2
+        for: 5m
+        labels:
+          severity: critical
+          component: llm
+        annotations:
+          summary: "alphahunter LLM provider {{ $labels.provider }} 失败率 > 20%"
+          description: |
+            provider={{ $labels.provider }} failed / total = {{ $value | humanizePercentage }}
+            看 LLM 配额 / API key / 限流。
+            注意：llm_fallbacks_total{from=primary} 高的同时这个告警没触发，
+            说明 fallback 救场成功，**不算故障**。
+
+      # critical: LLM p95 > 30s
+      - alert: LLMLatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, provider) (rate(llm_call_duration_seconds_bucket[10m]))
+          ) > 30
+        for: 5m
+        labels:
+          severity: critical
+          component: llm
+        annotations:
+          summary: "alphahunter LLM p95 > 30s (持续 5m)"
+          description: |
+            provider={{ $labels.provider }} p95 = {{ $value | humanizeDuration }}
+            业务侧可能在 timeout。
+
+      # warning: Forecast 持续 0 processed（上游返空 / 数据问题）
+      - alert: ForecastBatchStalled
+        expr: |
+          (
+            rate(forecast_records_processed_total[15m]) == 0
+            and
+            rate(forecast_batches_total[15m]) > 0
+          )
+        for: 10m
+        labels:
+          severity: warning
+          component: forecast
+        annotations:
+          summary: "alphahunter forecast batch 在跑但 0 processed records"
+          description: |
+            15m 内 batches 还在调度，但 processed rate = 0。
+            可能是 kline 拉取空 / catalog 跑空 / 引擎 bug。
+
+      # warning: Forecast error / processed 比率高
+      - alert: ForecastErrorRateHigh
+        expr: |
+          (
+            rate(forecast_records_error_total[10m])
+            /
+            clamp_min(
+              rate(forecast_records_processed_total[10m])
+              + rate(forecast_records_error_total[10m])
+              + rate(forecast_records_skipped_total[10m]),
+              1e-9
+            )
+          ) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+          component: forecast
+        annotations:
+          summary: "alphahunter forecast error / total > 10%"
+          description: |
+            error 比率 = {{ $value | humanizePercentage }}
+            看 indicator engine 日志，可能模型输入脏 / 因子算崩。

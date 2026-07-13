@@ -1,0 +1,75 @@
+# Cron job 告警
+# 来源：G13.6.3（job_* metric）
+#
+# 关键 metric：
+# - job_consecutive_failures（gauge，failure +1，success 清零）
+# - job_last_run_timestamp_seconds（gauge，最近一次执行 unix time）
+# - job_runs_total{status="failed"}（counter 累计失败次数）
+#
+# 设计原则：
+# - 连续失败 3 次（不是 1 次）才报 critical：避免网络抖动误报
+# - 长时间没跑用"间隔超过 2x 平时"判断：每个 job 配置不同，统一给一个保守阈值
+#   后续可以在 config.yaml 维护 per-job 阈值，prometheus rule 用 file_sd_configs
+#   读取（这里先 hardcode 通用阈值，避免越界做动态配置）
+
+groups:
+  - name: jobs.alerts
+    interval: 30s
+    rules:
+      # critical: 连续失败 ≥ 3 次
+      - alert: JobConsecutiveFailures
+        expr: max by (job) (job_consecutive_failures) >= 3
+        for: 1m
+        labels:
+          severity: critical
+          component: jobs
+        annotations:
+          summary: "alphahunter cron job {{ $labels.job }} 连续失败 {{ $value }} 次"
+          description: |
+            job={{ $labels.job }} 连续失败次数 = {{ $value }}
+            下一次成功执行会自动清零（gauge 性质）。
+            看 server log + akshare / tushare 是否被风控。
+
+      # warning: 连续失败 1 次（提前给信号）
+      - alert: JobTransientFailure
+        expr: max by (job) (job_consecutive_failures) == 1
+        for: 5m
+        labels:
+          severity: warning
+          component: jobs
+        annotations:
+          summary: "alphahunter cron job {{ $labels.job }} 最近一次失败"
+          description: |
+            job={{ $labels.job }} 上一轮失败（consecutive_failures=1）
+            如果下一轮也失败，会升级到 critical。
+
+      # critical: job 长时间没跑（按最后执行时间）
+      # 默认 2 小时 = 7200s；按需调整（不同 job 频率不同）
+      - alert: JobStale
+        expr: |
+          (time() - max by (job) (job_last_run_timestamp_seconds)) > 7200
+          and on (job) (changes(max by (job) (job_last_run_timestamp_seconds)[1h]) > 0)
+        for: 5m
+        labels:
+          severity: critical
+          component: jobs
+        annotations:
+          summary: "alphahunter cron job {{ $labels.job }} 超过 2 小时没跑"
+          description: |
+            job={{ $labels.job }} last_run = {{ $value | humanize }} ago
+            可能：scheduler 挂 / job 卡住 / panic 无人值守
+            看 server log + 进程是否在跑。
+
+      # critical: 5m 窗口内所有 job 都没新 execution 记录
+      - alert: SchedulerStalled
+        expr: |
+          sum by (job) (rate(job_runs_total[5m])) == 0
+        for: 10m
+        labels:
+          severity: critical
+          component: scheduler
+        annotations:
+          summary: "alphahunter scheduler 全部 job 停滞 10m"
+          description: |
+            没有 job 在 5m 窗口里产生新执行记录。
+            几乎肯定是 scheduler 整体挂了，不是单 job 问题。

@@ -34,3 +34,16 @@ scrape_configs:
     static_configs:
       - targets:
           - localhost:9090
+
+# Alertmanager 接入（G13.7）
+# 同 compose 网络里 DNS 名 "alertmanager"，9094 是 Alertmanager 默认 API 端口
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9094
+
+# 告警规则文件（G13.7，4 份共 16 条规则）
+# /etc/prometheus/rules/ 在 docker-compose.yml 里 mount 进去
+rule_files:
+  - /etc/prometheus/rules/*.yml
