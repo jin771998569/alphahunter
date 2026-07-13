@@ -1,15 +1,8 @@
 # alphahunter Prometheus scrape config
 #
-# 用法（任选其一）：
-#   A) Go server 跑在 host（go run .  或  ./bin/alphahunter）：
-#        docker compose -f docker/monitoring/docker-compose.yml up -d
-#      Prometheus 通过 host.docker.internal:8888 抓取
-#
-#   B) 后续 Go server 跑在 container 里时（Go 时代 docker-compose 启用后）：
-#      把 target 改成 alphahunter-backend:8888，并让这个 prometheus 跟 backend
-#      在同一 docker network 里。
-#
-# 当前 scratch profile 默认走 A，避免越界动 docker-compose.yml（那不是 G13.6 的范围）。
+# G13.8 之后 prometheus 跟 backend 都在 alpha-net 里，
+# target 写 docker service name "backend:8888" 即可。
+# 不再需要 host.docker.internal 绕路。
 
 global:
   scrape_interval: 5s
@@ -24,7 +17,7 @@ scrape_configs:
     scheme: http
     static_configs:
       - targets:
-          - host.docker.internal:8888
+          - backend:8888
         labels:
           service: alphahunter
           component: backend
