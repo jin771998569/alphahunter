@@ -189,6 +189,16 @@ ws:
   # 非交易时段 ticker 跳过但连接保留。默认 false（24/7 拉，便于 dev / 测试）。
   trading_hours_only: false
 
+  # G14.1：message bus 类型
+  # - "inmemory"（默认）：进程内 pub/sub，跟 G13.2 行为一致
+  # - "redis"：跨 pod pub/sub（用 global.AH_REDIS 同一 client）
+  #   多 pod 时所有 pod 订阅同一 channel，每个 pod 给本地 client 推
+  #   G13.9.2 启多副本时必填 "redis"，否则客户端只连一个 pod
+  #   → pod B 收到的 tick 推不到连 pod A 的客户端
+  bus_type: inmemory
+  # Redis 模式下所有 pod 必须用同一 channel 名；改名前要全集群滚动
+  bus_channel: ws.quote
+
 # Forecast runtime (Phase G13.3)
 # runtime=static：默认 build 用确定性 StaticRuntime，无需模型文件，开箱即用（dev/CI）。
 # runtime=onnx：真实 ONNX 推理，仅在 `go build -tags onnxruntime` 的二进制里可用；

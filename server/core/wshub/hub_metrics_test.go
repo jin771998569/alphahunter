@@ -2,6 +2,7 @@ package wshub
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func TestHubMetricsWiring_RegisterAndBroadcast(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h := NewHub(nil)
+	h := NewHub(nil, NewInMemoryBus(), "ws.test")
 	go h.Run(ctx)
 	defer h.Stop()
 
@@ -79,7 +80,7 @@ func TestHubMetricsWiring_UnregisterEmitsClose(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h := NewHub(nil)
+	h := NewHub(nil, NewInMemoryBus(), "ws.test")
 	go h.Run(ctx)
 	defer h.Stop()
 
@@ -102,30 +103,57 @@ func TestHubMetricsWiring_UnregisterEmitsClose(t *testing.T) {
 	}
 }
 
-// TestHubMetricsWiring_BroadcastDropEmitsReason fills the hub
-// broadcast channel to capacity and then issues one more
-// Broadcast — the second one must be dropped at the call site
-// (channel full) and increment ws_dropped_total{reason=broadcast}.
+// TestHubMetricsWiring_BroadcastDropEmitsReason verifies the
+// "broadcast drop" path emits ws_dropped_total{reason=broadcast}.
+//
+// G14.1: the drop path changed. Pre-G14.1 it was "hub.broadcast
+// channel full". Post-G14.1 the channel is gone; the drop fires
+// when bus.Publish returns an error (bus closed, redis down, etc.).
+// We exercise that path with a tiny in-test "always-fail" bus.
 func TestHubMetricsWiring_BroadcastDropEmitsReason(t *testing.T) {
 	resetForWiring()
 
-	// Build a hub but DO NOT start its Run loop — the broadcast
-	// channel will stay empty, so the first call succeeds but
-	// the second is dropped (Run is what drains the channel).
-	h := NewHub(nil)
+	// failingBus returns an error from every Publish. Hub will
+	// convert that into ws_dropped_total{reason=broadcast}.
+	failingBus := &failingBusForTest{err: errors.New("simulated bus failure")}
 
-	// First broadcast: goes into the buffered channel.
-	h.Broadcast([]model.QuoteRealtime{{TSCode: "600000.SH"}})
-	// Second broadcast: the channel has capacity 16, so we need
-	// to fill it. Looping is cheap and avoids depending on the
-	// channel's exact size (could change).
-	for i := 0; i < 100; i++ {
+	// Build a hub with the failing bus. We don't start Run — but
+	// it doesn't matter: Broadcast calls bus.Publish synchronously
+	// (the bus is the new channel), so the failure path is hit
+	// regardless of Run state.
+	h := NewHub(nil, failingBus, "ws.test")
+
+	// A few Broadcast calls; all should fail at bus.Publish and
+	// increment the drop counter.
+	for i := 0; i < 5; i++ {
 		h.Broadcast([]model.QuoteRealtime{{TSCode: "600000.SH"}})
 	}
 
 	if got := testutil.ToFloat64(
 		metrics.WSDroppedTotal.WithLabelValues("broadcast"),
 	); got < 1 {
-		t.Errorf("ws_dropped_total{reason=broadcast} = %v, want >= 1 (hub.run not started, all but the first should be dropped)", got)
+		t.Errorf("ws_dropped_total{reason=broadcast} = %v, want >= 1 (bus.Publish failed 5 times, each should drop)", got)
 	}
 }
+
+// failingBusForTest is a no-op MessageBus that returns err from
+// every Publish. Other methods are stubs that won't be called
+// in this test. Inline in this test file because the type is
+// only relevant to the drop-counter test.
+type failingBusForTest struct {
+	err error
+}
+
+func (b *failingBusForTest) Publish(ctx context.Context, channel string, payload []byte) (int64, error) {
+	return 0, b.err
+}
+
+func (b *failingBusForTest) Subscribe(ctx context.Context, channel string) (<-chan Message, error) {
+	// Return a never-closing channel so the hub runloop blocks here
+	// if anyone starts it. We don't start Run in this test, so this
+	// is never called; the stub is just for interface completeness.
+	ch := make(chan Message)
+	return ch, nil
+}
+
+func (b *failingBusForTest) Close() error { return nil }

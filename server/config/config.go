@@ -119,6 +119,13 @@ type WS struct {
 	PushInterval     time.Duration `mapstructure:"push_interval"`
 	FetchTimeout     time.Duration `mapstructure:"fetch_timeout"`
 	TradingHoursOnly bool          `mapstructure:"trading_hours_only"`
+
+	// G14.1: message-bus wiring for multi-pod deployments.
+	// BusType "inmemory" → process-local pub/sub (default; G13.2
+	// behavior, unchanged). "redis" → fan out across pods via
+	// Redis pub/sub on the same channel name.
+	BusType    string `mapstructure:"bus_type"`
+	BusChannel string `mapstructure:"bus_channel"`
 }
 
 // NotifyChannel is one enabled webhook target. Empty WebhookURL

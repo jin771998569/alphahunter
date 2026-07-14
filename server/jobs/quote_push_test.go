@@ -85,7 +85,7 @@ func TestQuotePushTickBroadcastsSubscribedCodes(t *testing.T) {
 	hubCtx, stopHub := context.WithCancel(context.Background())
 	defer stopHub()
 
-	hub := wshub.NewHub(nil)
+	hub := wshub.NewHub(nil, wshub.NewInMemoryBus(), "ws.test")
 	go hub.Run(hubCtx)
 	defer hub.Stop()
 

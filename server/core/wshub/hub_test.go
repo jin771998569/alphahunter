@@ -25,7 +25,7 @@ func TestHubSubscribeBroadcast(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	h := NewHub(nil)
+	h := NewHub(nil, NewInMemoryBus(), "ws.test")
 	go h.Run(ctx)
 	defer h.Stop()
 
@@ -61,7 +61,7 @@ func TestHubStopClosesClientsAndClearsState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	h := NewHub(nil)
+	h := NewHub(nil, NewInMemoryBus(), "ws.test")
 	go h.Run(ctx)
 
 	c := &Client{hub: h, send: make(chan []byte, SendBufSize)}

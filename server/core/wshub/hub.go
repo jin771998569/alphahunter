@@ -2,6 +2,7 @@ package wshub
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,27 +18,30 @@ import (
 //
 // Lifecycle:
 //
-//	h := NewHub(log)
-//	go h.Run(ctx)   // serial mutation loop
+//	h := NewHub(log, bus, "ws.quote")
+//	go h.Run(ctx)   // serial mutation loop; also subscribes bus
 //	... clients come and go via Register / Unregister ...
 //	h.Stop()        // signals Run to exit; closing all clients is
 //	                // the responsibility of whoever called Unregister
 //
-// All mutation methods are non-blocking: they push onto an internal
-// channel that Run drains on its single goroutine. This keeps the
-// clients + subs maps lock-free on the read path and avoids subtle
-// races between concurrent Broadcast calls and Subscribe calls.
+// G14.1: Hub is no longer a single in-process pub/sub. The actual
+// message routing is delegated to a MessageBus (InMemoryBus for
+// single-pod, RedisBus for multi-pod G13.9.2 deployments). Hub keeps
+// the in-process concerns — the client registry, the runloop, the
+// slow-client kicks — and uses the bus for the cross-pod message
+// fanout.
 //
-// Why a single goroutine: the operations are O(N) over a small N
-// (clients and codes are both in the low thousands at most), and
-// staying single-threaded means we never have to reason about a
-// "client just unsubscribed mid-fanout" race — the fanout reads
-// subs under RLock and the unsubscribe mutates under full Lock,
-// but because both are queued through Run, the Lock only
-// serializes against Stats / SubscribedCodes reads, not against
-// other mutations. That's a lot simpler than per-key locking.
+// Wire model: Broadcast() encodes each snapshot as a ServerMessage
+// and publishes it to the bus. Each Hub instance subscribes the bus
+// in Run() and re-fans out to its LOCAL clients. With InMemoryBus,
+// "local" is the same process. With RedisBus, "local" is the
+// clients connected to this pod — every pod receives every tick,
+// so any pod that has a client for stock X can deliver the tick.
 type Hub struct {
 	log *zap.Logger
+
+	bus        MessageBus
+	busChannel string // logical topic on the bus (e.g. "ws.quote")
 
 	mu      sync.RWMutex
 	clients map[*Client]struct{}
@@ -47,7 +51,6 @@ type Hub struct {
 	unregister  chan *Client
 	subscribe   chan subscribeReq
 	unsubscribe chan unsubscribeReq
-	broadcast   chan []model.QuoteRealtime
 
 	stopped  chan struct{}
 	stopOnce sync.Once
@@ -68,25 +71,35 @@ type unsubscribeReq struct {
 	codes  []string
 }
 
-// NewHub builds a Hub ready for Run. The mutation channels are
-// buffered so request goroutines can enqueue a short burst of register /
-// subscribe work without depending on the runloop selecting that exact
-// channel at that exact nanosecond. Hot-path methods still use
-// non-blocking sends and increment Dropped when a buffer is full — a
-// slow hub should shed work, not wedge the HTTP handler.
-func NewHub(log *zap.Logger) *Hub {
+// NewHub builds a Hub ready for Run.
+//
+// bus must NOT be nil; pass wshub.NewInMemoryBus() for single-pod or
+// wshub.NewRedisBus(client) for multi-pod. channel is the logical
+// topic on the bus — all pods in a deployment MUST use the same
+// channel name (default "ws.quote").
+func NewHub(log *zap.Logger, bus MessageBus, channel string) *Hub {
 	if log == nil {
 		log = zap.NewNop()
 	}
+	if bus == nil {
+		// Defensive: a nil bus would crash on first Broadcast.
+		// We use InMemoryBus as the no-config fallback so a Hub
+		// built without explicit wiring still works.
+		bus = NewInMemoryBus()
+	}
+	if channel == "" {
+		channel = "ws.quote"
+	}
 	return &Hub{
 		log:         log,
+		bus:         bus,
+		busChannel:  channel,
 		clients:     make(map[*Client]struct{}),
 		subs:        make(map[string]map[*Client]struct{}),
 		register:    make(chan *Client, 64),
 		unregister:  make(chan *Client, 64),
 		subscribe:   make(chan subscribeReq, 128),
 		unsubscribe: make(chan unsubscribeReq, 128),
-		broadcast:   make(chan []model.QuoteRealtime, 16),
 		stopped:     make(chan struct{}),
 	}
 }
@@ -99,7 +112,24 @@ func NewHub(log *zap.Logger) *Hub {
 // defer. After Run exits, Register/Unregister/Subscribe/Unsubscribe
 // will block forever (since Run is the only consumer), so the caller
 // must guarantee no one is still calling those methods.
+//
+// G14.1: Run also subscribes the bus; messages received from the
+// bus are decoded (ServerMessage) and pushed to local clients
+// only. The bus's own Close is the caller's responsibility (see
+// initialize/ws_hub_manager.go for the shutdown order).
 func (h *Hub) Run(ctx context.Context) {
+	// Subscribe the bus BEFORE doing any other work. If subscription
+	// fails we can't function — log and exit; main.go will see the
+	// goroutine return and proceed to shutdown.
+	msgCh, err := h.bus.Subscribe(ctx, h.busChannel)
+	if err != nil {
+		h.log.Error("ws hub: bus subscribe failed",
+			zap.String("channel", h.busChannel),
+			zap.Error(err),
+		)
+		return
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -152,8 +182,12 @@ func (h *Hub) Run(ctx context.Context) {
 				}
 			}
 			h.mu.Unlock()
-		case snaps := <-h.broadcast:
-			h.fanout(snaps)
+		case msg := <-msgCh:
+			// msg.Payload is a pre-encoded ServerMessage from the bus.
+			// We re-decode just enough to look up the target ts_code
+			// (ServerMessage.Code). Decoding cost is dominated by
+			// network I/O — negligible at typical tick rates.
+			h.fanoutEncoded(msg.Payload)
 		}
 	}
 }
@@ -236,62 +270,86 @@ func (h *Hub) Unsubscribe(c *Client, codes []string) {
 	}
 }
 
-// Broadcast enqueues a batch of snapshots for fanout. Non-blocking:
-// if the runloop is jammed we drop and increment a counter (Stats()
-// exposes it). Each snapshot becomes one ServerMessage to every
-// subscribed client.
+// Broadcast encodes each snapshot as a ServerMessage and publishes
+// to the bus. The bus fans out to every pod's hub instance; each
+// pod then delivers to its LOCAL clients only.
+//
+// Non-blocking: Publish is best-effort. If the bus back-pressures
+// (e.g. in-memory subscriber buffer full), we drop and increment
+// metrics. Slow subscribers are kicked by fanoutEncoded on the
+// receiving end.
+//
+// G14.1: this replaces the old in-process h.broadcast channel. The
+// public API is unchanged so QuotePushTick and tests don't need
+// to know about the bus.
 func (h *Hub) Broadcast(snaps []model.QuoteRealtime) {
 	if len(snaps) == 0 {
 		return
 	}
-	select {
-	case h.broadcast <- snaps:
-		h.bcstCount.Add(1)
-	default:
-		h.dropCount.Add(1)
-		metrics.RecordWSDrop("broadcast")
-		h.log.Warn("ws hub: broadcast dropped (runloop busy)",
-			zap.Int("snapshots", len(snaps)))
-	}
-}
-
-// fanout is the only read-side helper Run calls. It walks subs once
-// under RLock and pushes one ServerMessage per snapshot to every
-// subscribed client. Slow clients (full send channel) are kicked
-// off in a goroutine so the runloop isn't blocked by a stuck socket.
-//
-// Why per-snapshot messages (instead of grouping by client): keeps
-// the encode cost constant per message and the wire format stable;
-// the alternative (one message per client with multiple data items)
-// means re-marshaling per-client which is harder to reason about
-// when broadcast rate is high.
-func (h *Hub) fanout(snaps []model.QuoteRealtime) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
 	for _, snap := range snaps {
-		set, ok := h.subs[snap.TSCode]
-		if !ok || len(set) == 0 {
-			continue
-		}
-		msg := EncodeServerMessage(ServerMessage{
+		// Encode per-stock (not batched): each ServerMessage carries
+		// one stock's snapshot, so the receiving pod can route to
+		// the right subs without a second decode pass.
+		encoded := EncodeServerMessage(ServerMessage{
 			Type: "quote",
 			Code: snap.TSCode,
 			Data: QuotePayloadFromModel(snap),
 		})
-		for c := range set {
-			select {
-			case c.send <- msg:
-				h.fanoutCount.Add(1)
-				metrics.RecordWSMessage("out", "quote")
-			default:
-				// Client's send buffer is full. Schedule an
-				// Unregister without holding RLock — the runloop
-				// will re-acquire Lock and clean up.
-				go h.Unregister(c)
-				h.dropCount.Add(1)
-				metrics.RecordWSDrop("slow_client")
-				metrics.RecordWSConnection("drop")
-			}
+		// Publish with a fresh background context — we don't want
+		// a request-scoped ctx cancel to silently drop a tick.
+		if _, err := h.bus.Publish(context.Background(), h.busChannel, encoded); err != nil {
+			h.dropCount.Add(1)
+			metrics.RecordWSDrop("broadcast")
+			h.log.Warn("ws hub: bus publish failed",
+				zap.String("channel", h.busChannel),
+				zap.String("ts_code", snap.TSCode),
+				zap.Error(err),
+			)
+			continue
+		}
+		h.bcstCount.Add(1)
+	}
+}
+
+// fanoutEncoded decodes the pre-encoded ServerMessage from the bus
+// and pushes the raw bytes to every LOCAL client subscribed to its
+// stock. Slow clients (full send channel) are kicked off in a
+// goroutine so the runloop isn't blocked by a stuck socket.
+//
+// Why re-decode here: the encoded bytes are still in ServerMessage
+// form; we need the .Code field to look up the subscriber set. A
+// second encode-free path would need to thread ts_code through the
+// bus Message struct, which makes the bus more domain-aware than
+// it should be. JSON unmarshal cost (~5μs) is fine at typical
+// tick rates.
+func (h *Hub) fanoutEncoded(encoded []byte) {
+	var sm ServerMessage
+	if err := json.Unmarshal(encoded, &sm); err != nil {
+		h.log.Warn("ws hub: bus message decode failed", zap.Error(err))
+		return
+	}
+	if sm.Code == "" {
+		return
+	}
+	h.mu.RLock()
+	set, ok := h.subs[sm.Code]
+	h.mu.RUnlock()
+	if !ok || len(set) == 0 {
+		return
+	}
+	for c := range set {
+		select {
+		case c.send <- encoded:
+			h.fanoutCount.Add(1)
+			metrics.RecordWSMessage("out", "quote")
+		default:
+			// Client's send buffer is full. Schedule an
+			// Unregister without holding RLock — the runloop
+			// will re-acquire Lock and clean up.
+			go h.Unregister(c)
+			h.dropCount.Add(1)
+			metrics.RecordWSDrop("slow_client")
+			metrics.RecordWSConnection("drop")
 		}
 	}
 }

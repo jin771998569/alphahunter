@@ -24,7 +24,7 @@ func TestMarketWSSubscribeAndQuote(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 
-	hub := wshub.NewHub(zap.NewNop())
+	hub := wshub.NewHub(zap.NewNop(), wshub.NewInMemoryBus(), "ws.test")
 	ctx, cancel := contextWithTimeout(t, 5*time.Second)
 	defer cancel()
 	go hub.Run(ctx)
