@@ -133,7 +133,7 @@ func TestForecastBatch_JobLogWritten(t *testing.T) {
 	seedForecastKline(t, db, "000001.SZ", 8)
 
 	jobName := "test_forecast_batch_log"
-	jobs.RunWithLogging(db, jobName, jobs.ForecastBatch(svc, zap.NewNop()))()
+	jobs.RunWithLogging(db, jobName, jobs.ForecastBatch(svc, zap.NewNop()), nil, 0)()
 
 	var logRow model.JobLog
 	if err := db.Where("job_name = ?", jobName).

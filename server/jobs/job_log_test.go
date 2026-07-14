@@ -46,7 +46,7 @@ func TestRunWithLogging_Success(t *testing.T) {
 	jobName := uniqueJobName("success")
 	jobs.RunWithLogging(global.AH_DB, jobName, func() (int, error) {
 		return 42, nil
-	})()
+	}, nil, 0)()
 
 	log := latestJobLog(t, global.AH_DB, jobName)
 	if log.Status != "success" {
@@ -72,7 +72,7 @@ func TestRunWithLogging_Failure(t *testing.T) {
 	wantErr := errors.New("upstream timed out")
 	jobs.RunWithLogging(global.AH_DB, jobName, func() (int, error) {
 		return 0, wantErr
-	})()
+	}, nil, 0)()
 
 	log := latestJobLog(t, global.AH_DB, jobName)
 	if log.Status != "failed" {
@@ -98,7 +98,7 @@ func TestRunWithLogging_TruncatesLongError(t *testing.T) {
 	}
 	jobs.RunWithLogging(global.AH_DB, jobName, func() (int, error) {
 		return 0, errors.New(string(longMsg))
-	})()
+	}, nil, 0)()
 
 	log := latestJobLog(t, global.AH_DB, jobName)
 	if !log.ErrorMessage.Valid {
@@ -123,7 +123,7 @@ func TestRunWithLogging_RunningRowCreatedFirst(t *testing.T) {
 	jobs.RunWithLogging(global.AH_DB, jobName, func() (int, error) {
 		startedBefore = time.Now()
 		return 0, nil
-	})()
+	}, nil, 0)()
 
 	log := latestJobLog(t, global.AH_DB, jobName)
 	if log.StartedAt.IsZero() {

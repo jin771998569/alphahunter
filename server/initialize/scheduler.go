@@ -50,6 +50,12 @@ func InitScheduler(
 
 	sched := core.NewScheduler(loc, global.AH_LOG)
 
+	// G14.2: build the distributed lock once for the whole scheduler.
+	// lock is non-nil only if config.scheduler.lock_enabled AND
+	// global.AH_REDIS is non-nil. Each job gets the same lock
+	// instance — they share the namespace prefix.
+	jobsLock, jobsLockTTL := buildJobLock()
+
 	for _, jobCfg := range cfg.Jobs {
 		if !jobCfg.Enabled {
 			global.AH_LOG.Info("job disabled, skipping",
@@ -58,7 +64,7 @@ func InitScheduler(
 			continue
 		}
 
-		fn, ok := buildJobFunc(jobCfg.Name, mgr, db, analysisSvc, notifyMgr, forecastSvc)
+		fn, ok := buildJobFunc(jobCfg.Name, mgr, db, analysisSvc, notifyMgr, forecastSvc, jobsLock, jobsLockTTL)
 		if !ok {
 			global.AH_LOG.Warn("unknown job name, skipping",
 				zap.String("name", jobCfg.Name),
@@ -76,6 +82,32 @@ func InitScheduler(
 	}
 
 	return sched
+}
+
+// buildJobLock constructs the RedisJobLock (G14.2) from config +
+// the global Redis client. Returns (nil, 0) when locking is
+// disabled or Redis is unavailable — RunWithLogging treats nil
+// as "no lock, single-pod behavior" and 0 as "no TTL", so the
+// function must return both at the same time.
+func buildJobLock() (*jobs.RedisJobLock, time.Duration) {
+	cfg := global.AH_CONFIG.Scheduler
+	if !cfg.LockEnabled {
+		return nil, 0
+	}
+	if global.AH_REDIS == nil {
+		global.AH_LOG.Warn("scheduler.lock_enabled=true but AH_REDIS is nil; jobs run unlocked (no coordination across pods)",
+			zap.String("phase", "G14.2"),
+		)
+		return nil, 0
+	}
+	ttl := cfg.LockTTL
+	if ttl <= 0 {
+		ttl = 1 * time.Hour // safe default; covers any reasonable cron job
+		global.AH_LOG.Info("scheduler.lock_ttl not set; defaulting to 1h",
+			zap.Duration("lock_ttl", ttl),
+		)
+	}
+	return jobs.NewRedisJobLock(global.AH_REDIS), ttl
 }
 
 // buildJobFunc returns the runnable for a given job name wrapped in
@@ -96,19 +128,21 @@ func buildJobFunc(
 	analysisSvc *service.AnalysisService,
 	notifyMgr *notify.Manager,
 	forecastSvc *service.ForecastService,
+	jobsLock *jobs.RedisJobLock,
+	jobsLockTTL time.Duration,
 ) (func(), bool) {
 	primary := mgr.Primary()
 	switch name {
 	case "stock_list_sync":
 		return jobs.RunWithLogging(db, name,
-			jobs.StockListSync(primary, db, global.AH_LOG)), true
+			jobs.StockListSync(primary, db, global.AH_LOG), jobsLock, jobsLockTTL), true
 
 	case "kline_sync":
 		// Daily 16:30 Asia/Shanghai — pull last 30 days EOD bars for
 		// every active stock. ON CONFLICT (ts_code, trade_date) DO
 		// UPDATE keeps the table idempotent across re-runs.
 		return jobs.RunWithLogging(db, name,
-			jobs.KlineSync(primary, db, global.AH_LOG)), true
+			jobs.KlineSync(primary, db, global.AH_LOG), jobsLock, jobsLockTTL), true
 
 	case "quote_sync":
 		// Per-minute during trading hours (09:30-11:30 + 13:00-15:00
@@ -116,20 +150,20 @@ func buildJobFunc(
 		// has no unique constraint on (ts_code, snapshot_time) so we
 		// plain INSERT, not upsert.
 		return jobs.RunWithLogging(db, name,
-			jobs.QuoteSync(primary, db, global.AH_LOG)), true
+			jobs.QuoteSync(primary, db, global.AH_LOG), jobsLock, jobsLockTTL), true
 
 	case "index_list_sync":
 		// Weekly Monday 00:30 — refresh index_basic catalog. ON
 		// CONFLICT (ts_code) DO UPDATE keeps name / market / publisher
 		// / category in sync.
 		return jobs.RunWithLogging(db, name,
-			jobs.IndexListSync(primary, db, global.AH_LOG)), true
+			jobs.IndexListSync(primary, db, global.AH_LOG), jobsLock, jobsLockTTL), true
 
 	case "industry_sync":
 		// Weekly Monday 01:00 — refresh industry tree. ON CONFLICT
 		// (code) DO UPDATE keeps level + parent_code + name in sync.
 		return jobs.RunWithLogging(db, name,
-			jobs.IndustrySync(primary, db, global.AH_LOG)), true
+			jobs.IndustrySync(primary, db, global.AH_LOG), jobsLock, jobsLockTTL), true
 
 	case "daily_analysis":
 		// Phase G10.3 — runs AI decision dashboard for every stock in
@@ -145,7 +179,7 @@ func buildJobFunc(
 			global.AH_LOG.Warn("daily_analysis: notifyMgr nil, will run but skip push")
 		}
 		return jobs.RunWithLogging(db, name,
-			jobs.DailyAnalysis(analysisSvc, notifyMgr, db, global.AH_LOG)), true
+			jobs.DailyAnalysis(analysisSvc, notifyMgr, db, global.AH_LOG), jobsLock, jobsLockTTL), true
 
 	case "forecast_batch":
 		// Phase G13.4 — drives ForecastService.RunOnce across the
@@ -161,7 +195,7 @@ func buildJobFunc(
 			return nil, false
 		}
 		return jobs.RunWithLogging(db, name,
-			jobs.ForecastBatch(forecastSvc, global.AH_LOG)), true
+			jobs.ForecastBatch(forecastSvc, global.AH_LOG), jobsLock, jobsLockTTL), true
 
 	default:
 		return nil, false

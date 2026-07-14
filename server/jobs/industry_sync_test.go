@@ -170,7 +170,7 @@ func TestIndustrySync_JobLogWritten(t *testing.T) {
 		},
 	}
 	jobName := "test_industry_sync_log"
-	jobs.RunWithLogging(db, jobName, jobs.IndustrySync(mock, db, log))()
+	jobs.RunWithLogging(db, jobName, jobs.IndustrySync(mock, db, log), nil, 0)()
 
 	var logRow model.JobLog
 	if err := db.Where("job_name = ?", jobName).

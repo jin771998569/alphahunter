@@ -71,6 +71,17 @@ scheduler:
   enabled: true
   timezone: "Asia/Shanghai"
   warmup_on_start: false  # 启动时是否立即跑一次 warmup
+
+  # G14.2：多 pod 分布式锁
+  # - false（默认）：单 pod 行为，所有 cron job 本地跑
+  # - true：每个 job 在 Redis 上 SETNX 抢锁，只有一个 pod 真正执行
+  #   G13.9.2 backend 多副本时强烈建议开
+  #   Redis 不可用时降级（log warn + 强制执行，不阻塞 cron）
+  lock_enabled: false
+  # 锁自动过期时间（防 pod crash 后锁不释放）
+  # 默认 1h 覆盖任何合理 cron 任务；快任务跑完 defer 主动 release 不等 TTL
+  lock_ttl: 1h
+
   jobs:
     # ---- 行情数据（G4）----
     - name: "stock_list_sync"

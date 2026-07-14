@@ -94,6 +94,15 @@ type Scheduler struct {
 	Timezone      string         `mapstructure:"timezone"`
 	WarmupOnStart bool           `mapstructure:"warmup_on_start"`
 	Jobs          []SchedulerJob `mapstructure:"jobs"`
+
+	// G14.2: distributed lock for multi-pod coordination.
+	// When LockEnabled is true, every job acquires a Redis SETNX
+	// lock before running; only one pod per cluster runs each
+	// job per cron tick. Default false (single-pod safe).
+	// LockTTL is how long the lock is held before Redis auto-
+	// releases it (safety net for crashed pods); default 1h.
+	LockEnabled bool          `mapstructure:"lock_enabled"`
+	LockTTL     time.Duration `mapstructure:"lock_ttl"`
 }
 
 // News block (Phase G10.6). Toggles the news aggregator and (later)

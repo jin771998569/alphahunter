@@ -246,7 +246,7 @@ func TestKlineSync_JobLogWritten(t *testing.T) {
 	}
 
 	jobName := "test_kline_sync_log"
-	jobs.RunWithLogging(db, jobName, jobs.KlineSync(mock, db, log))()
+	jobs.RunWithLogging(db, jobName, jobs.KlineSync(mock, db, log), nil, 0)()
 
 	var logRow model.JobLog
 	if err := db.Where("job_name = ?", jobName).

@@ -6,6 +6,7 @@
 package jobs
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -19,10 +20,22 @@ import (
 // RunWithLogging wraps a job function with job_log persistence and
 // per-job Prometheus metrics emission (Phase G13.6.3).
 //
-// On entry: insert a row with status="running", started_at=now.
+// G14.2: optional distributed lock via RedisJobLock. When lock is
+// non-nil and lockTTL > 0, the job first tries to acquire the lock;
+// another pod's lock means "skip this run". Redis errors fail-open
+// (run the job anyway) so cron keeps working when Redis is degraded.
+//
+// On entry (lock path): try lock → fail-open on err / HeldByOther
+// skips the run entirely (no job_log row, no fn() call, but emit
+// a "skipped" metric so dashboards see it).
+//
+// On entry (no lock / won lock): insert a row with status="running",
+// started_at=now.
 // On exit: update the row with status (success / failed),
 // finished_at, records_affected, error_message; emit
-// metrics.RecordJobExecution for the same execution.
+// metrics.RecordJobExecution for the same execution. Release the
+// lock (best-effort) so a fast-finishing job frees the lock
+// before TTL expires — saves other pods from waiting.
 //
 // Returns the underlying err so callers can decide whether to bubble
 // it up (cron will keep firing regardless).
@@ -34,8 +47,42 @@ import (
 // the log Save so a log-write failure (DB outage, etc.) cannot
 // suppress the metric. Dashboards see what the job actually did,
 // independent of the audit trail.
-func RunWithLogging(db *gorm.DB, jobName string, fn func() (int, error)) func() {
+func RunWithLogging(
+	db *gorm.DB,
+	jobName string,
+	fn func() (int, error),
+	lock *RedisJobLock,
+	lockTTL time.Duration,
+) func() {
 	return func() {
+		// G14.2: try to acquire the distributed lock first.
+		// Three outcomes:
+		//   - Acquired: we own the lock; run the job + release
+		//   - HeldByOther: skip the run; emit a "skipped" metric
+		//   - Err (Redis down): fail-open; log warn + run anyway
+		var lockToken string
+		if lock != nil && lockTTL > 0 {
+			res := lock.TryAcquire(context.Background(), jobName, lockTTL)
+			switch {
+			case res.Acquired:
+				lockToken = res.Token
+			case res.HeldByOther:
+				fmt.Printf("[jobs] %s: lock held by another pod, skipping this run\n", jobName)
+				metrics.RecordJobExecution(jobName, true, 0, 0)
+				return
+			default: // Err
+				fmt.Printf("[jobs] %s: lock unavailable (%v), running anyway (fail-open)\n",
+					jobName, res.Err)
+			}
+		}
+
+		// Best-effort lock release. We release even on job
+		// failure (defer-equivalent) so other pods don't wait
+		// for TTL when the work already finished.
+		if lockToken != "" {
+			defer lock.Release(context.Background(), jobName, lockToken)
+		}
+
 		startedAt := time.Now()
 		log := model.JobLog{
 			JobName:         jobName,

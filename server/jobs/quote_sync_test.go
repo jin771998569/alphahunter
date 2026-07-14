@@ -190,7 +190,7 @@ func TestQuoteSync_JobLogWritten(t *testing.T) {
 	}
 
 	jobName := "test_quote_sync_log"
-	jobs.RunWithLogging(db, jobName, jobs.QuoteSync(mock, db, log))()
+	jobs.RunWithLogging(db, jobName, jobs.QuoteSync(mock, db, log), nil, 0)()
 
 	var logRow model.JobLog
 	if err := db.Where("job_name = ?", jobName).
