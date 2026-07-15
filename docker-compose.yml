@@ -57,10 +57,16 @@ services:
     restart: unless-stopped
     environment:
       <<: *shared-env
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-alphahunter}
       MYSQL_USER: ${MYSQL_USER:-alphahunter}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-alphahunter}
+      # G13.9.4：MySQL 8.0+ 同时支持 MYSQL_ROOT_PASSWORD 和 MYSQL_ROOT_PASSWORD_FILE
+      # 用 _FILE 模式从 docker secret 读，避免密码进 .env / 入 git
+      # dev 模式：scripts/setup-secrets.sh 会创建 docker/secrets/*.txt
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
+      MYSQL_PASSWORD_FILE: /run/secrets/mysql_password
+    secrets:
+      - mysql_root_password
+      - mysql_password
     ports:
       - "${MYSQL_PORT:-3306}:3306"
     volumes:
@@ -94,6 +100,19 @@ services:
     restart: unless-stopped
     environment:
       <<: *shared-env
+    command:
+      # G13.9.4：redis-cli 看 /run/secrets/redis_password 是否有内容
+      # 有 → 启 auth；无 → 跳 auth（dev 默认）
+      - sh
+      - -c
+      - |
+        if [ -s /run/secrets/redis_password ]; then
+          exec redis-server --requirepass "$$(cat /run/secrets/redis_password)" --save 60 1
+        else
+          exec redis-server --save 60 1
+        fi
+    secrets:
+      - redis_password
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
@@ -158,9 +177,13 @@ services:
       # G13.9.3：DSN env 可整体覆盖（外部 MySQL 时 owner override 整个 DSN）
       # 默认拼出本地 mysql 容器 DSN
       ALPHAHUNTER__DATABASE__DSN: ${ALPHAHUNTER__DATABASE__DSN:-root:${MYSQL_ROOT_PASSWORD:-rootpass}@tcp(mysql:3306)/${MYSQL_DATABASE:-alphahunter}?charset=utf8mb4&parseTime=True&loc=Local}
+      # G13.9.4：DSN 也可以走 docker secret（整条 DSN 一个文件）
+      # 取消注释下面这行，注释上面那行 → DSN 从 secret 文件读
+      # ALPHAHUNTER__DATABASE__DSN_FILE: /run/secrets/database_dsn
       # G13.9.3：Redis Addr env 可覆盖（外部 Redis 同理）
       ALPHAHUNTER__REDIS__ADDR: ${ALPHAHUNTER__REDIS__ADDR:-redis:6379}
       ALPHAHUNTER__REDIS__PASSWORD: ${ALPHAHUNTER__REDIS__PASSWORD:-}
+      ALPHAHUNTER__REDIS__PASSWORD_FILE: /run/secrets/redis_password
       ALPHAHUNTER__REDIS__DB: ${ALPHAHUNTER__REDIS__DB:-0}
       ALPHAHUNTER__LOG__LEVEL: ${LOG_LEVEL:-info}
       ALPHAHUNTER__LOG__FORMAT: ${LOG_FORMAT:-console}
@@ -349,14 +372,17 @@ services:
     environment:
       <<: *shared-env
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      # G13.9.4：admin 密码从 docker secret 读
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
       # G13.9.3：外部 Prometheus 端点（不设 → 用本地 prometheus:9090）
       GF_PROMETHEUS_URL: ${GRAFANA_PROMETHEUS_URL:-http://prometheus:9090}
       GF_PROMETHEUS_USERNAME: ${GRAFANA_PROMETHEUS_USERNAME:-}
       GF_PROMETHEUS_PASSWORD: ${GRAFANA_PROMETHEUS_PASSWORD:-}
+    secrets:
+      - grafana_admin_password
     ports:
       - "${GRAFANA_PORT:-3000}:3000"
     volumes:
@@ -389,6 +415,23 @@ volumes:
   prometheus_data:
   alertmanager_data:
   grafana_data:
+
+# G13.9.4：docker secrets
+# - 每个 secret 是一个文件，挂到容器 /run/secrets/<name>
+# - services 用 secrets: 引用，env 用 *_FILE 模式
+# - dev 模式不读这些文件（容器没启 → /run/secrets 空 → .env 提供 fallback）
+# - 生产模式 owner 在 docker/secrets/ 目录放实际 secret 文件
+#   或改 file: 指向外部 secret 存储（k8s secret / vault / sops-encrypted）
+# 详细接入指南见 docker/secrets.md
+secrets:
+  mysql_root_password:
+    file: ./docker/secrets/mysql_root_password.txt
+  mysql_password:
+    file: ./docker/secrets/mysql_password.txt
+  redis_password:
+    file: ./docker/secrets/redis_password.txt
+  grafana_admin_password:
+    file: ./docker/secrets/grafana_admin_password.txt
 
 networks:
   alpha-net:

@@ -70,3 +70,10 @@ backups/
 # individually; the rest are local plan files that shouldn't leak.
 .mavis/plans/g4-market-data.yaml
 .mavis/plans/rd-onboard.md
+
+# G13.9.4：docker secrets
+# 实际 secret 文件不入 git（owner 在生产部署时手动放）
+# .gitkeep 留作占位
+docker/secrets/*
+!docker/secrets/.gitkeep
+

@@ -15,6 +15,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/spf13/viper"
 
+	"alphahunter/core/secrets"
 	"alphahunter/global"
 )
 
@@ -35,7 +36,19 @@ import (
 // Note: env-var binding uses the standard Viper prefix semantics; the
 // double-underscore in the env var name is preserved as a single
 // underscore via the replacer below.
+//
+// G13.9.4: docker secrets — before reading config, we resolve any
+// "<X>_FILE" env var by reading the file at <path> into <X>. This
+// lets docker compose's `secrets:` mount (which puts files at
+// /run/secrets/<name>) work as env overrides without changing any
+// downstream code.
 func InitConfig() {
+	// G13.9.4: resolve <X>_FILE → <X> from /run/secrets/* first.
+	// Logger isn't up yet, so we pass nil; ResolveAll falls back to
+	// stderr in that case. The few missing-file warnings are useful
+	// boot diagnostics regardless.
+	secrets.ResolveAll(nil)
+
 	v := viper.New()
 	v.SetConfigName("config")
 	v.SetConfigType("yaml")
