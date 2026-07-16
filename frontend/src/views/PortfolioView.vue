@@ -8,24 +8,39 @@ const router = useRouter()
   <div class="page">
     <header class="topbar">
       <div>
-        <h1 class="page-title">投资组合</h1>
-        <p class="muted">组合管理 · 持仓 · 成本 · 浮动盈亏 · 收益率</p>
+        <h1 class="page-title">
+          投资组合
+        </h1>
+        <p class="muted">
+          组合管理 · 持仓 · 成本 · 浮动盈亏 · 收益率
+        </p>
       </div>
     </header>
 
     <section class="panel empty-panel">
-      <div class="empty-icon">📊</div>
-      <div class="empty-title">组合功能规划中</div>
+      <div class="empty-icon">
+        📊
+      </div>
+      <div class="empty-title">
+        组合功能规划中
+      </div>
       <p class="empty-desc">
-        计划在 G16+ 实施：<br />
-        · 多组合（实盘 / 模拟 / 策略 A/B） <br />
-        · 持仓跟踪 + 平均成本 <br />
-        · 浮动盈亏 + 已实现盈亏 <br />
+        计划在 G16+ 实施：<br>
+        · 多组合（实盘 / 模拟 / 策略 A/B） <br>
+        · 持仓跟踪 + 平均成本 <br>
+        · 浮动盈亏 + 已实现盈亏 <br>
         · 收益率曲线 + 风险指标（夏普 / 最大回撤）
       </p>
       <div class="empty-actions">
-        <el-button @click="router.push('/backtest')">试一下回测</el-button>
-        <el-button type="primary" @click="router.push('/forecast')">看预测</el-button>
+        <el-button @click="router.push('/backtest')">
+          试一下回测
+        </el-button>
+        <el-button
+          type="primary"
+          @click="router.push('/forecast')"
+        >
+          看预测
+        </el-button>
       </div>
     </section>
   </div>

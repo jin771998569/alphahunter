@@ -355,25 +355,37 @@ const fmtTime = (ts?: string) => {
     <!-- 顶 bar：标题 + 操作 -->
     <header class="topbar">
       <div>
-        <h1 class="page-title">回测</h1>
-        <p class="muted">策略：ma_cross · kdj · ... · 同步 / 异步执行</p>
+        <h1 class="page-title">
+          回测
+        </h1>
+        <p class="muted">
+          策略：ma_cross · kdj · ... · 同步 / 异步执行
+        </p>
       </div>
     </header>
 
     <!-- 表单 -->
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">参数</h2>
+        <h2 class="panel-title">
+          参数
+        </h2>
       </div>
       <div class="form-body">
         <div class="form-row">
           <div class="form-cell">
             <label>股票代码</label>
-            <el-input v-model="form.ts_code" placeholder="600519.SH" />
+            <el-input
+              v-model="form.ts_code"
+              placeholder="600519.SH"
+            />
           </div>
           <div class="form-cell">
             <label>策略</label>
-            <el-select v-model="form.strategy" style="width: 100%">
+            <el-select
+              v-model="form.strategy"
+              style="width: 100%"
+            >
               <el-option
                 v-for="s in strategies"
                 :key="s.id"
@@ -384,28 +396,50 @@ const fmtTime = (ts?: string) => {
           </div>
           <div class="form-cell">
             <label>初始资金</label>
-            <el-input-number v-model="form.initial_cash" :min="1000" :step="10000" style="width: 100%" />
+            <el-input-number
+              v-model="form.initial_cash"
+              :min="1000"
+              :step="10000"
+              style="width: 100%"
+            />
           </div>
           <div class="form-cell">
             <label>运行模式</label>
             <el-radio-group v-model="mode">
-              <el-radio-button value="sync">同步</el-radio-button>
-              <el-radio-button value="async">异步</el-radio-button>
+              <el-radio-button value="sync">
+                同步
+              </el-radio-button>
+              <el-radio-button value="async">
+                异步
+              </el-radio-button>
             </el-radio-group>
           </div>
         </div>
         <div class="form-row">
           <div class="form-cell">
             <label>起始日期</label>
-            <el-input v-model="form.start_date" placeholder="YYYY-MM-DD" />
+            <el-input
+              v-model="form.start_date"
+              placeholder="YYYY-MM-DD"
+            />
           </div>
           <div class="form-cell">
             <label>结束日期</label>
-            <el-input v-model="form.end_date" placeholder="YYYY-MM-DD" />
+            <el-input
+              v-model="form.end_date"
+              placeholder="YYYY-MM-DD"
+            />
           </div>
           <div class="form-cell">
             <label>佣金率</label>
-            <el-input-number v-model="form.commission_rate" :min="0" :max="0.01" :step="0.0001" :precision="5" style="width: 100%" />
+            <el-input-number
+              v-model="form.commission_rate"
+              :min="0"
+              :max="0.01"
+              :step="0.0001"
+              :precision="5"
+              style="width: 100%"
+            />
           </div>
           <div class="form-cell">
             <label>允许碎股</label>
@@ -413,10 +447,17 @@ const fmtTime = (ts?: string) => {
           </div>
         </div>
         <div class="form-actions">
-          <el-button type="primary" :loading="submitting || polling" @click="submitRun">
+          <el-button
+            type="primary"
+            :loading="submitting || polling"
+            @click="submitRun"
+          >
             {{ mode === 'sync' ? '运行回测' : '异步提交' }}
           </el-button>
-          <span v-if="mode === 'async'" class="muted form-hint">
+          <span
+            v-if="mode === 'async'"
+            class="muted form-hint"
+          >
             大数据量 / 多任务场景推荐；提交后立即返回，后台执行
           </span>
         </div>
@@ -434,73 +475,157 @@ const fmtTime = (ts?: string) => {
             · {{ selectedRun.start_date }} → {{ selectedRun.end_date }}
           </h2>
           <div class="result-tags">
-            <span class="status-pill" :class="statusTagType(selectedRun.status)">
-              <span v-if="isInFlightStatus(selectedRun.status)" class="pulse"></span>
+            <span
+              class="status-pill"
+              :class="statusTagType(selectedRun.status)"
+            >
+              <span
+                v-if="isInFlightStatus(selectedRun.status)"
+                class="pulse"
+              />
               {{ statusLabel(selectedRun.status) }}
             </span>
-            <span v-if="selectedMetrics" class="status-pill" :class="returnTagType(selectedMetrics.total_return)">
+            <span
+              v-if="selectedMetrics"
+              class="status-pill"
+              :class="returnTagType(selectedMetrics.total_return)"
+            >
               收益 {{ formatPct(selectedMetrics.total_return) }}
             </span>
           </div>
         </div>
 
-        <div v-if="selectedRunInFlight()" class="in-flight">
+        <div
+          v-if="selectedRunInFlight()"
+          class="in-flight"
+        >
           <span class="spin">⟳</span>
           异步任务执行中…（id={{ selectedRun.id }}）
-          <span v-if="selectedRun.started_at" class="muted">· 已开始 {{ selectedRun.started_at }}</span>
+          <span
+            v-if="selectedRun.started_at"
+            class="muted"
+          >· 已开始 {{ selectedRun.started_at }}</span>
         </div>
 
-        <div v-else-if="selectedRunFailed()" class="failed-block">
-          <div class="err-title">回测失败（id={{ selectedRun.id }}）</div>
-          <div class="err-msg">{{ selectedRun.error_message || '(no error message)' }}</div>
+        <div
+          v-else-if="selectedRunFailed()"
+          class="failed-block"
+        >
+          <div class="err-title">
+            回测失败（id={{ selectedRun.id }}）
+          </div>
+          <div class="err-msg">
+            {{ selectedRun.error_message || '(no error message)' }}
+          </div>
         </div>
 
-        <div v-else-if="selectedMetrics" class="metrics-grid">
-          <div v-for="card in metricsCards()" :key="card.label" class="metric-card" :class="[card.kind, { hero: card.hero }]">
-            <div class="metric-label">{{ card.label }}</div>
-            <div class="metric-value mono">{{ card.value }}</div>
+        <div
+          v-else-if="selectedMetrics"
+          class="metrics-grid"
+        >
+          <div
+            v-for="card in metricsCards()"
+            :key="card.label"
+            class="metric-card"
+            :class="[card.kind, { hero: card.hero }]"
+          >
+            <div class="metric-label">
+              {{ card.label }}
+            </div>
+            <div class="metric-value mono">
+              {{ card.value }}
+            </div>
           </div>
         </div>
       </section>
 
-      <section v-if="!selectedRunInFlight() && !selectedRunFailed() && selectedEquity.length > 0" class="panel">
+      <section
+        v-if="!selectedRunInFlight() && !selectedRunFailed() && selectedEquity.length > 0"
+        class="panel"
+      >
         <div class="panel-head">
-          <h2 class="panel-title">净值曲线</h2>
+          <h2 class="panel-title">
+            净值曲线
+          </h2>
         </div>
-        <div ref="equityEl" class="chart-canvas"></div>
+        <div
+          ref="equityEl"
+          class="chart-canvas"
+        />
       </section>
 
-      <section v-if="!selectedRunInFlight() && !selectedRunFailed() && selectedTrades.length > 0" class="panel">
+      <section
+        v-if="!selectedRunInFlight() && !selectedRunFailed() && selectedTrades.length > 0"
+        class="panel"
+      >
         <div class="panel-head">
-          <h2 class="panel-title">交易记录</h2>
+          <h2 class="panel-title">
+            交易记录
+          </h2>
           <span class="muted">{{ selectedTrades.length }} 笔</span>
         </div>
         <div class="trade-table">
           <div class="t-head">
             <div>日期</div>
             <div>方向</div>
-            <div class="num">价格</div>
-            <div class="num">数量</div>
-            <div class="num">成交额</div>
-            <div class="num">手续费</div>
-            <div v-if="selectedTrades.some((t) => t.realized_pnl != null)" class="num">实现盈亏</div>
+            <div class="num">
+              价格
+            </div>
+            <div class="num">
+              数量
+            </div>
+            <div class="num">
+              成交额
+            </div>
+            <div class="num">
+              手续费
+            </div>
+            <div
+              v-if="selectedTrades.some((t) => t.realized_pnl != null)"
+              class="num"
+            >
+              实现盈亏
+            </div>
             <div>备注</div>
           </div>
-          <div v-for="(t, i) in selectedTrades" :key="i" class="t-row row-hover">
-            <div class="mono">{{ t.trade_date }}</div>
+          <div
+            v-for="(t, i) in selectedTrades"
+            :key="i"
+            class="t-row row-hover"
+          >
+            <div class="mono">
+              {{ t.trade_date }}
+            </div>
             <div>
-              <span class="side-pill" :class="t.side === 'buy' ? 'down' : 'up'">
+              <span
+                class="side-pill"
+                :class="t.side === 'buy' ? 'down' : 'up'"
+              >
                 {{ t.side === 'buy' ? '买入' : '卖出' }}
               </span>
             </div>
-            <div class="num mono">{{ formatMoney(t.price || 0) }}</div>
-            <div class="num mono">{{ (t.qty || 0).toFixed(0) }}</div>
-            <div class="num mono">{{ formatMoney(t.notional || 0) }}</div>
-            <div class="num mono">{{ formatMoney(t.commission || 0) }}</div>
-            <div v-if="selectedTrades.some((tr) => tr.realized_pnl != null)" class="num mono" :class="metricClass(t.realized_pnl || 0)">
+            <div class="num mono">
+              {{ formatMoney(t.price || 0) }}
+            </div>
+            <div class="num mono">
+              {{ (t.qty || 0).toFixed(0) }}
+            </div>
+            <div class="num mono">
+              {{ formatMoney(t.notional || 0) }}
+            </div>
+            <div class="num mono">
+              {{ formatMoney(t.commission || 0) }}
+            </div>
+            <div
+              v-if="selectedTrades.some((tr) => tr.realized_pnl != null)"
+              class="num mono"
+              :class="metricClass(t.realized_pnl || 0)"
+            >
               {{ formatMoney(t.realized_pnl || 0) }}
             </div>
-            <div class="muted">{{ t.note || '—' }}</div>
+            <div class="muted">
+              {{ t.note || '—' }}
+            </div>
           </div>
         </div>
       </section>
@@ -509,32 +634,62 @@ const fmtTime = (ts?: string) => {
     <!-- 历史 -->
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">历史回测</h2>
+        <h2 class="panel-title">
+          历史回测
+        </h2>
         <span class="muted">{{ recentRuns.length }} 条</span>
       </div>
-      <div v-if="!recentRuns.length" class="empty">
+      <div
+        v-if="!recentRuns.length"
+        class="empty"
+      >
         {{ loading ? '加载中…' : '暂无历史' }}
       </div>
-      <div v-else class="run-table">
+      <div
+        v-else
+        class="run-table"
+      >
         <div class="t-head">
           <div>ID</div>
           <div>股票</div>
           <div>策略</div>
           <div>区间</div>
-          <div class="num">初始</div>
-          <div class="num">最终</div>
+          <div class="num">
+            初始
+          </div>
+          <div class="num">
+            最终
+          </div>
           <div>时间</div>
         </div>
-        <div v-for="r in recentRuns" :key="r.id" class="t-row row-hover" @click="loadRunDetail(r.id)">
-          <div class="mono">{{ r.id }}</div>
-          <div class="mono">{{ r.ts_code }}</div>
+        <div
+          v-for="r in recentRuns"
+          :key="r.id"
+          class="t-row row-hover"
+          @click="loadRunDetail(r.id)"
+        >
+          <div class="mono">
+            {{ r.id }}
+          </div>
+          <div class="mono">
+            {{ r.ts_code }}
+          </div>
           <div>{{ strategyLabel(r.strategy) }}</div>
-          <div class="muted">{{ r.start_date }} → {{ r.end_date }}</div>
-          <div class="num mono">{{ formatMoney(r.initial_cash || 0) }}</div>
-          <div class="num mono" :class="metricClass((r.final_equity || 0) - (r.initial_cash || 0))">
+          <div class="muted">
+            {{ r.start_date }} → {{ r.end_date }}
+          </div>
+          <div class="num mono">
+            {{ formatMoney(r.initial_cash || 0) }}
+          </div>
+          <div
+            class="num mono"
+            :class="metricClass((r.final_equity || 0) - (r.initial_cash || 0))"
+          >
             {{ formatMoney(r.final_equity || 0) }}
           </div>
-          <div class="muted">{{ fmtTime(r.created_at) }}</div>
+          <div class="muted">
+            {{ fmtTime(r.created_at) }}
+          </div>
         </div>
       </div>
     </section>

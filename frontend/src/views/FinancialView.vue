@@ -79,28 +79,55 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
     <!-- 顶 bar -->
     <header class="topbar">
       <div>
-        <h1 class="page-title">基本面分析</h1>
-        <p class="muted">三表 + 关键指标历史 · 同比环比</p>
+        <h1 class="page-title">
+          基本面分析
+        </h1>
+        <p class="muted">
+          三表 + 关键指标历史 · 同比环比
+        </p>
       </div>
       <div class="search">
-        <el-input v-model="tsCode" placeholder="600519.SH" size="default" @keyup.enter="load" />
-        <el-button type="primary" :loading="loading" @click="load">查询</el-button>
+        <el-input
+          v-model="tsCode"
+          placeholder="600519.SH"
+          size="default"
+          @keyup.enter="load"
+        />
+        <el-button
+          type="primary"
+          :loading="loading"
+          @click="load"
+        >
+          查询
+        </el-button>
       </div>
     </header>
 
-    <div v-if="error" class="err-banner">加载失败：{{ error }}</div>
+    <div
+      v-if="error"
+      class="err-banner"
+    >
+      加载失败：{{ error }}
+    </div>
 
     <!-- 最新报告期 -->
-    <section v-if="snapshot && snapshot.report_date" class="panel">
+    <section
+      v-if="snapshot && snapshot.report_date"
+      class="panel"
+    >
       <div class="panel-head">
-        <h2 class="panel-title">最新报告期</h2>
+        <h2 class="panel-title">
+          最新报告期
+        </h2>
         <span class="report-badge">{{ snapshot.report_date }}</span>
       </div>
 
       <div class="grid-3">
         <!-- 利润表 -->
         <div class="section-col">
-          <div class="col-title">利润表</div>
+          <div class="col-title">
+            利润表
+          </div>
           <div class="data-list">
             <div class="data-row">
               <span>营业总收入</span>
@@ -131,7 +158,9 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
 
         <!-- 资产负债表 -->
         <div class="section-col">
-          <div class="col-title">资产负债表</div>
+          <div class="col-title">
+            资产负债表
+          </div>
           <div class="data-list">
             <div class="data-row">
               <span>总资产</span>
@@ -158,7 +187,9 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
 
         <!-- 现金流量 + 关键指标 -->
         <div class="section-col">
-          <div class="col-title">现金流量表</div>
+          <div class="col-title">
+            现金流量表
+          </div>
           <div class="data-list">
             <div class="data-row">
               <span>经营现金流</span>
@@ -173,9 +204,15 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
               <strong class="mono">{{ fmtNum(snapshot.cashflow.cff) }}</strong>
             </div>
           </div>
-          <div class="col-title second">关键指标</div>
+          <div class="col-title second">
+            关键指标
+          </div>
           <div class="data-list">
-            <div v-for="row in indicatorRows" :key="row.label" class="data-row">
+            <div
+              v-for="row in indicatorRows"
+              :key="row.label"
+              class="data-row"
+            >
               <span>{{ row.label }}</span>
               <strong class="mono">{{ fmtIndicator(row) }}</strong>
             </div>
@@ -185,32 +222,68 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
     </section>
 
     <!-- 利润表历史 -->
-    <section v-if="history.length > 0" class="panel">
+    <section
+      v-if="history.length > 0"
+      class="panel"
+    >
       <div class="panel-head">
-        <h2 class="panel-title">利润表历史</h2>
+        <h2 class="panel-title">
+          利润表历史
+        </h2>
         <span class="muted">最近 {{ history.length }} 期</span>
       </div>
       <div class="table">
         <div class="t-head">
           <div>报告期</div>
-          <div class="num">营业总收入</div>
-          <div class="num">净利润</div>
-          <div class="num">归母净利润</div>
-          <div class="num">归母同比%</div>
-          <div class="num">EPS</div>
-        </div>
-        <div v-for="h in history" :key="h.report_date" class="t-row row-hover">
-          <div class="mono">{{ h.report_date }}</div>
-          <div class="num mono">{{ fmtNum(h.total_revenue) }}</div>
-          <div class="num mono">{{ fmtNum(h.net_profit) }}</div>
-          <div class="num mono">{{ fmtNum(h.np_parent) }}</div>
           <div class="num">
-            <span v-if="h.np_parent_yoy != null" class="pct-chip" :class="historyYoYClass(h.np_parent_yoy)">
+            营业总收入
+          </div>
+          <div class="num">
+            净利润
+          </div>
+          <div class="num">
+            归母净利润
+          </div>
+          <div class="num">
+            归母同比%
+          </div>
+          <div class="num">
+            EPS
+          </div>
+        </div>
+        <div
+          v-for="h in history"
+          :key="h.report_date"
+          class="t-row row-hover"
+        >
+          <div class="mono">
+            {{ h.report_date }}
+          </div>
+          <div class="num mono">
+            {{ fmtNum(h.total_revenue) }}
+          </div>
+          <div class="num mono">
+            {{ fmtNum(h.net_profit) }}
+          </div>
+          <div class="num mono">
+            {{ fmtNum(h.np_parent) }}
+          </div>
+          <div class="num">
+            <span
+              v-if="h.np_parent_yoy != null"
+              class="pct-chip"
+              :class="historyYoYClass(h.np_parent_yoy)"
+            >
               {{ h.np_parent_yoy >= 0 ? '+' : '' }}{{ h.np_parent_yoy.toFixed(2) }}%
             </span>
-            <span v-else class="muted">—</span>
+            <span
+              v-else
+              class="muted"
+            >—</span>
           </div>
-          <div class="num mono">{{ h.eps != null ? h.eps.toFixed(4) : '—' }}</div>
+          <div class="num mono">
+            {{ h.eps != null ? h.eps.toFixed(4) : '—' }}
+          </div>
         </div>
       </div>
     </section>

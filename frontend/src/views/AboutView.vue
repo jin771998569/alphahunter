@@ -21,36 +21,67 @@ const roadmap = [
   <div class="page">
     <header class="topbar">
       <div>
-        <h1 class="page-title">关于 alphahunter</h1>
-        <p class="muted">个人量化研究 + 投研辅助系统 · Go 时代（G3+）</p>
+        <h1 class="page-title">
+          关于 alphahunter
+        </h1>
+        <p class="muted">
+          个人量化研究 + 投研辅助系统 · Go 时代（G3+）
+        </p>
       </div>
-      <a href="https://github.com" target="_blank" rel="noopener" class="muted link">
+      <a
+        href="https://github.com"
+        target="_blank"
+        rel="noopener"
+        class="muted link"
+      >
         源码 →
       </a>
     </header>
 
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">技术栈</h2>
+        <h2 class="panel-title">
+          技术栈
+        </h2>
       </div>
       <div class="stack-list">
-        <div v-for="s in stack" :key="s.layer" class="stack-row">
-          <div class="stack-layer">{{ s.layer }}</div>
-          <div class="stack-items">{{ s.items }}</div>
+        <div
+          v-for="s in stack"
+          :key="s.layer"
+          class="stack-row"
+        >
+          <div class="stack-layer">
+            {{ s.layer }}
+          </div>
+          <div class="stack-items">
+            {{ s.items }}
+          </div>
         </div>
       </div>
     </section>
 
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">路线图</h2>
+        <h2 class="panel-title">
+          路线图
+        </h2>
         <span class="muted">G0 → G15+</span>
       </div>
       <div class="roadmap">
-        <div v-for="(r, i) in roadmap" :key="r.version" class="roadmap-item">
-          <div class="roadmap-step">#{{ i + 1 }}</div>
-          <div class="roadmap-version mono">{{ r.version }}</div>
-          <div class="roadmap-desc">{{ r.desc }}</div>
+        <div
+          v-for="(r, i) in roadmap"
+          :key="r.version"
+          class="roadmap-item"
+        >
+          <div class="roadmap-step">
+            #{{ i + 1 }}
+          </div>
+          <div class="roadmap-version mono">
+            {{ r.version }}
+          </div>
+          <div class="roadmap-desc">
+            {{ r.desc }}
+          </div>
         </div>
       </div>
     </section>

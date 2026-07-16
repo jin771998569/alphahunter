@@ -33,12 +33,23 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
 </script>
 
 <template>
-  <div class="layout" :class="{ 'sidebar-collapsed': collapsed }">
+  <div
+    class="layout"
+    :class="{ 'sidebar-collapsed': collapsed }"
+  >
     <!-- 左侧栏（TradingView 风格） -->
     <aside class="sidebar">
-      <div class="brand" @click="toggleSidebar">
-        <div class="brand-mark">α</div>
-        <span v-if="!collapsed" class="brand-text">alphahunter</span>
+      <div
+        class="brand"
+        @click="toggleSidebar"
+      >
+        <div class="brand-mark">
+          α
+        </div>
+        <span
+          v-if="!collapsed"
+          class="brand-text"
+        >alphahunter</span>
       </div>
 
       <nav class="nav">
@@ -50,7 +61,10 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
           :class="{ active: activePath === item.path || (item.path !== '/' && activePath.startsWith(item.path)) }"
         >
           <span class="nav-icon">{{ item.icon }}</span>
-          <span v-if="!collapsed" class="nav-label">{{ item.label }}</span>
+          <span
+            v-if="!collapsed"
+            class="nav-label"
+          >{{ item.label }}</span>
         </RouterLink>
       </nav>
 
@@ -65,13 +79,19 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
           <span class="theme-icon">
             {{ isDark ? '☀' : '☾' }}
           </span>
-          <span v-if="!collapsed" class="theme-label">
+          <span
+            v-if="!collapsed"
+            class="theme-label"
+          >
             {{ isDark ? '浅色' : '深色' }}
           </span>
         </button>
 
         <div class="sidebar-footer">
-          <span v-if="!collapsed" class="version">v0.1 · 投研辅助</span>
+          <span
+            v-if="!collapsed"
+            class="version"
+          >v0.1 · 投研辅助</span>
         </div>
       </div>
     </aside>

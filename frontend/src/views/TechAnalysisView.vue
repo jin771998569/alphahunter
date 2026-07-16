@@ -316,73 +316,148 @@ onBeforeUnmount(() => {
 <template>
   <div class="page">
     <!-- 顶 bar：标题 + 综合分 hero + 建议 -->
-    <header v-if="data" class="topbar" :class="`dir-${scoreClass}`">
+    <header
+      v-if="data"
+      class="topbar"
+      :class="`dir-${scoreClass}`"
+    >
       <div>
-        <h1 class="page-title">技术分析</h1>
-        <p class="muted mono">{{ data.ts_code }} · {{ data.trade_date }}</p>
+        <h1 class="page-title">
+          技术分析
+        </h1>
+        <p class="muted mono">
+          {{ data.ts_code }} · {{ data.trade_date }}
+        </p>
       </div>
-      <div class="hero-score" :class="scoreClass">
-        <div class="hero-num mono">{{ data.composite_score.toFixed(0) }}</div>
-        <div class="hero-label">综合分</div>
+      <div
+        class="hero-score"
+        :class="scoreClass"
+      >
+        <div class="hero-num mono">
+          {{ data.composite_score.toFixed(0) }}
+        </div>
+        <div class="hero-label">
+          综合分
+        </div>
       </div>
       <div class="hero-rec">
-        <span class="rec-pill" :class="recMeta.cls">{{ recMeta.label }}</span>
-        <div v-if="data.last_close != null" class="hero-close muted">
+        <span
+          class="rec-pill"
+          :class="recMeta.cls"
+        >{{ recMeta.label }}</span>
+        <div
+          v-if="data.last_close != null"
+          class="hero-close muted"
+        >
           收盘 ¥{{ data.last_close.toFixed(2) }}
         </div>
       </div>
       <div class="counts">
         <div class="count-item up">
-          <div class="count-num mono">{{ bullishSignals.length }}</div>
-          <div class="count-label">看多</div>
+          <div class="count-num mono">
+            {{ bullishSignals.length }}
+          </div>
+          <div class="count-label">
+            看多
+          </div>
         </div>
         <div class="count-item down">
-          <div class="count-num mono">{{ bearishSignals.length }}</div>
-          <div class="count-label">看空</div>
+          <div class="count-num mono">
+            {{ bearishSignals.length }}
+          </div>
+          <div class="count-label">
+            看空
+          </div>
         </div>
         <div class="count-item flat">
-          <div class="count-num mono">{{ data.patterns.length }}</div>
-          <div class="count-label">形态</div>
+          <div class="count-num mono">
+            {{ data.patterns.length }}
+          </div>
+          <div class="count-label">
+            形态
+          </div>
         </div>
       </div>
     </header>
 
-    <div v-if="loading" class="empty">加载中…</div>
+    <div
+      v-if="loading"
+      class="empty"
+    >
+      加载中…
+    </div>
 
     <!-- K 线主图 -->
-    <section v-if="data" class="panel">
+    <section
+      v-if="data"
+      class="panel"
+    >
       <div class="panel-head">
-        <h2 class="panel-title">日 K · 含 MA5/10/20</h2>
+        <h2 class="panel-title">
+          日 K · 含 MA5/10/20
+        </h2>
         <span class="muted">含信号 marker</span>
       </div>
-      <div ref="klineEl" class="chart-canvas chart-kline"></div>
+      <div
+        ref="klineEl"
+        class="chart-canvas chart-kline"
+      />
     </section>
 
-    <section v-if="data" class="panel">
+    <section
+      v-if="data"
+      class="panel"
+    >
       <div class="panel-head">
-        <h2 class="panel-title">MACD</h2>
+        <h2 class="panel-title">
+          MACD
+        </h2>
       </div>
-      <div ref="macdEl" class="chart-canvas chart-sub"></div>
+      <div
+        ref="macdEl"
+        class="chart-canvas chart-sub"
+      />
     </section>
 
-    <section v-if="data" class="panel">
+    <section
+      v-if="data"
+      class="panel"
+    >
       <div class="panel-head">
-        <h2 class="panel-title">KDJ</h2>
+        <h2 class="panel-title">
+          KDJ
+        </h2>
       </div>
-      <div ref="kdjEl" class="chart-canvas chart-sub"></div>
+      <div
+        ref="kdjEl"
+        class="chart-canvas chart-sub"
+      />
     </section>
 
-    <section v-if="data" class="panel">
+    <section
+      v-if="data"
+      class="panel"
+    >
       <div class="panel-head">
-        <h2 class="panel-title">RSI 14</h2>
+        <h2 class="panel-title">
+          RSI 14
+        </h2>
       </div>
-      <div ref="rsiEl" class="chart-canvas chart-sub"></div>
+      <div
+        ref="rsiEl"
+        class="chart-canvas chart-sub"
+      />
     </section>
 
     <!-- 形态识别 -->
-    <section v-if="data && sortedPatterns.length > 0" class="panel">
+    <section
+      v-if="data && sortedPatterns.length > 0"
+      class="panel"
+    >
       <div class="panel-head">
-        <h2 class="panel-title">形态识别</h2>
+        <h2 class="panel-title">
+          形态识别
+        </h2>
         <span class="muted">{{ sortedPatterns.length }} 项</span>
       </div>
       <div class="pattern-list">
@@ -391,24 +466,41 @@ onBeforeUnmount(() => {
           :key="idx"
           class="pattern-row"
         >
-          <span class="dir-badge" :class="p.direction === 'bullish' ? 'up' : p.direction === 'bearish' ? 'down' : 'flat'">
+          <span
+            class="dir-badge"
+            :class="p.direction === 'bullish' ? 'up' : p.direction === 'bearish' ? 'down' : 'flat'"
+          >
             {{ signalLabel(p.type) }}
           </span>
           <div class="pattern-strength">
             <div class="bar-track">
-              <div class="bar-fill" :class="p.direction === 'bullish' ? 'up' : p.direction === 'bearish' ? 'down' : 'flat'" :style="{ width: `${(p.strength * 100).toFixed(0)}%` }"></div>
+              <div
+                class="bar-fill"
+                :class="p.direction === 'bullish' ? 'up' : p.direction === 'bearish' ? 'down' : 'flat'"
+                :style="{ width: `${(p.strength * 100).toFixed(0)}%` }"
+              />
             </div>
             <span class="strength-num mono">{{ (p.strength * 100).toFixed(0) }}%</span>
           </div>
-          <div v-if="p.note" class="pattern-note muted">{{ p.note }}</div>
+          <div
+            v-if="p.note"
+            class="pattern-note muted"
+          >
+            {{ p.note }}
+          </div>
         </div>
       </div>
     </section>
 
     <!-- 近期信号 -->
-    <section v-if="data && data.signals.length > 0" class="panel">
+    <section
+      v-if="data && data.signals.length > 0"
+      class="panel"
+    >
       <div class="panel-head">
-        <h2 class="panel-title">近期信号</h2>
+        <h2 class="panel-title">
+          近期信号
+        </h2>
         <span class="muted">{{ data.signals.length }} 条</span>
       </div>
       <div class="signal-table">
@@ -418,25 +510,43 @@ onBeforeUnmount(() => {
           <div>强度</div>
           <div>备注</div>
         </div>
-        <div v-for="(s, i) in data.signals" :key="i" class="t-row">
+        <div
+          v-for="(s, i) in data.signals"
+          :key="i"
+          class="t-row"
+        >
           <div>{{ signalLabel(s.type) }}</div>
           <div>
-            <span class="dir-badge" :class="directionTagType(s.direction)">
+            <span
+              class="dir-badge"
+              :class="directionTagType(s.direction)"
+            >
               {{ s.direction }}
             </span>
           </div>
           <div class="strength-cell">
             <div class="bar-track">
-              <div class="bar-fill" :class="s.direction === 'bullish' ? 'up' : s.direction === 'bearish' ? 'down' : 'flat'" :style="{ width: `${(s.strength * 100).toFixed(0)}%` }"></div>
+              <div
+                class="bar-fill"
+                :class="s.direction === 'bullish' ? 'up' : s.direction === 'bearish' ? 'down' : 'flat'"
+                :style="{ width: `${(s.strength * 100).toFixed(0)}%` }"
+              />
             </div>
             <span class="strength-num mono">{{ (s.strength * 100).toFixed(0) }}%</span>
           </div>
-          <div class="muted">{{ s.note || '—' }}</div>
+          <div class="muted">
+            {{ s.note || '—' }}
+          </div>
         </div>
       </div>
     </section>
 
-    <div v-if="!loading && !data" class="empty">输入股票代码开始分析</div>
+    <div
+      v-if="!loading && !data"
+      class="empty"
+    >
+      输入股票代码开始分析
+    </div>
   </div>
 </template>
 

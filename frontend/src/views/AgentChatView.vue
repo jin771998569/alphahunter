@@ -116,12 +116,25 @@ const onStrategyChange = () => {
     <!-- 顶 bar：标题 + 股票 + 策略 -->
     <header class="topbar">
       <div>
-        <h1 class="page-title">Agent 策略问股</h1>
-        <p class="muted">多轮投研对话 · LLM 驱动 · 6 策略模板</p>
+        <h1 class="page-title">
+          Agent 策略问股
+        </h1>
+        <p class="muted">
+          多轮投研对话 · LLM 驱动 · 6 策略模板
+        </p>
       </div>
       <div class="config-form">
-        <el-input v-model="tsCode" placeholder="600519.SH" size="default" class="ts-input" />
-        <el-select v-model="selectedStrategy" @change="onStrategyChange" class="strategy-select">
+        <el-input
+          v-model="tsCode"
+          placeholder="600519.SH"
+          size="default"
+          class="ts-input"
+        />
+        <el-select
+          v-model="selectedStrategy"
+          class="strategy-select"
+          @change="onStrategyChange"
+        >
           <el-option
             v-for="s in strategies"
             :key="s.name"
@@ -130,19 +143,35 @@ const onStrategyChange = () => {
           />
         </el-select>
       </div>
-      <el-button @click="reset">新建会话</el-button>
+      <el-button @click="reset">
+        新建会话
+      </el-button>
     </header>
 
-    <p v-if="selectedStrategyDesc" class="strategy-hint muted">
+    <p
+      v-if="selectedStrategyDesc"
+      class="strategy-hint muted"
+    >
       {{ selectedStrategyDesc }}
     </p>
 
     <!-- 对话区 -->
     <section class="chat-panel">
-      <div ref="chatScrollRef" class="chat-scroll" v-loading="loading">
-        <div v-if="messages.length === 0" class="empty-hint">
-          <div class="empty-icon">💬</div>
-          <div class="empty-text">开始提问，或点下方填示例问题</div>
+      <div
+        ref="chatScrollRef"
+        v-loading="loading"
+        class="chat-scroll"
+      >
+        <div
+          v-if="messages.length === 0"
+          class="empty-hint"
+        >
+          <div class="empty-icon">
+            💬
+          </div>
+          <div class="empty-text">
+            开始提问，或点下方填示例问题
+          </div>
         </div>
         <div
           v-for="(m, i) in messages"
@@ -154,7 +183,9 @@ const onStrategyChange = () => {
             {{ m.role === 'user' ? '我' : 'AI' }}
           </div>
           <div class="bubble-body">
-            <div class="bubble-content">{{ m.content }}</div>
+            <div class="bubble-content">
+              {{ m.content }}
+            </div>
           </div>
         </div>
       </div>
@@ -173,8 +204,19 @@ const onStrategyChange = () => {
             会话 #{{ currentConvId || '新' }} · 策略 {{ selectedStrategy }}
           </span>
           <div class="composer-buttons">
-            <el-button @click="fillStarter" :disabled="loading">示例问题</el-button>
-            <el-button type="primary" :loading="loading" @click="send">发送</el-button>
+            <el-button
+              :disabled="loading"
+              @click="fillStarter"
+            >
+              示例问题
+            </el-button>
+            <el-button
+              type="primary"
+              :loading="loading"
+              @click="send"
+            >
+              发送
+            </el-button>
           </div>
         </div>
       </div>

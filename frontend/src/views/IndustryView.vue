@@ -63,50 +63,110 @@ function fmtPct(v: number | null): string {
     <!-- 顶 bar：板块 hero -->
     <header class="topbar">
       <div>
-        <h1 class="page-title">行业分析</h1>
-        <p class="muted">同 industry code 成分股 · 板块行情 · 龙头股识别</p>
+        <h1 class="page-title">
+          行业分析
+        </h1>
+        <p class="muted">
+          同 industry code 成分股 · 板块行情 · 龙头股识别
+        </p>
       </div>
 
-      <div v-if="sectorChange != null" class="hero">
-        <div class="hero-name">{{ sectorName }}</div>
-        <div class="hero-pct mono" :class="dirClass(sectorChange)">
+      <div
+        v-if="sectorChange != null"
+        class="hero"
+      >
+        <div class="hero-name">
+          {{ sectorName }}
+        </div>
+        <div
+          class="hero-pct mono"
+          :class="dirClass(sectorChange)"
+        >
           {{ fmtPct(sectorChange) }}
         </div>
       </div>
 
       <div class="input-form">
-        <el-input v-model="industryCode" placeholder="BK0446" size="default" @keyup.enter="load" />
-        <el-button type="primary" :loading="loading" @click="load">查询</el-button>
+        <el-input
+          v-model="industryCode"
+          placeholder="BK0446"
+          size="default"
+          @keyup.enter="load"
+        />
+        <el-button
+          type="primary"
+          :loading="loading"
+          @click="load"
+        >
+          查询
+        </el-button>
       </div>
     </header>
 
-    <div v-if="error" class="err-banner">加载失败：{{ error }}</div>
+    <div
+      v-if="error"
+      class="err-banner"
+    >
+      加载失败：{{ error }}
+    </div>
 
     <!-- 成分股 -->
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">{{ sectorName }} 成分股</h2>
+        <h2 class="panel-title">
+          {{ sectorName }} 成分股
+        </h2>
         <span class="muted">{{ peerStocks.length }} 只</span>
       </div>
-      <div v-if="loading" class="empty">加载中…</div>
-      <div v-else-if="!peerStocks.length" class="empty">暂无成分股</div>
-      <div v-else class="stock-list">
+      <div
+        v-if="loading"
+        class="empty"
+      >
+        加载中…
+      </div>
+      <div
+        v-else-if="!peerStocks.length"
+        class="empty"
+      >
+        暂无成分股
+      </div>
+      <div
+        v-else
+        class="stock-list"
+      >
         <div
           v-for="(s, i) in peerStocks"
           :key="s.ts_code"
           class="stock-row row-hover"
         >
-          <div class="rank mono">{{ i + 1 }}</div>
+          <div class="rank mono">
+            {{ i + 1 }}
+          </div>
           <div class="code-cell">
-            <div class="code-text">{{ s.ts_code }}</div>
-            <div class="name-text muted">{{ s.name }}</div>
+            <div class="code-text">
+              {{ s.ts_code }}
+            </div>
+            <div class="name-text muted">
+              {{ s.name }}
+            </div>
           </div>
-          <div class="market-badge">{{ s.market }}</div>
+          <div class="market-badge">
+            {{ s.market }}
+          </div>
           <div class="spark-cell">
-            <Sparkline :data="store.sparklines[s.ts_code] ?? []" :height="28" />
+            <Sparkline
+              :data="store.sparklines[s.ts_code] ?? []"
+              :height="28"
+            />
           </div>
-          <div class="price-cell mono" :class="dirClass(store.quotes[s.ts_code]?.change_pct ?? null)">
-            <span class="pct-chip" :class="dirClass(store.quotes[s.ts_code]?.change_pct ?? null)">
+          <div
+            class="price-cell mono"
+            :class="dirClass(store.quotes[s.ts_code]?.change_pct ?? null)"
+          >
+            <span
+              class="pct-chip"
+              :class="dirClass(store.quotes[s.ts_code]?.change_pct ?? null)"
+            >
               {{ fmtPct(store.quotes[s.ts_code]?.change_pct ?? null) }}
             </span>
           </div>
@@ -117,11 +177,21 @@ function fmtPct(v: number | null): string {
     <!-- 板块导航 -->
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">板块导航</h2>
+        <h2 class="panel-title">
+          板块导航
+        </h2>
         <span class="muted">L1 + L2</span>
       </div>
-      <div v-if="!store.sectors.length" class="empty">板块数据加载中…</div>
-      <div v-else class="sector-grid">
+      <div
+        v-if="!store.sectors.length"
+        class="empty"
+      >
+        板块数据加载中…
+      </div>
+      <div
+        v-else
+        class="sector-grid"
+      >
         <div
           v-for="s in store.sectors"
           :key="s.code"
@@ -131,7 +201,10 @@ function fmtPct(v: number | null): string {
         >
           <span class="chip-code mono">{{ s.code }}</span>
           <span class="chip-name">{{ s.name }}</span>
-          <span v-if="s.level" class="chip-level">L{{ s.level }}</span>
+          <span
+            v-if="s.level"
+            class="chip-level"
+          >L{{ s.level }}</span>
         </div>
       </div>
     </section>

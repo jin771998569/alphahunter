@@ -102,21 +102,38 @@ const fmtTime = (ts?: string) => {
   <div class="page">
     <!-- 顶 bar：返回 + 标题 + 操作 hero -->
     <header class="topbar">
-      <div class="back-btn" @click="back">
+      <div
+        class="back-btn"
+        @click="back"
+      >
         <span class="back-icon">←</span>
         <span>返回</span>
       </div>
 
-      <div v-if="report" class="hero" :class="scoreClass(report.score)">
-        <div class="hero-score mono">{{ Math.round(report.score) }}</div>
+      <div
+        v-if="report"
+        class="hero"
+        :class="scoreClass(report.score)"
+      >
+        <div class="hero-score mono">
+          {{ Math.round(report.score) }}
+        </div>
         <div class="hero-meta">
-          <div class="hero-code">{{ report.ts_code }}</div>
-          <div class="hero-trend" :class="trendClass(report.trend)">
+          <div class="hero-code">
+            {{ report.ts_code }}
+          </div>
+          <div
+            class="hero-trend"
+            :class="trendClass(report.trend)"
+          >
             {{ trendLabel(report.trend) }}
           </div>
         </div>
         <div class="hero-action">
-          <span class="action-badge" :class="actionMeta(report.action).cls">
+          <span
+            class="action-badge"
+            :class="actionMeta(report.action).cls"
+          >
             {{ actionMeta(report.action).label }}
           </span>
           <div class="hero-conf muted">
@@ -126,72 +143,143 @@ const fmtTime = (ts?: string) => {
       </div>
     </header>
 
-    <div v-if="loading" class="empty">加载中…</div>
+    <div
+      v-if="loading"
+      class="empty"
+    >
+      加载中…
+    </div>
 
     <template v-else-if="report">
       <!-- 摘要 -->
-      <section v-if="dashboard?.summary" class="panel">
+      <section
+        v-if="dashboard?.summary"
+        class="panel"
+      >
         <div class="panel-head">
-          <h2 class="panel-title">摘要</h2>
+          <h2 class="panel-title">
+            摘要
+          </h2>
         </div>
-        <p class="summary-text">{{ dashboard.summary }}</p>
+        <p class="summary-text">
+          {{ dashboard.summary }}
+        </p>
       </section>
 
       <!-- 关键点 -->
-      <section v-if="dashboard?.key_points?.length" class="panel">
+      <section
+        v-if="dashboard?.key_points?.length"
+        class="panel"
+      >
         <div class="panel-head">
-          <h2 class="panel-title">关键点</h2>
+          <h2 class="panel-title">
+            关键点
+          </h2>
           <span class="muted">{{ dashboard.key_points.length }} 条</span>
         </div>
         <ol class="point-list">
-          <li v-for="(p, i) in dashboard.key_points" :key="i">{{ p }}</li>
+          <li
+            v-for="(p, i) in dashboard.key_points"
+            :key="i"
+          >
+            {{ p }}
+          </li>
         </ol>
       </section>
 
       <!-- 风险 + 催化剂 双列 -->
-      <section v-if="dashboard?.risks?.length || dashboard?.catalysts?.length" class="grid-2">
-        <div v-if="dashboard.risks?.length" class="panel">
+      <section
+        v-if="dashboard?.risks?.length || dashboard?.catalysts?.length"
+        class="grid-2"
+      >
+        <div
+          v-if="dashboard.risks?.length"
+          class="panel"
+        >
           <div class="panel-head">
-            <h2 class="panel-title">风险</h2>
+            <h2 class="panel-title">
+              风险
+            </h2>
             <span class="muted">{{ dashboard.risks.length }} 项</span>
           </div>
           <div class="item-list">
-            <div v-for="(r, i) in dashboard.risks" :key="i" class="item" :class="severityClass(r.severity)">
-              <div class="item-bar"></div>
+            <div
+              v-for="(r, i) in dashboard.risks"
+              :key="i"
+              class="item"
+              :class="severityClass(r.severity)"
+            >
+              <div class="item-bar" />
               <div class="item-body">
-                <div class="item-title">{{ r.title }}</div>
-                <div v-if="r.detail" class="item-detail muted">{{ r.detail }}</div>
+                <div class="item-title">
+                  {{ r.title }}
+                </div>
+                <div
+                  v-if="r.detail"
+                  class="item-detail muted"
+                >
+                  {{ r.detail }}
+                </div>
               </div>
-              <div class="item-sev mono">L{{ r.severity }}</div>
+              <div class="item-sev mono">
+                L{{ r.severity }}
+              </div>
             </div>
           </div>
         </div>
 
-        <div v-if="dashboard.catalysts?.length" class="panel">
+        <div
+          v-if="dashboard.catalysts?.length"
+          class="panel"
+        >
           <div class="panel-head">
-            <h2 class="panel-title">催化剂</h2>
+            <h2 class="panel-title">
+              催化剂
+            </h2>
             <span class="muted">{{ dashboard.catalysts.length }} 项</span>
           </div>
           <div class="item-list">
-            <div v-for="(c, i) in dashboard.catalysts" :key="i" class="item up">
-              <div class="item-bar"></div>
+            <div
+              v-for="(c, i) in dashboard.catalysts"
+              :key="i"
+              class="item up"
+            >
+              <div class="item-bar" />
               <div class="item-body">
-                <div class="item-title">{{ c.title }}</div>
-                <div v-if="c.detail" class="item-detail muted">{{ c.detail }}</div>
+                <div class="item-title">
+                  {{ c.title }}
+                </div>
+                <div
+                  v-if="c.detail"
+                  class="item-detail muted"
+                >
+                  {{ c.detail }}
+                </div>
               </div>
-              <div class="item-sev mono">M{{ c.magnitude }}</div>
+              <div class="item-sev mono">
+                M{{ c.magnitude }}
+              </div>
             </div>
           </div>
         </div>
       </section>
 
       <!-- 行动清单 -->
-      <section v-if="dashboard?.action_checklist?.length" class="panel">
+      <section
+        v-if="dashboard?.action_checklist?.length"
+        class="panel"
+      >
         <div class="panel-head">
-          <h2 class="panel-title">行动清单</h2>
+          <h2 class="panel-title">
+            行动清单
+          </h2>
         </div>
         <div class="checklist">
-          <div v-for="(c, i) in dashboard.action_checklist" :key="i" class="check-item">
+          <div
+            v-for="(c, i) in dashboard.action_checklist"
+            :key="i"
+            class="check-item"
+          >
             <span class="check-priority mono">P{{ c.priority }}</span>
             <span class="check-kind">{{ c.kind }}</span>
             <span class="check-detail">{{ c.detail }}</span>
@@ -200,44 +288,75 @@ const fmtTime = (ts?: string) => {
       </section>
 
       <!-- reasoning -->
-      <section v-if="dashboard?.reasoning" class="panel">
+      <section
+        v-if="dashboard?.reasoning"
+        class="panel"
+      >
         <div class="panel-head">
-          <h2 class="panel-title">推理</h2>
+          <h2 class="panel-title">
+            推理
+          </h2>
         </div>
-        <p class="reasoning">{{ dashboard.reasoning }}</p>
+        <p class="reasoning">
+          {{ dashboard.reasoning }}
+        </p>
       </section>
 
       <!-- 元数据 -->
       <section class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">元数据</h2>
+          <h2 class="panel-title">
+            元数据
+          </h2>
         </div>
         <div class="meta-grid">
           <div class="meta-item">
-            <div class="meta-label">as_of</div>
-            <div class="meta-value mono">{{ fmtTime(report.as_of) }}</div>
+            <div class="meta-label">
+              as_of
+            </div>
+            <div class="meta-value mono">
+              {{ fmtTime(report.as_of) }}
+            </div>
           </div>
           <div class="meta-item">
-            <div class="meta-label">provider</div>
-            <div class="meta-value">{{ report.provider || '—' }}</div>
+            <div class="meta-label">
+              provider
+            </div>
+            <div class="meta-value">
+              {{ report.provider || '—' }}
+            </div>
           </div>
           <div class="meta-item">
-            <div class="meta-label">model</div>
-            <div class="meta-value">{{ report.model || '—' }}</div>
+            <div class="meta-label">
+              model
+            </div>
+            <div class="meta-value">
+              {{ report.model || '—' }}
+            </div>
           </div>
           <div class="meta-item">
-            <div class="meta-label">latency</div>
-            <div class="meta-value mono">{{ report.latency_ms ?? '—' }}ms</div>
+            <div class="meta-label">
+              latency
+            </div>
+            <div class="meta-value mono">
+              {{ report.latency_ms ?? '—' }}ms
+            </div>
           </div>
           <div class="meta-item">
-            <div class="meta-label">tokens</div>
+            <div class="meta-label">
+              tokens
+            </div>
             <div class="meta-value mono">
               {{ report.prompt_tokens ?? '—' }} in / {{ report.output_tokens ?? '—' }} out
             </div>
           </div>
           <div class="meta-item">
-            <div class="meta-label">created_at</div>
-            <div class="meta-value mono">{{ fmtTime(report.created_at) }}</div>
+            <div class="meta-label">
+              created_at
+            </div>
+            <div class="meta-value mono">
+              {{ fmtTime(report.created_at) }}
+            </div>
           </div>
         </div>
       </section>
@@ -245,12 +364,21 @@ const fmtTime = (ts?: string) => {
       <!-- 原始 JSON -->
       <section class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">原始响应</h2>
-          <el-button link size="small" @click="showRaw = !showRaw">
+          <h2 class="panel-title">
+            原始响应
+          </h2>
+          <el-button
+            link
+            size="small"
+            @click="showRaw = !showRaw"
+          >
             {{ showRaw ? '收起' : '展开' }}
           </el-button>
         </div>
-        <pre v-if="showRaw" class="raw-json">{{ report.raw_response || report.dashboard }}</pre>
+        <pre
+          v-if="showRaw"
+          class="raw-json"
+        >{{ report.raw_response || report.dashboard }}</pre>
       </section>
     </template>
   </div>

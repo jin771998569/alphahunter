@@ -129,24 +129,45 @@ const fmtScore = (s: number) => (s ?? 0).toFixed(0)
     <!-- 顶 bar -->
     <header class="topbar">
       <div>
-        <h1 class="page-title">决策报告</h1>
-        <p class="muted">AI 分析历史 · 评分 · 操作建议 · 状态</p>
+        <h1 class="page-title">
+          决策报告
+        </h1>
+        <p class="muted">
+          AI 分析历史 · 评分 · 操作建议 · 状态
+        </p>
       </div>
       <div class="hero-stats">
         <div class="stat">
-          <div class="stat-value mono">{{ stats.success }}</div>
-          <div class="stat-label">成功</div>
+          <div class="stat-value mono">
+            {{ stats.success }}
+          </div>
+          <div class="stat-label">
+            成功
+          </div>
         </div>
         <div class="stat">
-          <div class="stat-value mono">{{ stats.inFlight }}</div>
-          <div class="stat-label">运行中</div>
+          <div class="stat-value mono">
+            {{ stats.inFlight }}
+          </div>
+          <div class="stat-label">
+            运行中
+          </div>
         </div>
         <div class="stat">
-          <div class="stat-value mono down">{{ stats.failed }}</div>
-          <div class="stat-label">失败</div>
+          <div class="stat-value mono down">
+            {{ stats.failed }}
+          </div>
+          <div class="stat-label">
+            失败
+          </div>
         </div>
       </div>
-      <el-button type="primary" @click="dialogVisible = true">新建分析</el-button>
+      <el-button
+        type="primary"
+        @click="dialogVisible = true"
+      >
+        新建分析
+      </el-button>
     </header>
 
     <!-- 过滤条 -->
@@ -167,35 +188,71 @@ const fmtScore = (s: number) => (s ?? 0).toFixed(0)
         @change="load"
         @clear="load"
       >
-        <el-option label="全部" value="" />
-        <el-option label="成功" value="success" />
-        <el-option label="失败" value="failed" />
-        <el-option label="运行中" value="running" />
-        <el-option label="排队" value="pending" />
+        <el-option
+          label="全部"
+          value=""
+        />
+        <el-option
+          label="成功"
+          value="success"
+        />
+        <el-option
+          label="失败"
+          value="failed"
+        />
+        <el-option
+          label="运行中"
+          value="running"
+        />
+        <el-option
+          label="排队"
+          value="pending"
+        />
       </el-select>
-      <el-button @click="load" :loading="loading">查询</el-button>
+      <el-button
+        :loading="loading"
+        @click="load"
+      >
+        查询
+      </el-button>
       <span class="muted total-count">共 {{ total }} 条</span>
     </div>
 
     <!-- 报告列表 -->
     <section class="panel">
-      <div v-if="loading" class="empty">
-        <div class="spinner"></div>
+      <div
+        v-if="loading"
+        class="empty"
+      >
+        <div class="spinner" />
         加载中…
       </div>
-      <div v-else-if="!items.length" class="empty">
+      <div
+        v-else-if="!items.length"
+        class="empty"
+      >
         暂无报告 · 点右上「新建分析」开始
       </div>
-      <div v-else class="report-list">
+      <div
+        v-else
+        class="report-list"
+      >
         <div
           v-for="row in items"
           :key="row.id"
           class="report-row row-hover"
           @click="openDetail(row)"
         >
-          <div class="rep-score" :class="scoreClass(row.score)">
-            <div class="score-num mono">{{ fmtScore(row.score) }}</div>
-            <div class="score-label">综合分</div>
+          <div
+            class="rep-score"
+            :class="scoreClass(row.score)"
+          >
+            <div class="score-num mono">
+              {{ fmtScore(row.score) }}
+            </div>
+            <div class="score-label">
+              综合分
+            </div>
           </div>
           <div class="rep-main">
             <div class="rep-code-row">
@@ -206,7 +263,10 @@ const fmtScore = (s: number) => (s ?? 0).toFixed(0)
               >
                 {{ actionMeta(row.action).label }}
               </span>
-              <span class="trend-icon" :class="trendClass(row.trend)">
+              <span
+                class="trend-icon"
+                :class="trendClass(row.trend)"
+              >
                 {{ row.trend === 'up' || row.trend === 'bullish' ? '▲' : row.trend === 'down' || row.trend === 'bearish' ? '▼' : '◆' }}
               </span>
             </div>
@@ -218,27 +278,52 @@ const fmtScore = (s: number) => (s ?? 0).toFixed(0)
             </div>
           </div>
           <div class="rep-status">
-            <span class="status-pill" :class="statusMeta(row.status).cls">
-              <span v-if="row.status === 'running' || row.status === 'pending'" class="pulse"></span>
+            <span
+              class="status-pill"
+              :class="statusMeta(row.status).cls"
+            >
+              <span
+                v-if="row.status === 'running' || row.status === 'pending'"
+                class="pulse"
+              />
               {{ statusMeta(row.status).label }}
             </span>
-            <div class="rep-time dim">{{ fmtTime(row.created_at) }}</div>
+            <div class="rep-time dim">
+              {{ fmtTime(row.created_at) }}
+            </div>
           </div>
         </div>
       </div>
     </section>
 
     <!-- 新建分析 dialog -->
-    <el-dialog v-model="dialogVisible" title="新建分析" width="420px">
+    <el-dialog
+      v-model="dialogVisible"
+      title="新建分析"
+      width="420px"
+    >
       <el-form @submit.prevent="newAnalysis">
         <el-form-item label="ts_code">
-          <el-input v-model="dialogTsCode" placeholder="如 600519.SH" />
+          <el-input
+            v-model="dialogTsCode"
+            placeholder="如 600519.SH"
+          />
         </el-form-item>
-        <p class="muted">分析会调用 LLM（mock / openai_compatible 看 config 配的 provider）</p>
+        <p class="muted">
+          分析会调用 LLM（mock / openai_compatible 看 config 配的 provider）
+        </p>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="dialogLoading" @click="newAnalysis">开始</el-button>
+        <el-button @click="dialogVisible = false">
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="dialogLoading"
+          @click="newAnalysis"
+        >
+          开始
+        </el-button>
       </template>
     </el-dialog>
   </div>

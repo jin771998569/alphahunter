@@ -6,14 +6,27 @@ const router = useRouter()
 
 <template>
   <div class="not-found">
-    <div class="nf-bg"></div>
+    <div class="nf-bg" />
     <div class="nf-card">
-      <div class="nf-code">404</div>
-      <div class="nf-title">页面不存在</div>
-      <div class="nf-sub">你访问的地址没找到 · 检查一下 URL？</div>
+      <div class="nf-code">
+        404
+      </div>
+      <div class="nf-title">
+        页面不存在
+      </div>
+      <div class="nf-sub">
+        你访问的地址没找到 · 检查一下 URL？
+      </div>
       <div class="nf-actions">
-        <el-button type="primary" @click="router.push('/')">回到首页</el-button>
-        <el-button @click="router.back()">返回上一页</el-button>
+        <el-button
+          type="primary"
+          @click="router.push('/')"
+        >
+          回到首页
+        </el-button>
+        <el-button @click="router.back()">
+          返回上一页
+        </el-button>
       </div>
     </div>
   </div>

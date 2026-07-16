@@ -150,30 +150,63 @@ function formatVol(value: unknown) {
 <template>
   <div class="page">
     <!-- 顶 bar：代码 + 价格 hero（雪球式大字） -->
-    <header class="topbar" :class="`dir-${direction}`">
+    <header
+      class="topbar"
+      :class="`dir-${direction}`"
+    >
       <div class="topbar-left">
         <div class="symbol">
-          <h1 class="symbol-code">{{ code || '—' }}</h1>
-          <div class="symbol-name">{{ detail?.name ?? '加载中' }} <span v-if="detail?.market" class="market-badge">{{ detail.market }}</span></div>
+          <h1 class="symbol-code">
+            {{ code || '—' }}
+          </h1>
+          <div class="symbol-name">
+            {{ detail?.name ?? '加载中' }} <span
+              v-if="detail?.market"
+              class="market-badge"
+            >{{ detail.market }}</span>
+          </div>
         </div>
         <div class="actions">
-          <el-tag :type="ws.connected.value ? 'success' : 'info'" effect="plain" size="small">
+          <el-tag
+            :type="ws.connected.value ? 'success' : 'info'"
+            effect="plain"
+            size="small"
+          >
             WS {{ ws.connected.value ? '已连接' : '未连接' }}
           </el-tag>
-          <el-tag type="info" effect="plain" size="small">
+          <el-tag
+            type="info"
+            effect="plain"
+            size="small"
+          >
             {{ snapshotTime }}
           </el-tag>
-          <el-button size="small" :loading="loading" @click="loadSnapshot">刷新</el-button>
+          <el-button
+            size="small"
+            :loading="loading"
+            @click="loadSnapshot"
+          >
+            刷新
+          </el-button>
         </div>
       </div>
 
       <div class="hero">
-        <div class="hero-price" :class="[direction, { 'flash-up': flashState === 'up', 'flash-down': flashState === 'down' }]">
+        <div
+          class="hero-price"
+          :class="[direction, { 'flash-up': flashState === 'up', 'flash-down': flashState === 'down' }]"
+        >
           {{ formatNumber(price) }}
         </div>
-        <div class="hero-change" :class="direction">
+        <div
+          class="hero-change"
+          :class="direction"
+        >
           <span class="change-val">{{ formatNumber(change) }}</span>
-          <span class="pct-chip" :class="direction">
+          <span
+            class="pct-chip"
+            :class="direction"
+          >
             {{ changePct == null ? '—' : `${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}%` }}
           </span>
         </div>
@@ -192,61 +225,109 @@ function formatVol(value: unknown) {
     <!-- K 线主图 + sparkline indicator -->
     <section class="panel kline-panel">
       <div class="panel-head">
-        <h2 class="panel-title">日 K · 近 120 个交易日</h2>
+        <h2 class="panel-title">
+          日 K · 近 120 个交易日
+        </h2>
         <span class="muted">{{ klines.length }} 根</span>
       </div>
       <div class="kline-host">
-        <KLineChart :data="klines" :height="360" />
+        <KLineChart
+          :data="klines"
+          :height="360"
+        />
       </div>
     </section>
 
     <!-- Level-1 数据网格 -->
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">Level-1 行情</h2>
+        <h2 class="panel-title">
+          Level-1 行情
+        </h2>
       </div>
       <div class="l1-grid">
         <div class="l1-item">
-          <div class="l1-label">今开</div>
-          <div class="l1-value mono" :class="directionClass(open, preClose)">
+          <div class="l1-label">
+            今开
+          </div>
+          <div
+            class="l1-value mono"
+            :class="directionClass(open, preClose)"
+          >
             {{ formatNumber(open) }}
           </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">昨收</div>
-          <div class="l1-value mono">{{ formatNumber(preClose) }}</div>
+          <div class="l1-label">
+            昨收
+          </div>
+          <div class="l1-value mono">
+            {{ formatNumber(preClose) }}
+          </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">最高</div>
-          <div class="l1-value mono up">{{ formatNumber(high) }}</div>
+          <div class="l1-label">
+            最高
+          </div>
+          <div class="l1-value mono up">
+            {{ formatNumber(high) }}
+          </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">最低</div>
-          <div class="l1-value mono down">{{ formatNumber(low) }}</div>
+          <div class="l1-label">
+            最低
+          </div>
+          <div class="l1-value mono down">
+            {{ formatNumber(low) }}
+          </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">成交量</div>
-          <div class="l1-value mono">{{ formatVol(quote?.vol) }}</div>
+          <div class="l1-label">
+            成交量
+          </div>
+          <div class="l1-value mono">
+            {{ formatVol(quote?.vol) }}
+          </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">成交额</div>
-          <div class="l1-value mono">{{ formatVol(quote?.amount) }}</div>
+          <div class="l1-label">
+            成交额
+          </div>
+          <div class="l1-value mono">
+            {{ formatVol(quote?.amount) }}
+          </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">买一</div>
-          <div class="l1-value mono up">{{ formatNumber(quote?.bid1) }}</div>
+          <div class="l1-label">
+            买一
+          </div>
+          <div class="l1-value mono up">
+            {{ formatNumber(quote?.bid1) }}
+          </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">买一量</div>
-          <div class="l1-value mono">{{ formatNumber(quote?.bid1_vol, 0) }}</div>
+          <div class="l1-label">
+            买一量
+          </div>
+          <div class="l1-value mono">
+            {{ formatNumber(quote?.bid1_vol, 0) }}
+          </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">卖一</div>
-          <div class="l1-value mono down">{{ formatNumber(quote?.ask1) }}</div>
+          <div class="l1-label">
+            卖一
+          </div>
+          <div class="l1-value mono down">
+            {{ formatNumber(quote?.ask1) }}
+          </div>
         </div>
         <div class="l1-item">
-          <div class="l1-label">卖一量</div>
-          <div class="l1-value mono">{{ formatNumber(quote?.ask1_vol, 0) }}</div>
+          <div class="l1-label">
+            卖一量
+          </div>
+          <div class="l1-value mono">
+            {{ formatNumber(quote?.ask1_vol, 0) }}
+          </div>
         </div>
       </div>
     </section>
@@ -254,32 +335,58 @@ function formatVol(value: unknown) {
     <!-- 基础信息 -->
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">基础信息</h2>
+        <h2 class="panel-title">
+          基础信息
+        </h2>
       </div>
       <div class="info-grid">
         <div class="info-item">
-          <div class="info-label">名称</div>
-          <div class="info-value">{{ detail?.name ?? '—' }}</div>
+          <div class="info-label">
+            名称
+          </div>
+          <div class="info-value">
+            {{ detail?.name ?? '—' }}
+          </div>
         </div>
         <div class="info-item">
-          <div class="info-label">市场</div>
-          <div class="info-value">{{ detail?.market ?? '—' }}</div>
+          <div class="info-label">
+            市场
+          </div>
+          <div class="info-value">
+            {{ detail?.market ?? '—' }}
+          </div>
         </div>
         <div class="info-item">
-          <div class="info-label">行业</div>
-          <div class="info-value">{{ detail?.industry_code ?? '—' }}</div>
+          <div class="info-label">
+            行业
+          </div>
+          <div class="info-value">
+            {{ detail?.industry_code ?? '—' }}
+          </div>
         </div>
         <div class="info-item">
-          <div class="info-label">行业</div>
-          <div class="info-value">{{ detail?.industry ?? detail?.industry_code ?? '—' }}</div>
+          <div class="info-label">
+            行业
+          </div>
+          <div class="info-value">
+            {{ detail?.industry ?? detail?.industry_code ?? '—' }}
+          </div>
         </div>
         <div class="info-item">
-          <div class="info-label">上市日期</div>
-          <div class="info-value">{{ detail?.list_date ?? '—' }}</div>
+          <div class="info-label">
+            上市日期
+          </div>
+          <div class="info-value">
+            {{ detail?.list_date ?? '—' }}
+          </div>
         </div>
         <div class="info-item">
-          <div class="info-label">数据源</div>
-          <div class="info-value">{{ quote?.source ?? '—' }}</div>
+          <div class="info-label">
+            数据源
+          </div>
+          <div class="info-value">
+            {{ quote?.source ?? '—' }}
+          </div>
         </div>
       </div>
     </section>

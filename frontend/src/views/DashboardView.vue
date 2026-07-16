@@ -111,18 +111,33 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
     <!-- 顶 bar：标题 + 关键指数 hero + 操作 -->
     <header class="topbar">
       <div>
-        <h1 class="page-title">行情看板</h1>
-        <p class="muted">自选股实时报价 · 指数快照 · 板块行情 · 3s tick</p>
+        <h1 class="page-title">
+          行情看板
+        </h1>
+        <p class="muted">
+          自选股实时报价 · 指数快照 · 板块行情 · 3s tick
+        </p>
       </div>
 
       <!-- 关键指数 hero（雪球式大字 + sparkline） -->
-      <div v-if="heroIndex" class="hero">
+      <div
+        v-if="heroIndex"
+        class="hero"
+      >
         <div class="hero-left">
-          <div class="hero-label">{{ heroIndex.name }} · {{ heroIndex.ts_code }}</div>
-          <div class="hero-price" :class="directionClass(heroPct)">
+          <div class="hero-label">
+            {{ heroIndex.name }} · {{ heroIndex.ts_code }}
+          </div>
+          <div
+            class="hero-price"
+            :class="directionClass(heroPct)"
+          >
             {{ fmtPrice(heroPrice) }}
           </div>
-          <div class="pct-big" :class="directionClass(heroPct)">
+          <div
+            class="pct-big"
+            :class="directionClass(heroPct)"
+          >
             {{ fmtPct(heroPct) }}
           </div>
         </div>
@@ -135,17 +150,28 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
       </div>
 
       <div class="actions">
-        <el-tag :type="store.quotesUpdatedAt ? 'success' : 'info'" effect="plain">
+        <el-tag
+          :type="store.quotesUpdatedAt ? 'success' : 'info'"
+          effect="plain"
+        >
           {{ store.quotesUpdatedAt ? `更新 ${fmtTime(store.quotesUpdatedAt)}` : '等待中' }}
         </el-tag>
-        <el-button size="small" :loading="store.loading" @click="refresh">刷新</el-button>
+        <el-button
+          size="small"
+          :loading="store.loading"
+          @click="refresh"
+        >
+          刷新
+        </el-button>
       </div>
     </header>
 
     <!-- 自选股 panel（紧凑表格 + sparkline） -->
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">自选股</h2>
+        <h2 class="panel-title">
+          自选股
+        </h2>
         <div class="add-form">
           <el-input
             v-model="newCode"
@@ -153,34 +179,64 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
             size="small"
             @keyup.enter="addCode"
           />
-          <el-button size="small" type="primary" @click="addCode">添加</el-button>
+          <el-button
+            size="small"
+            type="primary"
+            @click="addCode"
+          >
+            添加
+          </el-button>
         </div>
       </div>
 
       <div class="watchlist">
-        <div v-if="!quoteRows.length" class="empty">暂无自选股，从上方添加</div>
+        <div
+          v-if="!quoteRows.length"
+          class="empty"
+        >
+          暂无自选股，从上方添加
+        </div>
         <div
           v-for="row in quoteRows"
           :key="row.code"
           class="watch-row row-hover"
         >
           <div class="watch-code">
-            <div class="code-text">{{ row.code }}</div>
-            <div class="name-text">{{ row.name }}</div>
+            <div class="code-text">
+              {{ row.code }}
+            </div>
+            <div class="name-text">
+              {{ row.name }}
+            </div>
           </div>
           <div class="watch-spark">
-            <Sparkline :data="row.spark" :height="36" />
+            <Sparkline
+              :data="row.spark"
+              :height="36"
+            />
           </div>
-          <div class="watch-price mono" :class="directionClass(row.changePct)">
+          <div
+            class="watch-price mono"
+            :class="directionClass(row.changePct)"
+          >
             {{ fmtPrice(row.price) }}
           </div>
           <div class="watch-pct">
-            <span class="pct-chip" :class="directionClass(row.changePct)">
+            <span
+              class="pct-chip"
+              :class="directionClass(row.changePct)"
+            >
               {{ fmtPct(row.changePct) }}
             </span>
           </div>
           <div class="watch-remove">
-            <el-button link size="small" @click="removeCode(row.code)">×</el-button>
+            <el-button
+              link
+              size="small"
+              @click="removeCode(row.code)"
+            >
+              ×
+            </el-button>
           </div>
         </div>
       </div>
@@ -190,20 +246,36 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
     <section class="grid-2">
       <div class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">主要指数</h2>
+          <h2 class="panel-title">
+            主要指数
+          </h2>
           <span class="muted">{{ store.indices.length }} 项</span>
         </div>
         <div class="index-list">
-          <div v-for="idx in store.indices.slice(0, 8)" :key="idx.ts_code" class="index-row row-hover">
+          <div
+            v-for="idx in store.indices.slice(0, 8)"
+            :key="idx.ts_code"
+            class="index-row row-hover"
+          >
             <div class="idx-name">
-              <div class="idx-text">{{ idx.name }}</div>
-              <div class="idx-code">{{ idx.ts_code }}</div>
+              <div class="idx-text">
+                {{ idx.name }}
+              </div>
+              <div class="idx-code">
+                {{ idx.ts_code }}
+              </div>
             </div>
-            <div class="idx-price mono" :class="directionClass(toNumber(store.quotes[idx.ts_code]?.price))">
+            <div
+              class="idx-price mono"
+              :class="directionClass(toNumber(store.quotes[idx.ts_code]?.price))"
+            >
               {{ fmtPrice(toNumber(store.quotes[idx.ts_code]?.price)) }}
             </div>
             <div class="idx-pct">
-              <span class="pct-chip" :class="directionClass(toNumber(store.quotes[idx.ts_code]?.change_pct))">
+              <span
+                class="pct-chip"
+                :class="directionClass(toNumber(store.quotes[idx.ts_code]?.change_pct))"
+              >
                 {{ fmtPct(toNumber(store.quotes[idx.ts_code]?.change_pct)) }}
               </span>
             </div>
@@ -213,14 +285,24 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
 
       <div class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">热门板块</h2>
+          <h2 class="panel-title">
+            热门板块
+          </h2>
           <span class="muted">{{ store.sectors.length }} 项</span>
         </div>
         <div class="index-list">
-          <div v-for="sec in store.sectors.slice(0, 8)" :key="sec.code" class="index-row row-hover">
+          <div
+            v-for="sec in store.sectors.slice(0, 8)"
+            :key="sec.code"
+            class="index-row row-hover"
+          >
             <div class="idx-name">
-              <div class="idx-text">{{ sec.name }}</div>
-              <div class="idx-code">{{ sec.code }}</div>
+              <div class="idx-text">
+                {{ sec.name }}
+              </div>
+              <div class="idx-code">
+                {{ sec.code }}
+              </div>
             </div>
             <div class="idx-spark">
               <Sparkline
@@ -229,7 +311,10 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
               />
             </div>
             <div class="idx-pct">
-              <span class="pct-chip" :class="directionClass(toNumber(store.quotes[sec.code]?.change_pct))">
+              <span
+                class="pct-chip"
+                :class="directionClass(toNumber(store.quotes[sec.code]?.change_pct))"
+              >
                 {{ fmtPct(toNumber(store.quotes[sec.code]?.change_pct)) }}
               </span>
             </div>
