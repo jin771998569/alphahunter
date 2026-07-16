@@ -4,21 +4,26 @@ import ElementPlus from 'element-plus'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import 'element-plus/dist/index.css'
 
-// 自定义样式：design tokens（必须在 dark.css 之前以便变量可被覆盖）
+// 自定义样式：design tokens → theme variants → 全局样式
+// tokens 在前（提供 :root 暗色默认值作为 base）
+// dark / light 在后（按 data-theme 属性激活对应覆盖）
 import './assets/styles/tokens.css'
 import './assets/styles/dark.css'
+import './assets/styles/light.css'
 
 import App from './App.vue'
 import router from './router'
+import { useThemeStore } from './stores/theme'
 import './style.css'
 
 const app = createApp(App)
+const pinia = createPinia()
 
-// G15：暗色主题默认开启（行业参考：TradingView / 雪球暗 / 东方财富暗）
-// 想切浅色：注释掉下面这行 html.dark 的添加；或者未来加 light.css 切换
-document.documentElement.classList.add('dark')
+app.use(pinia)
+// G15.4：在 router 之前触发 theme store 初始化，让 [data-theme] 立即生效。
+// index.html 头部已有内联脚本防 FOUC，store 这次再设一次是 idempotent。
+useThemeStore()
 
-app.use(createPinia())
 app.use(router)
 app.use(ElementPlus, { locale: zhCn })
 

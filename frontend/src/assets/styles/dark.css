@@ -1,12 +1,15 @@
-/* Element Plus dark theme override + 全局布局
- * 在 .dark 类下生效（main.ts 给 html 加 dark class）
+/* Element Plus dark theme override + 暗色布局
+ * 在 [data-theme="dark"] 下生效（theme store 切属性）
  * 覆盖 Element Plus 的 css 变量，让组件跟着暗色背景走
  *
  * 关键是：不动 Element Plus 内部样式，**只**改它的 CSS 变量 + 全局背景
  * 组件的 border / bg / text 会自动跟随
+ *
+ * 切到 light 主题时，需要在 light.css 里覆盖 token 即可，
+ * 这份 dark-only 样式（暗色滚动条 / 暗色 input 边框等）不应用
  */
 
-html.dark {
+[data-theme='dark'] {
   /* Element Plus dark mode 变量 */
   --el-bg-color: var(--bg-secondary);
   --el-bg-color-page: var(--bg-primary);
@@ -46,41 +49,41 @@ html.dark {
 }
 
 /* 全局背景：覆盖 Element Plus 自己的 html/body 背景 */
-html.dark body {
+[data-theme='dark'] body {
   background: var(--bg-primary);
   color: var(--text-primary);
 }
 
 /* 滚动条：暗色 */
-html.dark ::-webkit-scrollbar {
+[data-theme='dark'] ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
-html.dark ::-webkit-scrollbar-track {
+[data-theme='dark'] ::-webkit-scrollbar-track {
   background: var(--bg-primary);
 }
-html.dark ::-webkit-scrollbar-thumb {
+[data-theme='dark'] ::-webkit-scrollbar-thumb {
   background: var(--border-primary);
   border-radius: 5px;
   border: 2px solid var(--bg-primary);
 }
-html.dark ::-webkit-scrollbar-thumb:hover {
+[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
   background: var(--border-hover);
 }
 
 /* 卡片深度：去掉 Element Plus 默认 box-shadow（暗色下不必要） */
-html.dark .el-card {
+[data-theme='dark'] .el-card {
   background: var(--bg-secondary);
   border: 1px solid var(--border-primary);
   box-shadow: none;
 }
-html.dark .el-card.is-hover-shadow:hover {
+[data-theme='dark'] .el-card.is-hover-shadow:hover {
   border-color: var(--border-hover);
   box-shadow: var(--shadow-md);
 }
 
 /* 表格：暗色斑马纹 */
-html.dark .el-table {
+[data-theme='dark'] .el-table {
   --el-table-bg-color: var(--bg-secondary);
   --el-table-tr-bg-color: var(--bg-secondary);
   --el-table-row-hover-bg-color: var(--bg-tertiary);
@@ -91,111 +94,111 @@ html.dark .el-table {
 }
 
 /* dialog / popover：暗色 */
-html.dark .el-dialog {
+[data-theme='dark'] .el-dialog {
   background: var(--bg-elevated);
   border: 1px solid var(--border-primary);
 }
-html.dark .el-popper {
+[data-theme='dark'] .el-popper {
   background: var(--bg-elevated) !important;
   border: 1px solid var(--border-primary) !important;
 }
-html.dark .el-popper__arrow::before {
+[data-theme='dark'] .el-popper__arrow::before {
   background: var(--bg-elevated) !important;
   border-color: var(--border-primary) !important;
 }
 
 /* input */
-html.dark .el-input__wrapper {
+[data-theme='dark'] .el-input__wrapper {
   background: var(--bg-tertiary);
   box-shadow: 0 0 0 1px var(--border-primary) inset;
 }
-html.dark .el-input__wrapper:hover {
+[data-theme='dark'] .el-input__wrapper:hover {
   box-shadow: 0 0 0 1px var(--border-hover) inset;
 }
-html.dark .el-input__wrapper.is-focus {
+[data-theme='dark'] .el-input__wrapper.is-focus {
   box-shadow: 0 0 0 1px var(--brand) inset;
 }
 
 /* button secondary 变体 */
-html.dark .el-button.is-plain,
-html.dark .el-button--default {
+[data-theme='dark'] .el-button.is-plain,
+[data-theme='dark'] .el-button--default {
   background: var(--bg-tertiary);
   border-color: var(--border-primary);
   color: var(--text-primary);
 }
-html.dark .el-button.is-plain:hover,
-html.dark .el-button--default:hover {
+[data-theme='dark'] .el-button.is-plain:hover,
+[data-theme='dark'] .el-button--default:hover {
   background: var(--bg-elevated);
   border-color: var(--border-hover);
   color: var(--text-primary);
 }
 
 /* tag 暗色：背景透明 + 边框 */
-html.dark .el-tag {
+[data-theme='dark'] .el-tag {
   background: var(--bg-tertiary);
   border-color: var(--border-primary);
   color: var(--text-secondary);
 }
-html.dark .el-tag--success {
+[data-theme='dark'] .el-tag--success {
   background: rgba(44, 189, 124, 0.16);
   border-color: rgba(44, 189, 124, 0.3);
   color: var(--down);
 }
-html.dark .el-tag--warning {
+[data-theme='dark'] .el-tag--warning {
   background: rgba(245, 166, 35, 0.16);
   border-color: rgba(245, 166, 35, 0.3);
   color: var(--warning);
 }
-html.dark .el-tag--danger {
+[data-theme='dark'] .el-tag--danger {
   background: rgba(246, 70, 93, 0.16);
   border-color: rgba(246, 70, 93, 0.3);
   color: var(--up);
 }
-html.dark .el-tag--info {
+[data-theme='dark'] .el-tag--info {
   background: rgba(91, 141, 239, 0.16);
   border-color: rgba(91, 141, 239, 0.3);
   color: var(--brand);
 }
 
 /* description list 暗色 */
-html.dark .el-descriptions__label {
+[data-theme='dark'] .el-descriptions__label {
   color: var(--text-secondary);
 }
-html.dark .el-descriptions__content {
+[data-theme='dark'] .el-descriptions__content {
   color: var(--text-primary);
 }
 
 /* menu 暗色（侧栏用） */
-html.dark .el-menu {
+[data-theme='dark'] .el-menu {
   background: transparent;
   border: none;
 }
-html.dark .el-menu-item {
+[data-theme='dark'] .el-menu-item {
   color: var(--text-secondary);
 }
-html.dark .el-menu-item:hover {
+[data-theme='dark'] .el-menu-item:hover {
   background: var(--bg-tertiary);
   color: var(--text-primary);
 }
-html.dark .el-menu-item.is-active {
+[data-theme='dark'] .el-menu-item.is-active {
   background: var(--brand-soft);
   color: var(--brand);
 }
 
 /* tabs 暗色 */
-html.dark .el-tabs__item {
+[data-theme='dark'] .el-tabs__item {
   color: var(--text-secondary);
 }
-html.dark .el-tabs__item.is-active,
-html.dark .el-tabs__item:hover {
+[data-theme='dark'] .el-tabs__item.is-active,
+[data-theme='dark'] .el-tabs__item:hover {
   color: var(--text-primary);
 }
-html.dark .el-tabs__active-bar {
+[data-theme='dark'] .el-tabs__active-bar {
   background: var(--brand);
 }
 
 /* 选中文本 */
-html.dark ::selection {
+[data-theme='dark'] ::selection {
   background: var(--brand-soft);
   color: var(--text-primary);
 }

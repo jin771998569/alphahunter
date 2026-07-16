@@ -5,6 +5,28 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>alphahunter</title>
+    <!-- G15.4 防 FOUC：main.ts 加载前先读 localStorage + prefers-color-scheme
+         给 <html> 设 data-theme，让 tokens.css 暗色默认 vs light.css 浅色覆盖
+         在第一帧 paint 时就生效，避免 flash -->
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('alphahunter.theme');
+          var theme = (stored === 'dark' || stored === 'light' || stored === 'system') ? stored : 'system';
+          var resolved = theme;
+          if (theme === 'system') {
+            resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+              ? 'light' : 'dark';
+          }
+          document.documentElement.setAttribute('data-theme', resolved);
+          document.documentElement.style.colorScheme = resolved;
+        } catch (e) {
+          // localStorage 不可用（隐私模式）— 退到暗色默认
+          document.documentElement.setAttribute('data-theme', 'dark');
+          document.documentElement.style.colorScheme = 'dark';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

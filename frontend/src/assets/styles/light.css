@@ -1,0 +1,249 @@
+/* alphahunter light theme
+ * 行业参考：东方财富 / 雪球 / 同花顺 light 主题
+ * 用 [data-theme="light"] selector 覆盖 :root 的暗色 token
+ * Element Plus 变量同步覆盖，让组件跟着浅色背景走
+ *
+ * A 股红绿保持（涨红跌绿不变），但 soft 透明度降低（浅色背景不需要那么显眼）
+ * 品牌色用更深紫蓝（#5b8def → #3b6fd6），浅色背景下对比度更稳
+ */
+
+[data-theme='light'] {
+  /* 浅色背景梯度 */
+  --bg-primary: #f5f6f8;        /* page bg */
+  --bg-secondary: #ffffff;      /* card bg */
+  --bg-tertiary: #eef0f4;       /* hover / nested */
+  --bg-elevated: #ffffff;       /* popover / dialog */
+  --bg-overlay: rgba(15, 23, 42, 0.4); /* modal backdrop */
+
+  /* 文字梯度（深 → 浅） */
+  --text-primary: #1a1a1a;
+  --text-secondary: #5f6368;
+  --text-tertiary: #9aa0a6;
+  --text-disabled: #c4c7cc;
+  --text-inverse: #ffffff;
+
+  /* 边框 / 分割线 */
+  --border-primary: #e4e7ed;
+  --border-secondary: #eef0f4;
+  --border-hover: #c4c7cc;
+
+  /* A 股涨跌色：保持红绿习惯；soft 调淡（浅色背景更敏感） */
+  --up: #f6465d;                /* 红（涨），跟暗色一致 */
+  --up-soft: rgba(246, 70, 93, 0.08);
+  --up-strong: #e63946;
+  --down: #2cbd7c;              /* 绿（跌），跟暗色一致 */
+  --down-soft: rgba(44, 189, 124, 0.08);
+  --down-strong: #1faa68;
+  --flat: #9aa0a6;
+
+  /* 品牌色：浅色下用更深紫蓝，hover 略浅 */
+  --brand: #3b6fd6;
+  --brand-hover: #5b8def;
+  --brand-soft: rgba(59, 111, 214, 0.08);
+  --brand-strong: #2d5fc6;
+
+  /* success / warning / danger / info 跟 --up/--down/--warning 保持 */
+  --success: #2cbd7c;
+  --warning: #e69819;
+  --danger: #f6465d;
+  --info: #3b6fd6;
+
+  /* 阴影：浅色用更明显的 rgba 黑（不要 transparent） */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 2px 8px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --shadow-glow-up: 0 0 12px rgba(246, 70, 93, 0.18);
+  --shadow-glow-down: 0 0 12px rgba(44, 189, 124, 0.18);
+
+  /* Element Plus 浅色变量（让组件跟随） */
+  --el-bg-color: var(--bg-secondary);
+  --el-bg-color-page: var(--bg-primary);
+  --el-bg-color-overlay: var(--bg-elevated);
+  --el-text-color-primary: var(--text-primary);
+  --el-text-color-regular: var(--text-primary);
+  --el-text-color-secondary: var(--text-secondary);
+  --el-text-color-placeholder: var(--text-tertiary);
+  --el-text-color-disabled: var(--text-disabled);
+  --el-border-color: var(--border-primary);
+  --el-border-color-light: var(--border-secondary);
+  --el-border-color-lighter: var(--border-secondary);
+  --el-border-color-extra-light: var(--border-secondary);
+  --el-border-color-dark: var(--border-hover);
+  --el-fill-color: var(--bg-tertiary);
+  --el-fill-color-light: var(--bg-tertiary);
+  --el-fill-color-lighter: var(--bg-primary);
+  --el-fill-color-blank: var(--bg-secondary);
+  --el-mask-color: var(--bg-overlay);
+
+  --el-color-primary: var(--brand);
+  --el-color-primary-light-3: var(--brand-hover);
+  --el-color-primary-light-5: var(--brand-soft);
+  --el-color-primary-light-7: var(--brand-soft);
+  --el-color-primary-light-9: var(--brand-soft);
+  --el-color-primary-dark-2: var(--brand-strong);
+
+  --el-color-success: var(--success);
+  --el-color-warning: var(--warning);
+  --el-color-danger: var(--up);
+  --el-color-error: var(--up);
+  --el-color-info: var(--info);
+
+  color-scheme: light;
+}
+
+/* 浅色 body 背景：覆盖 Element Plus 默认的 #ffffff 改为 #f5f6f8（更柔和） */
+[data-theme='light'] body {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+/* 浅色滚动条 */
+[data-theme='light'] ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+[data-theme='light'] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: #c4c7cc;
+  border-radius: 5px;
+  border: 2px solid var(--bg-primary);
+}
+[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: #9aa0a6;
+}
+
+/* 浅色 card：保留 box-shadow（浅色下阴影有意义） */
+[data-theme='light'] .el-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  box-shadow: var(--shadow-sm);
+}
+[data-theme='light'] .el-card.is-hover-shadow:hover {
+  border-color: var(--border-hover);
+  box-shadow: var(--shadow-md);
+}
+
+/* 浅色 table：浅斑马纹 */
+[data-theme='light'] .el-table {
+  --el-table-bg-color: var(--bg-secondary);
+  --el-table-tr-bg-color: var(--bg-secondary);
+  --el-table-row-hover-bg-color: var(--bg-tertiary);
+  --el-table-border-color: var(--border-secondary);
+  --el-table-header-bg-color: var(--bg-tertiary);
+  --el-table-header-text-color: var(--text-secondary);
+  --el-table-cell-hover-background-color: var(--bg-tertiary);
+}
+
+/* 浅色 dialog / popover：保留阴影 */
+[data-theme='light'] .el-dialog {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-primary);
+  box-shadow: var(--shadow-lg);
+}
+[data-theme='light'] .el-popper {
+  background: var(--bg-elevated) !important;
+  border: 1px solid var(--border-primary) !important;
+  box-shadow: var(--shadow-md) !important;
+}
+[data-theme='light'] .el-popper__arrow::before {
+  background: var(--bg-elevated) !important;
+  border-color: var(--border-primary) !important;
+}
+
+/* 浅色 input：白底 + 淡边框 */
+[data-theme='light'] .el-input__wrapper {
+  background: var(--bg-secondary);
+  box-shadow: 0 0 0 1px var(--border-primary) inset;
+}
+[data-theme='light'] .el-input__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--border-hover) inset;
+}
+[data-theme='light'] .el-input__wrapper.is-focus {
+  box-shadow: 0 0 0 1px var(--brand) inset;
+}
+
+/* 浅色 button：白底 */
+[data-theme='light'] .el-button.is-plain,
+[data-theme='light'] .el-button--default {
+  background: var(--bg-secondary);
+  border-color: var(--border-primary);
+  color: var(--text-primary);
+}
+[data-theme='light'] .el-button.is-plain:hover,
+[data-theme='light'] .el-button--default:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--border-hover);
+  color: var(--brand);
+}
+
+/* 浅色 tag：浅色背景 + 边框 + 同色系文字 */
+[data-theme='light'] .el-tag {
+  background: var(--bg-tertiary);
+  border-color: var(--border-primary);
+  color: var(--text-secondary);
+}
+[data-theme='light'] .el-tag--success {
+  background: rgba(44, 189, 124, 0.10);
+  border-color: rgba(44, 189, 124, 0.3);
+  color: #1faa68;
+}
+[data-theme='light'] .el-tag--warning {
+  background: rgba(230, 152, 25, 0.10);
+  border-color: rgba(230, 152, 25, 0.3);
+  color: #c47a00;
+}
+[data-theme='light'] .el-tag--danger {
+  background: rgba(246, 70, 93, 0.10);
+  border-color: rgba(246, 70, 93, 0.3);
+  color: var(--up);
+}
+[data-theme='light'] .el-tag--info {
+  background: rgba(59, 111, 214, 0.10);
+  border-color: rgba(59, 111, 214, 0.3);
+  color: var(--brand);
+}
+
+/* 浅色 description list */
+[data-theme='light'] .el-descriptions__label {
+  color: var(--text-secondary);
+}
+[data-theme='light'] .el-descriptions__content {
+  color: var(--text-primary);
+}
+
+/* 浅色 menu（侧栏用） */
+[data-theme='light'] .el-menu {
+  background: transparent;
+  border: none;
+}
+[data-theme='light'] .el-menu-item {
+  color: var(--text-secondary);
+}
+[data-theme='light'] .el-menu-item:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+[data-theme='light'] .el-menu-item.is-active {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+/* 浅色 tabs */
+[data-theme='light'] .el-tabs__item {
+  color: var(--text-secondary);
+}
+[data-theme='light'] .el-tabs__item.is-active,
+[data-theme='light'] .el-tabs__item:hover {
+  color: var(--text-primary);
+}
+[data-theme='light'] .el-tabs__active-bar {
+  background: var(--brand);
+}
+
+/* 浅色选中文本 */
+[data-theme='light'] ::selection {
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+}
