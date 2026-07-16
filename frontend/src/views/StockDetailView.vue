@@ -2,8 +2,9 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
-import { fetchRealtime, fetchStockDetail, type Quote, type StockDetail } from '@/api/market'
+import { fetchRealtime, fetchStockDetail, fetchKLine, type Quote, type StockDetail, type KLinePoint } from '@/api/market'
 import { useWebSocket } from '@/composables/useWebSocket'
+import KLineChart from '@/components/KLineChart.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -17,8 +18,10 @@ const code = computed(() => (route.params.code as string) || '')
 
 const detail = ref<StockDetail | null>(null)
 const quote = ref<Quote | null>(null)
+const klines = ref<KLinePoint[]>([])
 const loading = ref(false)
 const wsError = ref('')
+const flashState = ref<'up' | 'down' | ''>('')
 
 const ws = useWebSocket(() => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -27,13 +30,25 @@ const ws = useWebSocket(() => {
 
 const price = computed(() => toNumber(quote.value?.price))
 const preClose = computed(() => toNumber(quote.value?.pre_close))
+const open = computed(() => toNumber(quote.value?.open))
+const high = computed(() => toNumber(quote.value?.high))
+const low = computed(() => toNumber(quote.value?.low))
+const change = computed(() => {
+  if (price.value == null || preClose.value == null) return null
+  return price.value - preClose.value
+})
 const changePct = computed(() => {
-  if (price.value == null || preClose.value == null || preClose.value === 0) return null
-  return ((price.value - preClose.value) / preClose.value) * 100
+  if (change.value == null || preClose.value == null || preClose.value === 0) return null
+  return (change.value / preClose.value) * 100
 })
 const snapshotTime = computed(() => {
   if (!quote.value?.snapshot_time) return '—'
-  return new Date(quote.value.snapshot_time).toLocaleString()
+  return new Date(quote.value.snapshot_time).toLocaleString('zh-CN', { hour12: false })
+})
+
+const direction = computed<'up' | 'down' | 'flat'>(() => {
+  if (changePct.value == null || changePct.value === 0) return 'flat'
+  return changePct.value >= 0 ? 'up' : 'down'
 })
 
 onMounted(async () => {
@@ -54,6 +69,7 @@ watch(code, async (next, prev) => {
   }
   detail.value = null
   quote.value = null
+  klines.value = []
   wsError.value = ''
   await loadSnapshot()
   if (next && ws.connected.value) subscribe(next)
@@ -69,7 +85,13 @@ watch(
       return
     }
     if (msg.type === 'quote' && msg.code === code.value && msg.data && !Array.isArray(msg.data)) {
+      const newPrice = toNumber((msg.data as Quote).price)
+      const oldPrice = price.value
       quote.value = { ...quote.value, ...msg.data }
+      if (newPrice != null && oldPrice != null && newPrice !== oldPrice) {
+        flashState.value = newPrice > oldPrice ? 'up' : 'down'
+        setTimeout(() => (flashState.value = ''), 600)
+      }
     }
   },
 )
@@ -78,12 +100,14 @@ async function loadSnapshot() {
   if (!code.value) return
   loading.value = true
   try {
-    const [stockDetail, quoteResp] = await Promise.all([
+    const [stockDetail, quoteResp, klineResp] = await Promise.all([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
+      fetchKLine(code.value, { freq: 'daily', limit: 120 }).catch(() => ({ points: [] })),
     ])
     detail.value = stockDetail
     quote.value = quoteResp.quotes[0] ?? null
+    klines.value = klineResp.points ?? []
   } finally {
     loading.value = false
   }
@@ -113,114 +137,323 @@ function formatNumber(value: unknown, digits = 2) {
   const n = toNumber(value)
   return n == null ? '—' : n.toFixed(digits)
 }
+
+function formatVol(value: unknown) {
+  const n = toNumber(value)
+  if (n == null) return '—'
+  if (n >= 1e8) return `${(n / 1e8).toFixed(2)}亿`
+  if (n >= 1e4) return `${(n / 1e4).toFixed(2)}万`
+  return n.toFixed(0)
+}
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
-      <div>
-        <h2>个股详情 {{ code ? `· ${code}` : '' }}</h2>
-        <p class="lead">G13.2：HTTP 首屏快照 + WebSocket 实时行情推送。</p>
+  <div class="page">
+    <!-- 顶 bar：代码 + 价格 hero（雪球式大字） -->
+    <header class="topbar" :class="`dir-${direction}`">
+      <div class="topbar-left">
+        <div class="symbol">
+          <h1 class="symbol-code">{{ code || '—' }}</h1>
+          <div class="symbol-name">{{ detail?.name ?? '加载中' }} <span v-if="detail?.market" class="market-badge">{{ detail.market }}</span></div>
+        </div>
+        <div class="actions">
+          <el-tag :type="ws.connected.value ? 'success' : 'info'" effect="plain" size="small">
+            WS {{ ws.connected.value ? '已连接' : '未连接' }}
+          </el-tag>
+          <el-tag type="info" effect="plain" size="small">
+            {{ snapshotTime }}
+          </el-tag>
+          <el-button size="small" :loading="loading" @click="loadSnapshot">刷新</el-button>
+        </div>
       </div>
-      <div class="actions">
-        <el-tag :type="ws.connected.value ? 'success' : 'info'" effect="light">
-          WS {{ ws.connected.value ? '已连接' : '未连接' }}
-        </el-tag>
-        <el-button size="small" :loading="loading" @click="loadSnapshot">刷新快照</el-button>
+
+      <div class="hero">
+        <div class="hero-price" :class="[direction, { 'flash-up': flashState === 'up', 'flash-down': flashState === 'down' }]">
+          {{ formatNumber(price) }}
+        </div>
+        <div class="hero-change" :class="direction">
+          <span class="change-val">{{ formatNumber(change) }}</span>
+          <span class="pct-chip" :class="direction">
+            {{ changePct == null ? '—' : `${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}%` }}
+          </span>
+        </div>
       </div>
-    </div>
+    </header>
 
     <el-alert
       v-if="wsError"
-      class="section"
+      class="alert"
       type="warning"
       :closable="false"
       :title="wsError"
       show-icon
     />
 
-    <el-row :gutter="16" class="section">
-      <el-col :span="8">
-        <el-card shadow="hover">
-          <template #header>实时价格</template>
-          <div class="price" :class="{ up: (changePct ?? 0) >= 0, down: (changePct ?? 0) < 0 }">
-            {{ formatNumber(price) }}
-          </div>
-          <div class="muted">更新：{{ snapshotTime }}</div>
-        </el-card>
-      </el-col>
-      <el-col :span="8">
-        <el-card shadow="hover">
-          <template #header>涨跌幅</template>
-          <div class="price" :class="{ up: (changePct ?? 0) >= 0, down: (changePct ?? 0) < 0 }">
-            {{ changePct == null ? '—' : `${changePct.toFixed(2)}%` }}
-          </div>
-          <div class="muted">昨收：{{ formatNumber(preClose) }}</div>
-        </el-card>
-      </el-col>
-      <el-col :span="8">
-        <el-card shadow="hover">
-          <template #header>基础信息</template>
-          <div class="info-line"><span>名称</span><strong>{{ detail?.name ?? '—' }}</strong></div>
-          <div class="info-line"><span>市场</span><strong>{{ detail?.market ?? '—' }}</strong></div>
-          <div class="info-line"><span>行业</span><strong>{{ detail?.industry_code ?? '—' }}</strong></div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <!-- K 线主图 + sparkline indicator -->
+    <section class="panel kline-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">日 K · 近 120 个交易日</h2>
+        <span class="muted">{{ klines.length }} 根</span>
+      </div>
+      <div class="kline-host">
+        <KLineChart :data="klines" :height="360" />
+      </div>
+    </section>
 
-    <el-card class="section">
-      <template #header>Level-1 行情</template>
-      <el-descriptions :column="4" border>
-        <el-descriptions-item label="今开">{{ formatNumber(quote?.open) }}</el-descriptions-item>
-        <el-descriptions-item label="最高">{{ formatNumber(quote?.high) }}</el-descriptions-item>
-        <el-descriptions-item label="最低">{{ formatNumber(quote?.low) }}</el-descriptions-item>
-        <el-descriptions-item label="成交量">{{ formatNumber(quote?.vol, 0) }}</el-descriptions-item>
-        <el-descriptions-item label="成交额">{{ formatNumber(quote?.amount, 0) }}</el-descriptions-item>
-        <el-descriptions-item label="买一">{{ formatNumber(quote?.bid1) }}</el-descriptions-item>
-        <el-descriptions-item label="买一量">{{ formatNumber(quote?.bid1_vol, 0) }}</el-descriptions-item>
-        <el-descriptions-item label="卖一">{{ formatNumber(quote?.ask1) }}</el-descriptions-item>
-        <el-descriptions-item label="卖一量">{{ formatNumber(quote?.ask1_vol, 0) }}</el-descriptions-item>
-      </el-descriptions>
-    </el-card>
+    <!-- Level-1 数据网格 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Level-1 行情</h2>
+      </div>
+      <div class="l1-grid">
+        <div class="l1-item">
+          <div class="l1-label">今开</div>
+          <div class="l1-value mono" :class="directionClass(open, preClose)">
+            {{ formatNumber(open) }}
+          </div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">昨收</div>
+          <div class="l1-value mono">{{ formatNumber(preClose) }}</div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">最高</div>
+          <div class="l1-value mono up">{{ formatNumber(high) }}</div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">最低</div>
+          <div class="l1-value mono down">{{ formatNumber(low) }}</div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">成交量</div>
+          <div class="l1-value mono">{{ formatVol(quote?.vol) }}</div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">成交额</div>
+          <div class="l1-value mono">{{ formatVol(quote?.amount) }}</div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">买一</div>
+          <div class="l1-value mono up">{{ formatNumber(quote?.bid1) }}</div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">买一量</div>
+          <div class="l1-value mono">{{ formatNumber(quote?.bid1_vol, 0) }}</div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">卖一</div>
+          <div class="l1-value mono down">{{ formatNumber(quote?.ask1) }}</div>
+        </div>
+        <div class="l1-item">
+          <div class="l1-label">卖一量</div>
+          <div class="l1-value mono">{{ formatNumber(quote?.ask1_vol, 0) }}</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 基础信息 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">基础信息</h2>
+      </div>
+      <div class="info-grid">
+        <div class="info-item">
+          <div class="info-label">名称</div>
+          <div class="info-value">{{ detail?.name ?? '—' }}</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">市场</div>
+          <div class="info-value">{{ detail?.market ?? '—' }}</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">行业</div>
+          <div class="info-value">{{ detail?.industry_code ?? '—' }}</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">行业</div>
+          <div class="info-value">{{ detail?.industry ?? detail?.industry_code ?? '—' }}</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">上市日期</div>
+          <div class="info-value">{{ detail?.list_date ?? '—' }}</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">数据源</div>
+          <div class="info-value">{{ quote?.source ?? '—' }}</div>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
+<script lang="ts">
+function directionClass(cur: number | null, base: number | null): 'up' | 'down' | 'flat' {
+  if (cur == null || base == null) return 'flat'
+  if (cur > base) return 'up'
+  if (cur < base) return 'down'
+  return 'flat'
+}
+</script>
+
 <style scoped>
-.page-header {
+.page {
+  padding: var(--space-5) var(--space-6);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-6);
+  padding: var(--space-5) var(--space-6);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  border-left: 4px solid var(--border-primary);
+  transition: border-left-color var(--transition-base);
+}
+.topbar.dir-up {
+  border-left-color: var(--up);
+}
+.topbar.dir-down {
+  border-left-color: var(--down);
+}
+
+.topbar-left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.symbol-code {
+  font-size: var(--font-2xl);
+  font-weight: 600;
+  margin: 0;
+  font-family: var(--font-mono);
+  letter-spacing: 0.5px;
+}
+.symbol-name {
+  font-size: var(--font-md);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.market-badge {
+  font-size: var(--font-xs);
+  padding: 1px 6px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-primary);
 }
 .actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
-.lead,
-.muted {
-  color: var(--el-text-color-secondary);
-}
-.section {
-  margin-top: 16px;
-}
-.price {
-  font-size: 32px;
-  font-weight: 700;
-  line-height: 1.2;
-}
-.up {
-  color: #f56c6c;
-}
-.down {
-  color: #67c23a;
-}
-.info-line {
+
+.hero {
   display: flex;
-  justify-content: space-between;
-  margin-bottom: 8px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
 }
-.info-line span {
-  color: var(--el-text-color-secondary);
+.hero-price {
+  font-size: var(--font-5xl);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -1.5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast);
+}
+.hero-price.up {
+  color: var(--up);
+}
+.hero-price.down {
+  color: var(--down);
+}
+.hero-price.flat {
+  color: var(--text-primary);
+}
+.hero-change {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.change-val {
+  font-size: var(--font-lg);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+.change-val.up {
+  color: var(--up);
+}
+.change-val.down {
+  color: var(--down);
+}
+.change-val.flat {
+  color: var(--text-secondary);
+}
+
+.alert {
+  margin: 0;
+}
+
+.panel {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
+}
+.panel-title {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.kline-host {
+  padding: var(--space-3);
+}
+
+.l1-grid,
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 1px;
+  background: var(--border-secondary);
+}
+.l1-item,
+.info-item {
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-secondary);
+}
+.l1-label,
+.info-label {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: var(--space-1);
+}
+.l1-value,
+.info-value {
+  font-size: var(--font-md);
+  color: var(--text-primary);
 }
 </style>

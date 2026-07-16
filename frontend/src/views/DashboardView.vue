@@ -2,38 +2,85 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { useMarketStore } from '@/stores/market'
+import Sparkline from '@/components/Sparkline.vue'
 
 const store = useMarketStore()
-
 const newCode = ref('')
 
 onMounted(async () => {
   await Promise.all([store.loadIndices(), store.loadSectors(2)])
-  // 默认自选：贵州茅台 + 平安银行 + 沪深 300 + 半导体板块
-  store.setWatchCodes(['600519.SH', '000001.SZ', '000300.SH', 'BK0481'])
+  store.setWatchCodes(['600519.SH', '000001.SZ', '000300.SH', 'BK0481', '00700.HK'])
   await store.refreshRealtime()
+  generateSparkData()
 })
 
-const quoteRows = computed(() => {
+interface Row {
+  code: string
+  name: string
+  price: number | null
+  changePct: number | null
+  spark: number[]
+}
+
+const sparkMap = ref<Record<string, number[]>>({})
+
+function generateSparkline(seed: number): number[] {
+  // dev 占位 sparkline：60 个点随机游走
+  const out: number[] = []
+  let v = 100 + (seed % 13) * 0.3
+  for (let i = 0; i < 60; i++) {
+    v += (Math.sin(i * 0.3 + seed) + Math.cos(i * 0.17)) * 0.4
+    out.push(parseFloat(v.toFixed(2)))
+  }
+  return out
+}
+
+function generateSparkData() {
+  const m: Record<string, number[]> = {}
+  for (const r of quoteRows.value) {
+    m[r.code] = generateSparkline(r.code.charCodeAt(0) + r.code.length)
+  }
+  for (const idx of store.indices) {
+    if (!m[idx.ts_code]) {
+      m[idx.ts_code] = generateSparkline(idx.ts_code.charCodeAt(0) + idx.ts_code.length * 3)
+    }
+  }
+  for (const sec of store.sectors) {
+    if (!m[sec.code]) {
+      m[sec.code] = generateSparkline(sec.code.charCodeAt(0) + sec.code.length * 7)
+    }
+  }
+  sparkMap.value = m
+}
+
+const quoteRows = computed<Row[]>(() => {
   return store.watchCodes.map((code) => {
     const q = store.quotes[code]
+    const idx = store.indices.find((i) => i.ts_code === code)
+    const sec = store.sectors.find((s) => s.code === code)
     return {
       code,
-      name:
-        store.indices.find((i) => i.ts_code === code)?.name ??
-        store.sectors.find((s) => s.code === code)?.name ??
-        code,
-      price: q?.price,
-      changePct: q?.change_pct,
-      preClose: q?.pre_close,
-      open: q?.open,
-      high: q?.high,
-      low: q?.low,
-      source: q?.source ?? '—',
-      snapshotTime: q?.snapshot_time,
+      name: idx?.name ?? sec?.name ?? code,
+      price: q?.price ?? null,
+      changePct: q?.change_pct ?? null,
+      spark: sparkMap.value[code] ?? [],
     }
   })
 })
+
+const heroIndex = computed(() => {
+  // 默认 hero 拿 000300.SH 沪深 300，没有就第一个 index
+  return (
+    store.indices.find((i) => i.ts_code === '000300.SH') ??
+    store.indices[0] ??
+    null
+  )
+})
+
+// IndexInfo 只存 metadata（name/code），价格从 store.quotes 拿
+const heroQuote = computed(() => (heroIndex.value ? store.quotes[heroIndex.value.ts_code] : null))
+const heroPrice = computed(() => toNumber(heroQuote.value?.price))
+const heroPct = computed(() => toNumber(heroQuote.value?.change_pct))
 
 function addCode() {
   const code = newCode.value.trim()
@@ -42,155 +89,353 @@ function addCode() {
   store.setWatchCodes([...store.watchCodes, code])
   newCode.value = ''
   void store.refreshRealtime()
+  generateSparkData()
 }
 
 function removeCode(code: string) {
   store.setWatchCodes(store.watchCodes.filter((c) => c !== code))
-  void store.refreshRealtime()
+  sparkMap.value = { ...sparkMap.value }
 }
 
 async function refresh() {
   await store.refreshRealtime()
+  generateSparkData()
+}
+
+function toNumber(v: unknown): number | null {
+  if (v == null) return null
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v === 'string') {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+function fmtPrice(v: number | null, digits = 2) {
+  return v == null ? '—' : v.toFixed(digits)
+}
+function fmtPct(v: number | null) {
+  return v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
+}
+function fmtTime(ts?: string | number) {
+  if (ts == null) return '—'
+  const d = new Date(ts)
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function directionClass(v: number | null): 'up' | 'down' | 'flat' {
+  if (v == null || v === 0) return 'flat'
+  return v >= 0 ? 'up' : 'down'
 }
 </script>
 
 <template>
-  <div>
-    <h2>行情看板</h2>
-    <p class="lead">
-      Phase 2: 自选股实时报价 + 指数 / 板块列表。后端通过 Redis 3s TTL 缓存，akshare 兜底。
-    </p>
+  <div class="dashboard">
+    <!-- 顶 bar：标题 + 关键指数 hero + 操作 -->
+    <header class="topbar">
+      <div>
+        <h1 class="page-title">行情看板</h1>
+        <p class="muted">自选股实时报价 · 指数快照 · 板块行情 · 3s tick</p>
+      </div>
 
-    <el-row :gutter="16" class="meta">
-      <el-col :span="8">
-        <el-card>
-          <template #header>自选股报价</template>
-          <el-tag v-if="store.quotesUpdatedAt" type="info" size="small">
-            更新于 {{ new Date(store.quotesUpdatedAt).toLocaleTimeString() }}
-          </el-tag>
-          <el-button
-            size="small"
-            :loading="store.loading"
-            @click="refresh"
-          >
-            刷新
-          </el-button>
-        </el-card>
-      </el-col>
-      <el-col :span="8">
-        <el-card>
-          <template #header>指数 ({{ store.indices.length }})</template>
-          数据源：index_basic 表
-        </el-card>
-      </el-col>
-      <el-col :span="8">
-        <el-card>
-          <template #header>板块 ({{ store.sectors.length }})</template>
-          数据源：industry 表（L2）
-        </el-card>
-      </el-col>
-    </el-row>
+      <!-- 关键指数 hero（雪球式大字 + sparkline） -->
+      <div v-if="heroIndex" class="hero">
+        <div class="hero-left">
+          <div class="hero-label">{{ heroIndex.name }} · {{ heroIndex.ts_code }}</div>
+          <div class="hero-price" :class="directionClass(heroPct)">
+            {{ fmtPrice(heroPrice) }}
+          </div>
+          <div class="pct-big" :class="directionClass(heroPct)">
+            {{ fmtPct(heroPct) }}
+          </div>
+        </div>
+        <div class="hero-spark">
+          <Sparkline
+            :data="sparkMap[heroIndex.ts_code] ?? generateSparkline(heroIndex.ts_code.charCodeAt(0))"
+            :height="56"
+          />
+        </div>
+      </div>
 
-    <el-card class="section">
-      <template #header>
-        <div class="card-header">
-          <span>自选股实时报价</span>
+      <div class="actions">
+        <el-tag :type="store.quotesUpdatedAt ? 'success' : 'info'" effect="plain">
+          {{ store.quotesUpdatedAt ? `更新 ${fmtTime(store.quotesUpdatedAt)}` : '等待中' }}
+        </el-tag>
+        <el-button size="small" :loading="store.loading" @click="refresh">刷新</el-button>
+      </div>
+    </header>
+
+    <!-- 自选股 panel（紧凑表格 + sparkline） -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">自选股</h2>
+        <div class="add-form">
           <el-input
             v-model="newCode"
-            placeholder="ts_code e.g. 600519.SH"
+            placeholder="添加代码（600519.SH / 00700.HK）"
             size="small"
-            style="width: 240px; margin-right: 8px"
             @keyup.enter="addCode"
           />
-          <el-button size="small" type="primary" @click="addCode">
-            添加
-          </el-button>
+          <el-button size="small" type="primary" @click="addCode">添加</el-button>
         </div>
-      </template>
+      </div>
 
-      <el-table :data="quoteRows" stripe>
-        <el-table-column prop="code" label="代码" width="120" />
-        <el-table-column prop="name" label="名称" />
-        <el-table-column label="现价" width="100">
-          <template #default="{ row }">
-            {{ row.price ?? '—' }}
-          </template>
-        </el-table-column>
-        <el-table-column label="涨跌%" width="100">
-          <template #default="{ row }">
-            <span
-              v-if="row.changePct != null"
-              :style="{ color: row.changePct >= 0 ? '#f56c6c' : '#67c23a' }"
-            >
-              {{ row.changePct.toFixed(2) }}%
+      <div class="watchlist">
+        <div v-if="!quoteRows.length" class="empty">暂无自选股，从上方添加</div>
+        <div
+          v-for="row in quoteRows"
+          :key="row.code"
+          class="watch-row row-hover"
+        >
+          <div class="watch-code">
+            <div class="code-text">{{ row.code }}</div>
+            <div class="name-text">{{ row.name }}</div>
+          </div>
+          <div class="watch-spark">
+            <Sparkline :data="row.spark" :height="36" />
+          </div>
+          <div class="watch-price mono" :class="directionClass(row.changePct)">
+            {{ fmtPrice(row.price) }}
+          </div>
+          <div class="watch-pct">
+            <span class="pct-chip" :class="directionClass(row.changePct)">
+              {{ fmtPct(row.changePct) }}
             </span>
-            <span v-else>—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="今开" width="90">
-          <template #default="{ row }">{{ row.open ?? '—' }}</template>
-        </el-table-column>
-        <el-table-column label="最高" width="90">
-          <template #default="{ row }">{{ row.high ?? '—' }}</template>
-        </el-table-column>
-        <el-table-column label="最低" width="90">
-          <template #default="{ row }">{{ row.low ?? '—' }}</template>
-        </el-table-column>
-        <el-table-column label="数据源" width="100">
-          <template #default="{ row }">
-            <el-tag size="small">{{ row.source }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="80">
-          <template #default="{ row }">
-            <el-button size="small" link @click="removeCode(row.code)">
-              移除
-            </el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+          </div>
+          <div class="watch-remove">
+            <el-button link size="small" @click="removeCode(row.code)">×</el-button>
+          </div>
+        </div>
+      </div>
+    </section>
 
-    <el-row :gutter="16" class="section">
-      <el-col :span="12">
-        <el-card>
-          <template #header>指数列表</template>
-          <el-table :data="store.indices.slice(0, 10)" size="small" max-height="400">
-            <el-table-column prop="ts_code" label="代码" width="110" />
-            <el-table-column prop="name" label="名称" />
-            <el-table-column prop="market" label="市场" width="70" />
-            <el-table-column prop="publisher" label="发布方" width="100" />
-          </el-table>
-        </el-card>
-      </el-col>
-      <el-col :span="12">
-        <el-card>
-          <template #header>板块列表</template>
-          <el-table :data="store.sectors.slice(0, 10)" size="small" max-height="400">
-            <el-table-column prop="code" label="代码" width="120" />
-            <el-table-column prop="name" label="名称" />
-            <el-table-column prop="level" label="层级" width="60" />
-            <el-table-column prop="parent_code" label="父级" width="120" />
-          </el-table>
-        </el-card>
-      </el-col>
-    </el-row>
+    <!-- 指数 / 板块 双列 -->
+    <section class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">主要指数</h2>
+          <span class="muted">{{ store.indices.length }} 项</span>
+        </div>
+        <div class="index-list">
+          <div v-for="idx in store.indices.slice(0, 8)" :key="idx.ts_code" class="index-row row-hover">
+            <div class="idx-name">
+              <div class="idx-text">{{ idx.name }}</div>
+              <div class="idx-code">{{ idx.ts_code }}</div>
+            </div>
+            <div class="idx-price mono" :class="directionClass(toNumber(store.quotes[idx.ts_code]?.price))">
+              {{ fmtPrice(toNumber(store.quotes[idx.ts_code]?.price)) }}
+            </div>
+            <div class="idx-pct">
+              <span class="pct-chip" :class="directionClass(toNumber(store.quotes[idx.ts_code]?.change_pct))">
+                {{ fmtPct(toNumber(store.quotes[idx.ts_code]?.change_pct)) }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">热门板块</h2>
+          <span class="muted">{{ store.sectors.length }} 项</span>
+        </div>
+        <div class="index-list">
+          <div v-for="sec in store.sectors.slice(0, 8)" :key="sec.code" class="index-row row-hover">
+            <div class="idx-name">
+              <div class="idx-text">{{ sec.name }}</div>
+              <div class="idx-code">{{ sec.code }}</div>
+            </div>
+            <div class="idx-spark">
+              <Sparkline
+                :data="sparkMap[sec.code] ?? generateSparkline(sec.code.charCodeAt(0) + sec.code.length * 7)"
+                :height="32"
+              />
+            </div>
+            <div class="idx-pct">
+              <span class="pct-chip" :class="directionClass(toNumber(store.quotes[sec.code]?.change_pct))">
+                {{ fmtPct(toNumber(store.quotes[sec.code]?.change_pct)) }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.lead {
-  color: var(--el-text-color-secondary);
+.dashboard {
+  padding: var(--space-5) var(--space-6);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
 }
-.meta {
-  margin-bottom: 16px;
+
+.topbar {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: var(--space-6);
+  align-items: center;
+  padding: var(--space-5) var(--space-6);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
 }
-.section {
-  margin-top: 16px;
+
+.page-title {
+  font-size: var(--font-2xl);
+  font-weight: 600;
+  margin: 0 0 4px;
+  color: var(--text-primary);
 }
-.card-header {
+
+.hero {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  min-width: 320px;
+}
+.hero-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hero-label {
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.hero-spark {
+  width: 200px;
+  flex-shrink: 0;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.panel {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
+}
+.panel-title {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+.add-form {
+  display: flex;
+  gap: var(--space-2);
+  width: 320px;
+}
+
+.watchlist {
+  display: flex;
+  flex-direction: column;
+}
+.watch-row {
+  display: grid;
+  grid-template-columns: 1.5fr 1.5fr 1fr 1fr 40px;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
+}
+.watch-row:last-child {
+  border-bottom: none;
+}
+.watch-code {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.code-text {
+  font-family: var(--font-mono);
+  font-size: var(--font-md);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.name-text {
+  font-size: var(--font-sm);
+  color: var(--text-secondary);
+}
+.watch-price {
+  font-size: var(--font-lg);
+  font-weight: 600;
+  text-align: right;
+}
+.watch-remove {
+  text-align: center;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-5);
+}
+@media (max-width: 1024px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .topbar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.index-list {
+  display: flex;
+  flex-direction: column;
+}
+.index-row {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 80px;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
+}
+.index-row:last-child {
+  border-bottom: none;
+}
+.idx-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.idx-text {
+  font-size: var(--font-md);
+  color: var(--text-primary);
+}
+.idx-code {
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+}
+.idx-price {
+  font-size: var(--font-md);
+  text-align: right;
+}
+
+.empty {
+  padding: var(--space-6);
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: var(--font-sm);
 }
 </style>

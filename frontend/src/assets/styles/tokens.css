@@ -1,0 +1,106 @@
+/* alphahunter design tokens
+ * 工业参考：TradingView 暗色 + 雪球/同花顺 A 股红绿（涨红跌绿）
+ * 单一 source of truth：所有颜色 / 间距 / 字号 / 阴影
+ * 切换主题只改 .dark 块里的覆盖值；light theme 在 :root
+ *
+ * A 股配色理由：
+ *   国内 A 股 / 港股：涨红跌绿（雪球 / 同花顺 / 东财 全部一致）
+ *   美股：涨绿跌红（TradingView / Yahoo Finance / CNBC）
+ *   alpha 主要服务 A 股 + 港股，默认 A 股习惯；雪球作为国内"投研 + 暗色"参考
+ */
+
+:root {
+  /* 暗色背景梯度（参考雪球暗 + TradingView 暗混合） */
+  --bg-primary: #0b0e11;       /* page bg */
+  --bg-secondary: #131722;     /* card bg */
+  --bg-tertiary: #1a1f2e;      /* hover / nested */
+  --bg-elevated: #232a3d;      /* popover / dialog */
+  --bg-overlay: rgba(11, 14, 17, 0.85); /* modal backdrop */
+
+  /* 文字梯度 */
+  --text-primary: #e8eaed;     /* 主要文字 */
+  --text-secondary: #9aa0a6;   /* 次要文字 / 标签 */
+  --text-tertiary: #5f6368;    /* 弱化 / 占位 */
+  --text-disabled: #3c4043;
+  --text-inverse: #0b0e11;     /* 在亮色背景上 */
+
+  /* 边框 / 分割线 */
+  --border-primary: #2a2f3a;
+  --border-secondary: #1f242e;
+  --border-hover: #3a4150;
+
+  /* A 股涨跌色（涨红跌绿，红色警示/上行；绿色下行/平） */
+  --up: #f6465d;               /* 红（涨） */
+  --up-soft: rgba(246, 70, 93, 0.12);
+  --up-strong: #ff4757;
+  --down: #2cbd7c;             /* 绿（跌） */
+  --down-soft: rgba(44, 189, 124, 0.12);
+  --down-strong: #1faa68;
+  --flat: #9aa0a6;             /* 平 / 无变化 */
+
+  /* 品牌色（紫蓝系，区别于 up/down，避免混淆） */
+  --brand: #5b8def;
+  --brand-hover: #7aa3ff;
+  --brand-soft: rgba(91, 141, 239, 0.16);
+  --brand-strong: #3d72d4;
+
+  /* 辅助：成功 / 警告 / 危险 / 信息 */
+  --success: #2cbd7c;
+  --warning: #f5a623;
+  --danger: #f6465d;
+  --info: #5b8def;
+
+  /* 间距（4 的倍数） */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* 圆角 */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+
+  /* 字号 */
+  --font-xs: 11px;
+  --font-sm: 12px;
+  --font-base: 13px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 20px;
+  --font-2xl: 24px;
+  --font-3xl: 32px;
+  --font-4xl: 42px;     /* 数据 hero 大数字 */
+  --font-5xl: 56px;     /* 关键行情（指数 / 大票） */
+
+  /* 阴影（暗色背景下用黑色透明层，不用 box-shadow 默认） */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-glow-up: 0 0 16px rgba(246, 70, 93, 0.35);
+  --shadow-glow-down: 0 0 16px rgba(44, 189, 124, 0.35);
+
+  /* 字体 */
+  --font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-mono:
+    'SF Mono', 'JetBrains Mono', 'Fira Code', 'Menlo', 'Monaco', 'Courier New', monospace;
+
+  /* 动效 */
+  --transition-fast: 120ms cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-base: 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-slow: 320ms cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* 布局 */
+  --header-height: 56px;
+  --sidebar-width: 220px;
+  --sidebar-collapsed-width: 64px;
+  --content-max-width: 1680px;
+}
