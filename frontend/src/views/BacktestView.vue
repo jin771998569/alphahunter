@@ -1,15 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, nextTick, watch, onBeforeUnmount } from 'vue'
+import { ref, onMounted, nextTick, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
-import {
-  GridComponent,
-  TooltipComponent,
-  LegendComponent,
-  TitleComponent,
-  MarkPointComponent,
-} from 'echarts/components'
+import { GridComponent, TooltipComponent, MarkPointComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import {
   listBacktestStrategies,
@@ -32,19 +26,16 @@ import {
   type EquityPoint,
 } from '@/api/backtest'
 
-echarts.use([
-  LineChart,
-  GridComponent,
-  TooltipComponent,
-  LegendComponent,
-  TitleComponent,
-  MarkPointComponent,
-  CanvasRenderer,
-])
+echarts.use([LineChart, GridComponent, TooltipComponent, MarkPointComponent, CanvasRenderer])
 
-// -----------------------------------------------------------------------------
-// Form state
-// -----------------------------------------------------------------------------
+function defaultStart() {
+  const d = new Date()
+  d.setFullYear(d.getFullYear() - 1)
+  return d.toISOString().slice(0, 10)
+}
+function defaultEnd() {
+  return new Date().toISOString().slice(0, 10)
+}
 
 const form = ref({
   ts_code: '',
@@ -56,18 +47,7 @@ const form = ref({
   commission_rate: 0.00025,
 })
 
-// Phase G13.1: switch between sync (POST /run, blocks until done)
-// and async (POST /async-run, returns job_id immediately + poll).
 const mode = ref<'sync' | 'async'>('sync')
-
-function defaultStart() {
-  const d = new Date()
-  d.setFullYear(d.getFullYear() - 1)
-  return d.toISOString().slice(0, 10)
-}
-function defaultEnd() {
-  return new Date().toISOString().slice(0, 10)
-}
 
 const strategies = ref<StrategyInfo[]>([])
 const loading = ref(false)
@@ -79,12 +59,8 @@ const selectedMetrics = ref<Metrics | null>(null)
 const selectedEquity = ref<EquityPoint[]>([])
 const selectedTrades = ref<any[]>([])
 
-// -----------------------------------------------------------------------------
-// Async poll state (Phase G13.1)
-// -----------------------------------------------------------------------------
-
-const polling = ref(false)        // true while a setTimeout-driven poll loop is active
-let pollTick = 0                   // backoff tick counter for nextPollDelayMs
+const polling = ref(false)
+let pollTick = 0
 let pollTimeoutId: ReturnType<typeof setTimeout> | null = null
 
 function cancelPoll() {
@@ -96,11 +72,6 @@ function cancelPoll() {
   pollTick = 0
 }
 
-// startPoll is called after a successful async submission. It walks
-// the run row's status through pending → running → terminal, then
-// either renders the metrics (success) or surfaces error_message
-// (failed). On user navigation away, onBeforeUnmount clears the
-// pending setTimeout so we don't update state on an unmounted view.
 async function startPoll(jobId: number) {
   cancelPoll()
   polling.value = true
@@ -110,16 +81,12 @@ async function startPoll(jobId: number) {
       const resp = await getBacktestRun(jobId)
       selectedRun.value = resp.run
       selectedTrades.value = resp.trades || []
-      // status: pending/running → keep polling with backoff
-      // status: success → render metrics + chart
-      // status: failed → show error_message, no chart
       if (isInFlightStatus(resp.run.status)) {
         const delay = nextPollDelayMs(pollTick)
         pollTick += 1
         pollTimeoutId = setTimeout(tick, delay)
         return
       }
-      // Terminal
       if (resp.run.status === 'success') {
         selectedMetrics.value = parseMetrics(resp.run.metrics)
         selectedEquity.value = parseEquityCurve(resp.run.equity_curve) || []
@@ -141,38 +108,52 @@ async function startPoll(jobId: number) {
       pollTimeoutId = null
       pollTick = 0
       await loadRecent()
-    } catch (e) {
-      // Network blip — keep polling; cancelPoll handles user-initiated stop
+    } catch {
       const delay = nextPollDelayMs(pollTick)
       pollTick += 1
       pollTimeoutId = setTimeout(tick, delay)
     }
   }
-  // Kick off first tick immediately
   pollTimeoutId = setTimeout(tick, 0)
 }
-
-// -----------------------------------------------------------------------------
-// Chart
-// -----------------------------------------------------------------------------
 
 const equityEl = ref<HTMLDivElement>()
 let equityChart: echarts.ECharts | null = null
 
+function getCssVar(name: string): string {
+  if (typeof window === 'undefined') return ''
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+}
+
 function renderEquityChart(equity: EquityPoint[], buyDates: string[], sellDates: string[]) {
   if (!equityEl.value) return
   if (!equityChart) {
-    equityChart = echarts.init(equityEl.value)
+    equityChart = echarts.init(equityEl.value, 'dark')
     window.addEventListener('resize', () => equityChart?.resize())
   }
   const dates = equity.map((e) => e.date)
   const values = equity.map((e) => e.equity)
+  const upColor = getCssVar('--up') || '#f6465d'
+  const downColor = getCssVar('--down') || '#2cbd7c'
+  const brandColor = getCssVar('--brand') || '#5b8def'
+  const areaColor = `${brandColor}33`
   equityChart.setOption({
-    title: { text: '净值曲线', left: 'center', textStyle: { fontSize: 13 } },
+    backgroundColor: 'transparent',
+    title: { text: '净值曲线', left: 12, top: 8, textStyle: { fontSize: 13, color: getCssVar('--text-primary') } },
     tooltip: { trigger: 'axis' },
-    grid: { left: 60, right: 30, top: 50, bottom: 30 },
-    xAxis: { type: 'category', data: dates },
-    yAxis: { type: 'value', scale: true },
+    grid: { left: 60, right: 24, top: 50, bottom: 40 },
+    xAxis: {
+      type: 'category',
+      data: dates,
+      axisLine: { lineStyle: { color: getCssVar('--border-primary') } },
+      axisLabel: { color: getCssVar('--text-tertiary'), fontSize: 10 },
+    },
+    yAxis: {
+      type: 'value',
+      scale: true,
+      splitLine: { lineStyle: { color: getCssVar('--border-secondary'), type: 'dashed' } },
+      axisLabel: { color: getCssVar('--text-tertiary'), fontSize: 10, fontFamily: 'var(--font-mono)' },
+    },
     series: [
       {
         name: '净值',
@@ -180,8 +161,20 @@ function renderEquityChart(equity: EquityPoint[], buyDates: string[], sellDates:
         data: values,
         smooth: true,
         showSymbol: false,
-        lineStyle: { width: 1.5, color: '#409eff' },
-        areaStyle: { color: 'rgba(64,158,255,0.08)' },
+        lineStyle: { width: 1.5, color: brandColor },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: areaColor },
+              { offset: 1, color: 'transparent' },
+            ],
+          },
+        },
         markPoint: {
           data: [
             ...buyDates.map((d) => ({
@@ -189,7 +182,7 @@ function renderEquityChart(equity: EquityPoint[], buyDates: string[], sellDates:
               coord: [d, 0],
               symbol: 'triangle',
               symbolSize: 9,
-              itemStyle: { color: '#26a69a' },
+              itemStyle: { color: downColor }, // A 股：涨红跌绿，买入用 down 色（绿）
               label: { show: false },
             })),
             ...sellDates.map((d) => ({
@@ -198,7 +191,7 @@ function renderEquityChart(equity: EquityPoint[], buyDates: string[], sellDates:
               symbol: 'triangle',
               symbolSize: 9,
               symbolRotate: 180,
-              itemStyle: { color: '#ef5350' },
+              itemStyle: { color: upColor }, // 卖出用 up 色（红）
               label: { show: false },
             })),
           ],
@@ -212,10 +205,6 @@ onBeforeUnmount(() => {
   cancelPoll()
   equityChart?.dispose()
 })
-
-// -----------------------------------------------------------------------------
-// Data loading
-// -----------------------------------------------------------------------------
 
 const loadStrategies = async () => {
   try {
@@ -265,10 +254,6 @@ onMounted(async () => {
   await loadRecent()
 })
 
-// -----------------------------------------------------------------------------
-// Submit
-// -----------------------------------------------------------------------------
-
 const submitRun = async () => {
   if (!form.value.ts_code.trim()) {
     ElMessage.warning('请输入股票代码（如 600519.SH）')
@@ -304,18 +289,7 @@ const submitRun = async () => {
       await loadRecent()
     } else {
       const resp = await runBacktestAsync(baseReq)
-      // Show an immediate placeholder row (status=pending) so the
-      // user sees something while the first poll is in flight.
-      selectedRun.value = {
-        id: resp.id,
-        ts_code: baseReq.ts_code,
-        strategy: baseReq.strategy,
-        start_date: baseReq.start_date,
-        end_date: baseReq.end_date,
-        allow_fractional: baseReq.allow_fractional ?? true,
-        status: resp.status,
-        created_at: new Date().toISOString(),
-      }
+      selectedRun.value = null
       selectedMetrics.value = null
       selectedEquity.value = []
       selectedTrades.value = []
@@ -330,327 +304,490 @@ const submitRun = async () => {
   }
 }
 
-// -----------------------------------------------------------------------------
-// Computed
-// -----------------------------------------------------------------------------
-
 const strategyLabel = (id: string) => {
   return strategies.value.find((s) => s.id === id)?.name || id
 }
 
-// True only when the selected run is async AND still in-flight.
-// Drives the "执行中…" placeholder card vs. the metrics chart.
-const selectedRunInFlight = computed(
-  () => !!selectedRun.value && isInFlightStatus(selectedRun.value.status),
-)
+const selectedRunInFlight = (() => {
+  return () => !!selectedRun.value && isInFlightStatus(selectedRun.value.status)
+})()
 
-const selectedRunFailed = computed(
-  () => !!selectedRun.value && selectedRun.value.status === 'failed',
-)
+const selectedRunFailed = (() => {
+  return () => !!selectedRun.value && selectedRun.value.status === 'failed'
+})()
 
-const metricsCards = computed(() => {
-  if (!selectedMetrics.value) return []
-  const m = selectedMetrics.value
-  return [
-    { label: '总收益', value: formatPct(m.total_return), color: m.total_return > 0 ? '#26a69a' : m.total_return < 0 ? '#ef5350' : '#909399' },
-    { label: '年化收益', value: formatPct(m.annual_return), color: m.annual_return > 0 ? '#26a69a' : m.annual_return < 0 ? '#ef5350' : '#909399' },
-    { label: '夏普比率', value: m.sharpe.toFixed(2), color: '#909399' },
-    { label: '最大回撤', value: formatPct(m.max_drawdown), color: '#ef5350' },
-    { label: '胜率', value: formatPct(m.win_rate), color: '#909399' },
-    { label: '盈亏比', value: Number.isFinite(m.profit_factor) ? m.profit_factor.toFixed(2) : '∞', color: '#909399' },
-    { label: '交易次数', value: String(m.num_trades), color: '#909399' },
-    { label: '最终净值', value: formatMoney(m.final_equity), color: '#909399' },
-  ]
-})
+const metricClass = (val: number, isPct = false): string => {
+  if (isPct) {
+    if (val > 0) return 'up'
+    if (val < 0) return 'down'
+    return 'flat'
+  }
+  if (val > 0) return 'up'
+  if (val < 0) return 'down'
+  return 'flat'
+}
 
-const totalReturnTag = computed(() => {
-  if (!selectedMetrics.value) return 'info' as const
-  return returnTagType(selectedMetrics.value.total_return)
-})
+const metricsCards = (() => {
+  return () => {
+    if (!selectedMetrics.value) return []
+    const m = selectedMetrics.value
+    return [
+      { label: '总收益', value: formatPct(m.total_return), kind: metricClass(m.total_return, true), hero: true },
+      { label: '年化收益', value: formatPct(m.annual_return), kind: metricClass(m.annual_return, true) },
+      { label: '夏普', value: m.sharpe.toFixed(2), kind: metricClass(m.sharpe) },
+      { label: '最大回撤', value: formatPct(m.max_drawdown), kind: 'down' },
+      { label: '胜率', value: formatPct(m.win_rate), kind: 'flat' },
+      { label: '盈亏比', value: Number.isFinite(m.profit_factor) ? m.profit_factor.toFixed(2) : '∞', kind: 'flat' },
+      { label: '交易次数', value: String(m.num_trades), kind: 'flat' },
+      { label: '最终净值', value: formatMoney(m.final_equity), kind: metricClass(m.final_equity - m.num_trades * 0) },
+    ]
+  }
+})()
 
-watch(
-  () => form.value.strategy,
-  () => {
-    // Strategies reset on change — no chart to redraw here.
-  },
-)
+const fmtTime = (ts?: string) => {
+  if (!ts) return '—'
+  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
+}
 </script>
 
 <template>
-  <div class="backtest" v-loading="loading">
-    <!-- Form -->
-    <el-card shadow="never" class="form-card">
-      <el-form :model="form" label-width="100px" :inline="false">
-        <el-row :gutter="12">
-          <el-col :span="6">
-            <el-form-item label="股票代码">
-              <el-input v-model="form.ts_code" placeholder="600519.SH" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="策略">
-              <el-select v-model="form.strategy" style="width: 100%">
-                <el-option
-                  v-for="s in strategies"
-                  :key="s.id"
-                  :label="`${s.name} (${s.id})`"
-                  :value="s.id"
-                />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="初始资金">
-              <el-input-number v-model="form.initial_cash" :min="1000" :step="10000" style="width: 100%" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="允许碎股">
-              <el-switch v-model="form.allow_fractional" />
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="6">
-            <el-form-item label="起始日期">
-              <el-input v-model="form.start_date" placeholder="YYYY-MM-DD" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="结束日期">
-              <el-input v-model="form.end_date" placeholder="YYYY-MM-DD" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="佣金率">
-              <el-input-number v-model="form.commission_rate" :min="0" :max="0.01" :step="0.0001" :precision="5" style="width: 100%" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="运行模式">
-              <el-radio-group v-model="mode">
-                <el-radio-button value="sync">同步</el-radio-button>
-                <el-radio-button value="async">异步</el-radio-button>
-              </el-radio-group>
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="24">
-            <el-form-item>
-              <el-button
-                type="primary"
-                :loading="submitting || polling"
-                @click="submitRun"
-              >
-                {{ mode === 'sync' ? '运行回测' : '异步提交' }}
-              </el-button>
-              <span v-if="mode === 'async'" class="mode-hint">
-                大数据量 / 多任务场景推荐；提交后立即返回，后台执行
-              </span>
-            </el-form-item>
-          </el-col>
-        </el-row>
-      </el-form>
-    </el-card>
+  <div class="page">
+    <!-- 顶 bar：标题 + 操作 -->
+    <header class="topbar">
+      <div>
+        <h1 class="page-title">回测</h1>
+        <p class="muted">策略：ma_cross · kdj · ... · 同步 / 异步执行</p>
+      </div>
+    </header>
 
-    <!-- Result: metrics + chart + trades -->
-    <template v-if="selectedRun">
-      <el-card shadow="never" class="result-card">
-        <template #header>
-          <div class="result-header">
-            <span>
-              <strong>{{ selectedRun.ts_code }}</strong>
-              · {{ strategyLabel(selectedRun.strategy) }}
-              · {{ selectedRun.start_date }} → {{ selectedRun.end_date }}
-            </span>
-            <div class="result-tags">
-              <el-tag
-                v-if="selectedRun.status"
-                :type="statusTagType(selectedRun.status)"
-                size="large"
-                effect="dark"
-              >
-                {{ statusLabel(selectedRun.status) }}
-              </el-tag>
-              <el-tag v-if="selectedMetrics" :type="totalReturnTag" size="large" effect="dark">
-                收益 {{ formatPct(selectedMetrics.total_return) }}
-              </el-tag>
-            </div>
+    <!-- 表单 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">参数</h2>
+      </div>
+      <div class="form-body">
+        <div class="form-row">
+          <div class="form-cell">
+            <label>股票代码</label>
+            <el-input v-model="form.ts_code" placeholder="600519.SH" />
           </div>
-        </template>
-
-        <!-- In-flight placeholder: poll is still running, no metrics yet. -->
-        <div v-if="selectedRunInFlight" class="in-flight">
-          <span class="spin-dot">⟳</span>
-          <span>
-            异步任务执行中…（id={{ selectedRun.id }}）
-            <span v-if="selectedRun.started_at">
-              · 已开始 {{ selectedRun.started_at }}
-            </span>
+          <div class="form-cell">
+            <label>策略</label>
+            <el-select v-model="form.strategy" style="width: 100%">
+              <el-option
+                v-for="s in strategies"
+                :key="s.id"
+                :label="`${s.name} (${s.id})`"
+                :value="s.id"
+              />
+            </el-select>
+          </div>
+          <div class="form-cell">
+            <label>初始资金</label>
+            <el-input-number v-model="form.initial_cash" :min="1000" :step="10000" style="width: 100%" />
+          </div>
+          <div class="form-cell">
+            <label>运行模式</label>
+            <el-radio-group v-model="mode">
+              <el-radio-button value="sync">同步</el-radio-button>
+              <el-radio-button value="async">异步</el-radio-button>
+            </el-radio-group>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-cell">
+            <label>起始日期</label>
+            <el-input v-model="form.start_date" placeholder="YYYY-MM-DD" />
+          </div>
+          <div class="form-cell">
+            <label>结束日期</label>
+            <el-input v-model="form.end_date" placeholder="YYYY-MM-DD" />
+          </div>
+          <div class="form-cell">
+            <label>佣金率</label>
+            <el-input-number v-model="form.commission_rate" :min="0" :max="0.01" :step="0.0001" :precision="5" style="width: 100%" />
+          </div>
+          <div class="form-cell">
+            <label>允许碎股</label>
+            <el-switch v-model="form.allow_fractional" />
+          </div>
+        </div>
+        <div class="form-actions">
+          <el-button type="primary" :loading="submitting || polling" @click="submitRun">
+            {{ mode === 'sync' ? '运行回测' : '异步提交' }}
+          </el-button>
+          <span v-if="mode === 'async'" class="muted form-hint">
+            大数据量 / 多任务场景推荐；提交后立即返回，后台执行
           </span>
         </div>
+      </div>
+    </section>
 
-        <!-- Failed placeholder: surface error_message, no metrics/chart. -->
-        <div v-else-if="selectedRunFailed" class="failed-block">
-          <el-alert
-            type="error"
-            :title="`回测失败（id=${selectedRun.id}）`"
-            :description="selectedRun.error_message || '(no error message)'"
-            show-icon
-            :closable="false"
-          />
-        </div>
-
-        <!-- Success: render metrics cards. -->
-        <div v-else-if="selectedMetrics" class="metrics-grid">
-          <div v-for="card in metricsCards" :key="card.label" class="metric-card">
-            <div class="metric-label">{{ card.label }}</div>
-            <div class="metric-value" :style="{ color: card.color }">{{ card.value }}</div>
+    <!-- 当前结果 -->
+    <template v-if="selectedRun">
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            结果 ·
+            <span class="mono">{{ selectedRun.ts_code }}</span>
+            · {{ strategyLabel(selectedRun.strategy) }}
+            · {{ selectedRun.start_date }} → {{ selectedRun.end_date }}
+          </h2>
+          <div class="result-tags">
+            <span class="status-pill" :class="statusTagType(selectedRun.status)">
+              <span v-if="isInFlightStatus(selectedRun.status)" class="pulse"></span>
+              {{ statusLabel(selectedRun.status) }}
+            </span>
+            <span v-if="selectedMetrics" class="status-pill" :class="returnTagType(selectedMetrics.total_return)">
+              收益 {{ formatPct(selectedMetrics.total_return) }}
+            </span>
           </div>
         </div>
-      </el-card>
 
-      <el-card v-if="!selectedRunInFlight && !selectedRunFailed && selectedEquity.length > 0" shadow="never" class="chart-card">
+        <div v-if="selectedRunInFlight()" class="in-flight">
+          <span class="spin">⟳</span>
+          异步任务执行中…（id={{ selectedRun.id }}）
+          <span v-if="selectedRun.started_at" class="muted">· 已开始 {{ selectedRun.started_at }}</span>
+        </div>
+
+        <div v-else-if="selectedRunFailed()" class="failed-block">
+          <div class="err-title">回测失败（id={{ selectedRun.id }}）</div>
+          <div class="err-msg">{{ selectedRun.error_message || '(no error message)' }}</div>
+        </div>
+
+        <div v-else-if="selectedMetrics" class="metrics-grid">
+          <div v-for="card in metricsCards()" :key="card.label" class="metric-card" :class="[card.kind, { hero: card.hero }]">
+            <div class="metric-label">{{ card.label }}</div>
+            <div class="metric-value mono">{{ card.value }}</div>
+          </div>
+        </div>
+      </section>
+
+      <section v-if="!selectedRunInFlight() && !selectedRunFailed() && selectedEquity.length > 0" class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">净值曲线</h2>
+        </div>
         <div ref="equityEl" class="chart-canvas"></div>
-      </el-card>
+      </section>
 
-      <el-card v-if="!selectedRunInFlight && !selectedRunFailed && selectedTrades.length > 0" shadow="never" class="trade-card">
-        <template #header><span>交易记录 ({{ selectedTrades.length }} 笔)</span></template>
-        <el-table :data="selectedTrades" stripe size="small" max-height="380">
-          <el-table-column label="日期" prop="trade_date" min-width="110" />
-          <el-table-column label="方向" width="80">
-            <template #default="{ row }">
-              <el-tag :type="row.side === 'buy' ? 'success' : 'danger'" size="small">
-                {{ row.side === 'buy' ? '买入' : '卖出' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="价格" min-width="100">
-            <template #default="{ row }">{{ formatMoney(row.price || 0) }}</template>
-          </el-table-column>
-          <el-table-column label="数量" min-width="100">
-            <template #default="{ row }">{{ (row.qty || 0).toFixed(0) }}</template>
-          </el-table-column>
-          <el-table-column label="成交额" min-width="120">
-            <template #default="{ row }">{{ formatMoney(row.notional || 0) }}</template>
-          </el-table-column>
-          <el-table-column label="手续费" min-width="100">
-            <template #default="{ row }">{{ formatMoney(row.commission || 0) }}</template>
-          </el-table-column>
-          <el-table-column v-if="selectedTrades.some((t) => t.realized_pnl != null)" label="实现盈亏" min-width="120">
-            <template #default="{ row }">
-              <span :style="{ color: (row.realized_pnl || 0) > 0 ? '#26a69a' : (row.realized_pnl || 0) < 0 ? '#ef5350' : '#909399' }">
-                {{ formatMoney(row.realized_pnl || 0) }}
+      <section v-if="!selectedRunInFlight() && !selectedRunFailed() && selectedTrades.length > 0" class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">交易记录</h2>
+          <span class="muted">{{ selectedTrades.length }} 笔</span>
+        </div>
+        <div class="trade-table">
+          <div class="t-head">
+            <div>日期</div>
+            <div>方向</div>
+            <div class="num">价格</div>
+            <div class="num">数量</div>
+            <div class="num">成交额</div>
+            <div class="num">手续费</div>
+            <div v-if="selectedTrades.some((t) => t.realized_pnl != null)" class="num">实现盈亏</div>
+            <div>备注</div>
+          </div>
+          <div v-for="(t, i) in selectedTrades" :key="i" class="t-row row-hover">
+            <div class="mono">{{ t.trade_date }}</div>
+            <div>
+              <span class="side-pill" :class="t.side === 'buy' ? 'down' : 'up'">
+                {{ t.side === 'buy' ? '买入' : '卖出' }}
               </span>
-            </template>
-          </el-table-column>
-          <el-table-column label="备注" min-width="120">
-            <template #default="{ row }">{{ row.note || '-' }}</template>
-          </el-table-column>
-        </el-table>
-      </el-card>
+            </div>
+            <div class="num mono">{{ formatMoney(t.price || 0) }}</div>
+            <div class="num mono">{{ (t.qty || 0).toFixed(0) }}</div>
+            <div class="num mono">{{ formatMoney(t.notional || 0) }}</div>
+            <div class="num mono">{{ formatMoney(t.commission || 0) }}</div>
+            <div v-if="selectedTrades.some((tr) => tr.realized_pnl != null)" class="num mono" :class="metricClass(t.realized_pnl || 0)">
+              {{ formatMoney(t.realized_pnl || 0) }}
+            </div>
+            <div class="muted">{{ t.note || '—' }}</div>
+          </div>
+        </div>
+      </section>
     </template>
 
-    <!-- Recent runs -->
-    <el-card shadow="never" class="recent-card">
-      <template #header><span>历史回测</span></template>
-      <el-table :data="recentRuns" stripe size="small" @row-click="(row) => loadRunDetail(row.id)">
-        <el-table-column label="ID" prop="id" width="60" />
-        <el-table-column label="股票" prop="ts_code" min-width="110" />
-        <el-table-column label="策略" min-width="120">
-          <template #default="{ row }">{{ strategyLabel(row.strategy) }}</template>
-        </el-table-column>
-        <el-table-column label="区间" min-width="180">
-          <template #default="{ row }">{{ row.start_date }} → {{ row.end_date }}</template>
-        </el-table-column>
-        <el-table-column label="初始资金" min-width="120">
-          <template #default="{ row }">{{ formatMoney(row.initial_cash || 0) }}</template>
-        </el-table-column>
-        <el-table-column label="最终净值" min-width="120">
-          <template #default="{ row }">{{ formatMoney(row.final_equity || 0) }}</template>
-        </el-table-column>
-        <el-table-column label="时间" min-width="160">
-          <template #default="{ row }">{{ row.created_at }}</template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+    <!-- 历史 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">历史回测</h2>
+        <span class="muted">{{ recentRuns.length }} 条</span>
+      </div>
+      <div v-if="!recentRuns.length" class="empty">
+        {{ loading ? '加载中…' : '暂无历史' }}
+      </div>
+      <div v-else class="run-table">
+        <div class="t-head">
+          <div>ID</div>
+          <div>股票</div>
+          <div>策略</div>
+          <div>区间</div>
+          <div class="num">初始</div>
+          <div class="num">最终</div>
+          <div>时间</div>
+        </div>
+        <div v-for="r in recentRuns" :key="r.id" class="t-row row-hover" @click="loadRunDetail(r.id)">
+          <div class="mono">{{ r.id }}</div>
+          <div class="mono">{{ r.ts_code }}</div>
+          <div>{{ strategyLabel(r.strategy) }}</div>
+          <div class="muted">{{ r.start_date }} → {{ r.end_date }}</div>
+          <div class="num mono">{{ formatMoney(r.initial_cash || 0) }}</div>
+          <div class="num mono" :class="metricClass((r.final_equity || 0) - (r.initial_cash || 0))">
+            {{ formatMoney(r.final_equity || 0) }}
+          </div>
+          <div class="muted">{{ fmtTime(r.created_at) }}</div>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.backtest {
+.page {
+  padding: var(--space-5) var(--space-6);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px;
+  gap: var(--space-4);
 }
-.form-card,
-.result-card,
-.chart-card,
-.trade-card,
-.recent-card {
-  width: 100%;
+
+.topbar {
+  padding: var(--space-4) var(--space-5);
 }
-.result-header {
+.page-title {
+  font-size: var(--font-2xl);
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+
+.panel {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.panel-head {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
 }
+.panel-title {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.form-body {
+  padding: var(--space-4) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--space-3);
+}
+.form-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.form-cell label {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.form-hint {
+  font-size: var(--font-sm);
+}
+
 .result-tags {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
 }
-.mode-hint {
-  margin-left: 12px;
-  color: #909399;
-  font-size: 12px;
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border-radius: 12px;
+  font-size: var(--font-xs);
+  font-weight: 500;
 }
+.status-pill.success {
+  background: var(--up-soft);
+  color: var(--up);
+}
+.status-pill.danger {
+  background: var(--down-soft);
+  color: var(--down);
+}
+.status-pill.warning,
+.status-pill.info {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+.pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
 .in-flight {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 18px 12px;
-  color: #e6a23c;
-  font-size: 14px;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  color: var(--warning);
+  font-size: var(--font-md);
 }
-.in-flight .spin-dot {
+.spin {
   display: inline-block;
-  font-size: 18px;
-  animation: spin 1.2s linear infinite;
-}
-.failed-block {
-  padding: 4px 0;
+  animation: spin 1s linear infinite;
 }
 @keyframes spin {
-  from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+.failed-block {
+  padding: var(--space-4) var(--space-5);
+}
+.err-title {
+  color: var(--down);
+  font-weight: 600;
+  margin-bottom: var(--space-2);
+}
+.err-msg {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-sm);
+}
+
 .metrics-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 1px;
+  background: var(--border-secondary);
 }
 .metric-card {
+  background: var(--bg-secondary);
+  padding: var(--space-3) var(--space-4);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 12px;
-  background: #fafafa;
-  border-radius: 4px;
+  gap: 4px;
+}
+.metric-card.hero {
+  background: var(--bg-tertiary);
 }
 .metric-label {
-  font-size: 12px;
-  color: #909399;
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
 }
 .metric-value {
-  font-size: 20px;
+  font-size: var(--font-lg);
   font-weight: 600;
-  margin-top: 4px;
+  color: var(--text-primary);
 }
+.metric-card.hero .metric-value {
+  font-size: var(--font-2xl);
+}
+.metric-card.up .metric-value {
+  color: var(--up);
+}
+.metric-card.down .metric-value {
+  color: var(--down);
+}
+.metric-card.flat .metric-value {
+  color: var(--text-primary);
+}
+
 .chart-canvas {
-  width: 100%;
-  height: 320px;
+  height: 360px;
+}
+
+.trade-table,
+.run-table {
+  display: flex;
+  flex-direction: column;
+}
+.t-head,
+.t-row {
+  display: grid;
+  grid-template-columns: 110px 60px 90px 80px 100px 90px 80px 1fr;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-5);
+  font-size: var(--font-sm);
+}
+.t-head {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.t-row {
+  border-bottom: 1px solid var(--border-secondary);
+  cursor: pointer;
+}
+.t-row:last-child {
+  border-bottom: none;
+}
+.num {
+  text-align: right;
+}
+.side-pill {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  font-weight: 500;
+}
+.side-pill.up {
+  background: var(--up-soft);
+  color: var(--up);
+}
+.side-pill.down {
+  background: var(--down-soft);
+  color: var(--down);
+}
+.up { color: var(--up); }
+.down { color: var(--down); }
+.flat { color: var(--text-primary); }
+
+.run-table .t-head,
+.run-table .t-row {
+  grid-template-columns: 60px 110px 120px 200px 110px 110px 1fr;
+}
+
+.empty {
+  padding: var(--space-8);
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: var(--font-sm);
+}
+
+@media (max-width: 900px) {
+  .form-row {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 </style>

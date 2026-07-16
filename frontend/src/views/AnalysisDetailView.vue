@@ -33,22 +33,42 @@ const load = async () => {
 
 onMounted(load)
 
-const actionLabel = (a?: string) => {
+const actionMeta = (a?: string) => {
   switch (a) {
-    case 'buy': return '🟢 买入'
-    case 'sell': return '🔴 卖出'
-    case 'hold': return '🟡 持有'
-    case 'watch': return '👀 关注'
-    case 'skip': return '⚪ 跳过'
-    default: return a || '-'
+    case 'buy':
+      return { label: '买入', cls: 'up' }
+    case 'sell':
+      return { label: '卖出', cls: 'down' }
+    case 'hold':
+      return { label: '持有', cls: 'flat' }
+    case 'watch':
+      return { label: '关注', cls: 'flat' }
+    case 'skip':
+      return { label: '跳过', cls: 'flat' }
+    default:
+      return { label: a || '—', cls: 'flat' }
   }
 }
+
+const trendClass = (t?: string): string => {
+  if (t === 'up' || t === 'bull' || t === 'bullish') return 'up'
+  if (t === 'down' || t === 'bear' || t === 'bearish') return 'down'
+  return 'flat'
+}
+
 const trendLabel = (t?: string) => {
   switch (t) {
-    case 'bull': return '看多'
-    case 'bear': return '看空'
-    case 'sideways': return '震荡'
-    default: return t || '-'
+    case 'bull':
+    case 'bullish':
+      return '看多'
+    case 'bear':
+    case 'bearish':
+      return '看空'
+    case 'sideways':
+    case 'flat':
+      return '震荡'
+    default:
+      return t || '—'
   }
 }
 
@@ -58,257 +78,461 @@ const confidencePct = computed(() => {
   return Math.round(c * 100)
 })
 
+const scoreClass = (s: number): string => {
+  if (s >= 70) return 'up'
+  if (s <= 30) return 'down'
+  return 'flat'
+}
+
+const severityClass = (s: number): string => {
+  if (s >= 4) return 'down'  // 高危
+  if (s >= 2) return 'flat'  // 中
+  return 'up'  // 低
+}
+
 const back = () => router.push({ name: 'analyses' })
+
+const fmtTime = (ts?: string) => {
+  if (!ts) return '—'
+  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
+}
 </script>
 
 <template>
-  <div class="analysis-detail" v-loading="loading">
-    <el-page-header @back="back" :icon="undefined">
-      <template #content>
-        <span class="back-text">返回列表</span>
-      </template>
-    </el-page-header>
+  <div class="page">
+    <!-- 顶 bar：返回 + 标题 + 操作 hero -->
+    <header class="topbar">
+      <div class="back-btn" @click="back">
+        <span class="back-icon">←</span>
+        <span>返回</span>
+      </div>
 
-    <template v-if="report">
-      <el-card class="header-card">
-        <div class="header">
-          <div>
-            <h1>{{ report.ts_code }}</h1>
-            <p class="lead">
-              {{ report.as_of ? new Date(report.as_of).toLocaleString('zh-CN') : '-' }}
-              · provider={{ report.provider || '-' }} · model={{ report.model || '-' }}
-            </p>
-          </div>
-          <div class="score-block">
-            <div class="score-num" :class="{
-              success: report.score >= 75,
-              danger: report.score < 45,
-              warning: report.score >= 45 && report.score < 75,
-            }">{{ report.score }}</div>
-            <div class="score-label">评分</div>
-          </div>
-          <div class="meta-block">
-            <el-tag size="large" effect="plain">{{ actionLabel(report.action) }}</el-tag>
-            <el-tag size="large" effect="plain" type="info">{{ trendLabel(report.trend) }}</el-tag>
-            <div class="conf">置信度 {{ confidencePct }}%</div>
+      <div v-if="report" class="hero" :class="scoreClass(report.score)">
+        <div class="hero-score mono">{{ Math.round(report.score) }}</div>
+        <div class="hero-meta">
+          <div class="hero-code">{{ report.ts_code }}</div>
+          <div class="hero-trend" :class="trendClass(report.trend)">
+            {{ trendLabel(report.trend) }}
           </div>
         </div>
-      </el-card>
-
-      <template v-if="report.status === 'failed'">
-        <el-alert type="error" :closable="false" show-icon>
-          <p>分析失败：{{ report.err_message || '未知错误' }}</p>
-        </el-alert>
-      </template>
-
-      <template v-else-if="dashboard">
-        <el-row :gutter="16">
-          <el-col :span="16">
-            <el-card>
-              <template #header>
-                <h3>📋 摘要</h3>
-              </template>
-              <p class="summary">{{ dashboard.summary || '（无摘要）' }}</p>
-
-              <template v-if="dashboard.key_points?.length">
-                <h4>关键点</h4>
-                <ul>
-                  <li v-for="(kp, i) in dashboard.key_points" :key="i">{{ kp }}</li>
-                </ul>
-              </template>
-            </el-card>
-
-            <el-card v-if="dashboard.reasoning">
-              <template #header><h3>🧠 分析推理</h3></template>
-              <pre class="reasoning">{{ dashboard.reasoning }}</pre>
-            </el-card>
-          </el-col>
-
-          <el-col :span="8">
-            <el-card v-if="dashboard.risks?.length">
-              <template #header><h3>⚠️ 风险 ({{ dashboard.risks.length }})</h3></template>
-              <div v-for="(r, i) in dashboard.risks" :key="i" class="risk-item">
-                <div class="risk-head">
-                  <span class="risk-title">{{ r.title }}</span>
-                  <el-rate
-                    :model-value="r.severity"
-                    disabled
-                    :max="5"
-                    :show-text="false"
-                    :show-score="false"
-                  />
-                </div>
-                <div v-if="r.detail" class="risk-detail">{{ r.detail }}</div>
-              </div>
-            </el-card>
-
-            <el-card v-if="dashboard.catalysts?.length">
-              <template #header><h3>✨ 催化 ({{ dashboard.catalysts.length }})</h3></template>
-              <div v-for="(c, i) in dashboard.catalysts" :key="i" class="catalyst-item">
-                <div class="catalyst-head">
-                  <span class="catalyst-title">{{ c.title }}</span>
-                  <el-rate
-                    :model-value="c.magnitude"
-                    disabled
-                    :max="5"
-                    :show-text="false"
-                    :show-score="false"
-                  />
-                </div>
-                <div v-if="c.detail" class="catalyst-detail">{{ c.detail }}</div>
-              </div>
-            </el-card>
-
-            <el-card v-if="dashboard.action_checklist?.length">
-              <template #header><h3>✅ 操作清单</h3></template>
-              <ul class="checklist">
-                <li v-for="(item, i) in dashboard.action_checklist" :key="i">
-                  <el-tag size="small" effect="plain">{{ item.kind }}</el-tag>
-                  <span>{{ item.detail }}</span>
-                  <el-tag size="small" :type="item.priority >= 4 ? 'danger' : 'info'">
-                    P{{ item.priority }}
-                  </el-tag>
-                </li>
-              </ul>
-            </el-card>
-          </el-col>
-        </el-row>
-      </template>
-
-      <el-card>
-        <template #header>
-          <div class="raw-header">
-            <h3>🔧 调试信息</h3>
-            <el-button size="small" @click="showRaw = !showRaw">
-              {{ showRaw ? '隐藏原始' : '显示原始' }}
-            </el-button>
+        <div class="hero-action">
+          <span class="action-badge" :class="actionMeta(report.action).cls">
+            {{ actionMeta(report.action).label }}
+          </span>
+          <div class="hero-conf muted">
+            置信度 <span class="mono">{{ confidencePct }}%</span>
           </div>
-        </template>
-        <div v-if="showRaw">
-          <p>Tokens: {{ report.prompt_tokens }} prompt + {{ report.output_tokens }} output · latency {{ report.latency_ms }}ms</p>
-          <h4>Raw Prompt</h4>
-          <pre class="raw">{{ report.raw_prompt }}</pre>
-          <h4>Raw Response</h4>
-          <pre class="raw">{{ report.raw_response }}</pre>
         </div>
-      </el-card>
+      </div>
+    </header>
+
+    <div v-if="loading" class="empty">加载中…</div>
+
+    <template v-else-if="report">
+      <!-- 摘要 -->
+      <section v-if="dashboard?.summary" class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">摘要</h2>
+        </div>
+        <p class="summary-text">{{ dashboard.summary }}</p>
+      </section>
+
+      <!-- 关键点 -->
+      <section v-if="dashboard?.key_points?.length" class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">关键点</h2>
+          <span class="muted">{{ dashboard.key_points.length }} 条</span>
+        </div>
+        <ol class="point-list">
+          <li v-for="(p, i) in dashboard.key_points" :key="i">{{ p }}</li>
+        </ol>
+      </section>
+
+      <!-- 风险 + 催化剂 双列 -->
+      <section v-if="dashboard?.risks?.length || dashboard?.catalysts?.length" class="grid-2">
+        <div v-if="dashboard.risks?.length" class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">风险</h2>
+            <span class="muted">{{ dashboard.risks.length }} 项</span>
+          </div>
+          <div class="item-list">
+            <div v-for="(r, i) in dashboard.risks" :key="i" class="item" :class="severityClass(r.severity)">
+              <div class="item-bar"></div>
+              <div class="item-body">
+                <div class="item-title">{{ r.title }}</div>
+                <div v-if="r.detail" class="item-detail muted">{{ r.detail }}</div>
+              </div>
+              <div class="item-sev mono">L{{ r.severity }}</div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="dashboard.catalysts?.length" class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">催化剂</h2>
+            <span class="muted">{{ dashboard.catalysts.length }} 项</span>
+          </div>
+          <div class="item-list">
+            <div v-for="(c, i) in dashboard.catalysts" :key="i" class="item up">
+              <div class="item-bar"></div>
+              <div class="item-body">
+                <div class="item-title">{{ c.title }}</div>
+                <div v-if="c.detail" class="item-detail muted">{{ c.detail }}</div>
+              </div>
+              <div class="item-sev mono">M{{ c.magnitude }}</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 行动清单 -->
+      <section v-if="dashboard?.action_checklist?.length" class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">行动清单</h2>
+        </div>
+        <div class="checklist">
+          <div v-for="(c, i) in dashboard.action_checklist" :key="i" class="check-item">
+            <span class="check-priority mono">P{{ c.priority }}</span>
+            <span class="check-kind">{{ c.kind }}</span>
+            <span class="check-detail">{{ c.detail }}</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- reasoning -->
+      <section v-if="dashboard?.reasoning" class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">推理</h2>
+        </div>
+        <p class="reasoning">{{ dashboard.reasoning }}</p>
+      </section>
+
+      <!-- 元数据 -->
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">元数据</h2>
+        </div>
+        <div class="meta-grid">
+          <div class="meta-item">
+            <div class="meta-label">as_of</div>
+            <div class="meta-value mono">{{ fmtTime(report.as_of) }}</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">provider</div>
+            <div class="meta-value">{{ report.provider || '—' }}</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">model</div>
+            <div class="meta-value">{{ report.model || '—' }}</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">latency</div>
+            <div class="meta-value mono">{{ report.latency_ms ?? '—' }}ms</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">tokens</div>
+            <div class="meta-value mono">
+              {{ report.prompt_tokens ?? '—' }} in / {{ report.output_tokens ?? '—' }} out
+            </div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">created_at</div>
+            <div class="meta-value mono">{{ fmtTime(report.created_at) }}</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 原始 JSON -->
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">原始响应</h2>
+          <el-button link size="small" @click="showRaw = !showRaw">
+            {{ showRaw ? '收起' : '展开' }}
+          </el-button>
+        </div>
+        <pre v-if="showRaw" class="raw-json">{{ report.raw_response || report.dashboard }}</pre>
+      </section>
     </template>
-
-    <el-empty v-else-if="!loading" description="未找到该分析报告" />
   </div>
 </template>
 
 <style scoped>
-.analysis-detail {
+.page {
+  padding: var(--space-5) var(--space-6);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
 }
-.back-text {
-  color: var(--el-text-color-regular);
-  font-size: 14px;
-  margin-left: 8px;
-}
-.header {
+
+.topbar {
   display: flex;
   align-items: center;
-  gap: 32px;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
 }
-.header h1 {
-  margin: 0;
-  font-size: 24px;
+.back-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: var(--font-sm);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast);
 }
-.lead {
-  color: var(--el-text-color-secondary);
-  margin-top: 4px;
+.back-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
 }
-.score-block {
-  text-align: center;
+.back-icon {
+  font-size: var(--font-lg);
 }
-.score-num {
+
+.hero {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-3) var(--space-5);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+}
+.hero.up {
+  border-color: var(--up);
+}
+.hero.down {
+  border-color: var(--down);
+}
+.hero-score {
   font-size: 56px;
   font-weight: 700;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
-.score-num.success { color: var(--el-color-success); }
-.score-num.danger { color: var(--el-color-danger); }
-.score-num.warning { color: var(--el-color-warning); }
-.score-label {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-top: 4px;
+.hero.up .hero-score {
+  color: var(--up);
 }
-.meta-block {
+.hero.down .hero-score {
+  color: var(--down);
+}
+.hero-meta {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  align-items: flex-start;
+  gap: 4px;
 }
-.conf {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-top: 4px;
+.hero-code {
+  font-size: var(--font-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
 }
-.summary {
-  font-size: 15px;
-  line-height: 1.6;
-  color: var(--el-text-color-regular);
+.hero-trend {
+  font-size: var(--font-sm);
 }
-.reasoning {
-  white-space: pre-wrap;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  font-size: 14px;
-  line-height: 1.7;
-  background: var(--el-fill-color-light);
-  padding: 12px;
-  border-radius: 4px;
+.hero-trend.up { color: var(--up); }
+.hero-trend.down { color: var(--down); }
+.hero-trend.flat { color: var(--text-secondary); }
+.hero-action {
+  margin-left: auto;
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
 }
-.risk-item, .catalyst-item {
-  padding: 8px 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+.action-badge {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-md);
+  font-weight: 500;
 }
-.risk-item:last-child, .catalyst-item:last-child {
-  border-bottom: none;
+.action-badge.up {
+  background: var(--up-soft);
+  color: var(--up);
 }
-.risk-head, .catalyst-head {
+.action-badge.down {
+  background: var(--down-soft);
+  color: var(--down);
+}
+.action-badge.flat {
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+.hero-conf {
+  font-size: var(--font-sm);
+}
+
+.empty {
+  padding: var(--space-8);
+  text-align: center;
+  color: var(--text-tertiary);
+}
+
+.panel {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
 }
-.risk-detail, .catalyst-detail {
-  margin-top: 4px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-}
-.checklist {
-  list-style: none;
-  padding: 0;
+.panel-title {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text-primary);
   margin: 0;
 }
-.checklist li {
+
+.summary-text,
+.reasoning {
+  padding: var(--space-4) var(--space-5);
+  color: var(--text-primary);
+  line-height: 1.7;
+  font-size: var(--font-md);
+  white-space: pre-wrap;
+  margin: 0;
+}
+
+.point-list {
+  padding: var(--space-3) var(--space-5) var(--space-4) calc(var(--space-5) + 28px);
+  margin: 0;
+  color: var(--text-primary);
+  line-height: 1.7;
+}
+.point-list li {
+  margin-bottom: var(--space-2);
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+@media (max-width: 1024px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.item-list {
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+}
+.item-bar {
+  width: 3px;
+  align-self: stretch;
+  border-radius: 2px;
+  background: var(--text-tertiary);
+}
+.item.up .item-bar { background: var(--up); }
+.item.down .item-bar { background: var(--down); }
+.item-body {
+  flex: 1;
+}
+.item-title {
+  font-size: var(--font-sm);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.item-detail {
+  font-size: var(--font-xs);
+  margin-top: 2px;
+}
+.item-sev {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+  padding: 2px 6px;
+  background: var(--bg-secondary);
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+.checklist {
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.check-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-secondary);
+  font-size: var(--font-sm);
 }
-.checklist li:last-child {
+.check-item:last-child {
   border-bottom: none;
 }
-.raw {
-  white-space: pre-wrap;
-  word-break: break-word;
-  background: var(--el-fill-color-light);
-  padding: 12px;
-  border-radius: 4px;
-  font-size: 12px;
-  max-height: 400px;
-  overflow-y: auto;
+.check-priority {
+  color: var(--brand);
+  font-size: var(--font-xs);
+  font-weight: 500;
+  min-width: 32px;
 }
-.raw-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+.check-kind {
+  color: var(--text-secondary);
+  min-width: 80px;
+}
+.check-detail {
+  color: var(--text-primary);
+}
+
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 1px;
+  background: var(--border-secondary);
+}
+.meta-item {
+  background: var(--bg-secondary);
+  padding: var(--space-3) var(--space-4);
+}
+.meta-label {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 2px;
+}
+.meta-value {
+  font-size: var(--font-sm);
+  color: var(--text-primary);
+}
+
+.raw-json {
+  margin: 0;
+  padding: var(--space-3) var(--space-5);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  line-height: 1.5;
+  max-height: 400px;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 </style>

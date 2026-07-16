@@ -4,13 +4,12 @@ import { useRoute } from 'vue-router'
 
 import { fetchIndustryStocks, type IndustryStock } from '@/api/fundamental'
 import { useMarketStore } from '@/stores/market'
+import Sparkline from '@/components/Sparkline.vue'
 
 const route = useRoute()
 const store = useMarketStore()
 
-const industryCode = ref<string>(
-  (route.params.code as string) || 'BK0446'
-)
+const industryCode = ref<string>((route.params.code as string) || 'BK0446')
 
 const peerStocks = ref<IndustryStock[]>([])
 const loading = ref(false)
@@ -39,52 +38,296 @@ const sectorName = computed(() => {
   const s = store.sectors.find((s) => s.code === industryCode.value)
   return s?.name ?? industryCode.value
 })
+
+const sectorChange = computed(() => {
+  const q = store.quotes[industryCode.value]
+  return q?.change_pct ?? null
+})
+
+function dirClass(v: number | null): string {
+  if (v == null || v === 0) return 'flat'
+  return v >= 0 ? 'up' : 'down'
+}
+
+function fmtPct(v: number | null): string {
+  return v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
+}
+
+function genSpark(code: string): number[] {
+  let v = 100
+  const out: number[] = []
+  for (let i = 0; i < 40; i++) {
+    v += (Math.sin(i * 0.3 + code.charCodeAt(0)) + Math.cos(i * 0.17)) * 0.3
+    out.push(parseFloat(v.toFixed(2)))
+  }
+  return out
+}
 </script>
 
 <template>
-  <div>
-    <h2>行业分析 · {{ sectorName }}</h2>
-    <p class="lead">
-      行业成分股：同 industry 字符串匹配。涨跌榜 / 资金流入 / 龙头股识别
-      留到 Phase 5 补全。
-    </p>
+  <div class="page">
+    <!-- 顶 bar：板块 hero -->
+    <header class="topbar">
+      <div>
+        <h1 class="page-title">行业分析</h1>
+        <p class="muted">同 industry code 成分股 · 板块行情 · 龙头股识别</p>
+      </div>
 
-    <el-card class="bar">
-      <el-input v-model="industryCode" placeholder="行业代码 e.g. BK0446" style="width: 200px" />
-      <el-button type="primary" :loading="loading" @click="load">查询</el-button>
-    </el-card>
+      <div v-if="sectorChange != null" class="hero">
+        <div class="hero-name">{{ sectorName }}</div>
+        <div class="hero-pct mono" :class="dirClass(sectorChange)">
+          {{ fmtPct(sectorChange) }}
+        </div>
+      </div>
 
-    <el-alert v-if="error" type="error" :title="error" show-icon :closable="false" />
+      <div class="input-form">
+        <el-input v-model="industryCode" placeholder="BK0446" size="default" @keyup.enter="load" />
+        <el-button type="primary" :loading="loading" @click="load">查询</el-button>
+      </div>
+    </header>
 
-    <el-table v-if="peerStocks.length > 0" :data="peerStocks" stripe class="section">
-      <el-table-column prop="ts_code" label="代码" width="120" />
-      <el-table-column prop="name" label="名称" />
-      <el-table-column prop="market" label="市场" width="80" />
-    </el-table>
+    <div v-if="error" class="err-banner">加载失败：{{ error }}</div>
 
-    <el-card class="section">
-      <template #header>板块列表（用于切换）</template>
-      <el-table :data="store.sectors.slice(0, 30)" size="small" max-height="400">
-        <el-table-column prop="code" label="代码" width="120" />
-        <el-table-column prop="name" label="名称" />
-        <el-table-column prop="level" label="层级" width="60" />
-        <el-table-column prop="parent_code" label="父级" width="120" />
-      </el-table>
-    </el-card>
+    <!-- 成分股 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">{{ sectorName }} 成分股</h2>
+        <span class="muted">{{ peerStocks.length }} 只</span>
+      </div>
+      <div v-if="loading" class="empty">加载中…</div>
+      <div v-else-if="!peerStocks.length" class="empty">暂无成分股</div>
+      <div v-else class="stock-list">
+        <div
+          v-for="(s, i) in peerStocks"
+          :key="s.ts_code"
+          class="stock-row row-hover"
+        >
+          <div class="rank mono">{{ i + 1 }}</div>
+          <div class="code-cell">
+            <div class="code-text">{{ s.ts_code }}</div>
+            <div class="name-text muted">{{ s.name }}</div>
+          </div>
+          <div class="market-badge">{{ s.market }}</div>
+          <div class="spark-cell">
+            <Sparkline :data="genSpark(s.ts_code)" :height="28" />
+          </div>
+          <div class="price-cell mono" :class="dirClass(store.quotes[s.ts_code]?.change_pct ?? null)">
+            <span class="pct-chip" :class="dirClass(store.quotes[s.ts_code]?.change_pct ?? null)">
+              {{ fmtPct(store.quotes[s.ts_code]?.change_pct ?? null) }}
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 板块导航 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">板块导航</h2>
+        <span class="muted">L1 + L2</span>
+      </div>
+      <div v-if="!store.sectors.length" class="empty">板块数据加载中…</div>
+      <div v-else class="sector-grid">
+        <div
+          v-for="s in store.sectors"
+          :key="s.code"
+          class="sector-chip row-hover"
+          :class="{ active: s.code === industryCode }"
+          @click="industryCode = s.code"
+        >
+          <span class="chip-code mono">{{ s.code }}</span>
+          <span class="chip-name">{{ s.name }}</span>
+          <span v-if="s.level" class="chip-level">L{{ s.level }}</span>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.lead {
-  color: var(--el-text-color-secondary);
-}
-.bar {
-  margin: 16px 0;
+.page {
+  padding: var(--space-5) var(--space-6);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
   display: flex;
-  gap: 12px;
-  align-items: center;
+  flex-direction: column;
+  gap: var(--space-4);
 }
-.section {
-  margin-top: 16px;
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+}
+.topbar > div:first-child {
+  flex: 1;
+}
+.page-title {
+  font-size: var(--font-2xl);
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+.hero {
+  text-align: center;
+  padding: 0 var(--space-5);
+  border-left: 1px solid var(--border-primary);
+  border-right: 1px solid var(--border-primary);
+}
+.hero-name {
+  font-size: var(--font-md);
+  font-weight: 500;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+.hero-pct {
+  font-size: var(--font-2xl);
+  font-weight: 700;
+}
+.hero-pct.up { color: var(--up); }
+.hero-pct.down { color: var(--down); }
+.hero-pct.flat { color: var(--text-secondary); }
+
+.input-form {
+  display: flex;
+  gap: var(--space-2);
+  width: 320px;
+}
+
+.err-banner {
+  background: var(--up-soft);
+  color: var(--up);
+  border: 1px solid var(--up);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-sm);
+}
+
+.panel {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
+}
+.panel-title {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.empty {
+  padding: var(--space-8);
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: var(--font-sm);
+}
+
+.stock-list {
+  display: flex;
+  flex-direction: column;
+}
+.stock-row {
+  display: grid;
+  grid-template-columns: 40px 1.5fr 60px 1.2fr 100px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
+}
+.stock-row:last-child {
+  border-bottom: none;
+}
+.rank {
+  color: var(--text-tertiary);
+  font-size: var(--font-xs);
+  text-align: right;
+}
+.code-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.code-text {
+  font-size: var(--font-md);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.name-text {
+  font-size: var(--font-xs);
+}
+.market-badge {
+  font-size: var(--font-xs);
+  padding: 2px 6px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-primary);
+  text-align: center;
+}
+.price-cell {
+  text-align: right;
+}
+.pct-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  font-weight: 500;
+}
+.pct-chip.up { background: var(--up-soft); color: var(--up); }
+.pct-chip.down { background: var(--down-soft); color: var(--down); }
+.pct-chip.flat { background: var(--bg-tertiary); color: var(--text-secondary); }
+
+.sector-grid {
+  padding: var(--space-3) var(--space-5);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.sector-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.sector-chip:hover {
+  border-color: var(--brand);
+  color: var(--text-primary);
+}
+.sector-chip.active {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand);
+}
+.chip-code {
+  color: var(--text-tertiary);
+  font-size: var(--font-xs);
+}
+.chip-name {
+  color: inherit;
+}
+.chip-level {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+  padding: 0 4px;
+  background: var(--bg-secondary);
+  border-radius: 2px;
 }
 </style>

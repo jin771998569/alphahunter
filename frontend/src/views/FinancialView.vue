@@ -37,155 +37,342 @@ const indicatorRows = computed(() => {
   if (!snapshot.value) return []
   const ind = snapshot.value.indicator
   return [
-    { label: 'ROE', value: ind.roe },
-    { label: 'ROA', value: ind.roa },
-    { label: '毛利率', value: ind.gross_margin },
-    { label: '净利率', value: ind.net_margin },
-    { label: '资产负债率', value: ind.debt_ratio },
-    { label: '流动比率', value: ind.current_ratio },
-    { label: 'PE (TTM)', value: ind.pe_ttm },
-    { label: 'PB', value: ind.pb },
-    { label: 'PS (TTM)', value: ind.ps_ttm },
-    { label: '股息率', value: ind.dividend_yield },
+    { label: 'ROE', value: ind.roe, format: 'pct' },
+    { label: 'ROA', value: ind.roa, format: 'pct' },
+    { label: '毛利率', value: ind.gross_margin, format: 'pct' },
+    { label: '净利率', value: ind.net_margin, format: 'pct' },
+    { label: '资产负债率', value: ind.debt_ratio, format: 'pct' },
+    { label: '流动比率', value: ind.current_ratio, format: 'num' },
+    { label: 'PE (TTM)', value: ind.pe_ttm, format: 'num' },
+    { label: 'PB', value: ind.pb, format: 'num' },
+    { label: 'PS (TTM)', value: ind.ps_ttm, format: 'num' },
+    { label: '股息率', value: ind.dividend_yield, format: 'pct' },
   ]
 })
+
+const historyYoYClass = (v: number | null | undefined) => {
+  if (v == null) return ''
+  if (v > 0) return 'up'
+  if (v < 0) return 'down'
+  return 'flat'
+}
+
+function fmtNum(v: number | null | undefined, digits = 2): string {
+  if (v == null) return '—'
+  if (Math.abs(v) >= 1e8) return `${(v / 1e8).toFixed(2)}亿`
+  if (Math.abs(v) >= 1e4) return `${(v / 1e4).toFixed(2)}万`
+  return v.toFixed(digits)
+}
+function fmtPct(v: number | null | undefined, digits = 2): string {
+  if (v == null) return '—'
+  return v.toFixed(digits)
+}
+function fmtIndicator(row: { value: number | null | undefined; format: string }): string {
+  if (row.value == null) return '—'
+  if (row.format === 'pct') return fmtPct(row.value) + '%'
+  return fmtNum(row.value)
+}
 </script>
 
 <template>
-  <div>
-    <h2>基本面分析</h2>
-    <p class="lead">财务三表 + 关键指标历史。数据源：financial_income / _balance / _cashflow / _indicator 表。</p>
+  <div class="page">
+    <!-- 顶 bar -->
+    <header class="topbar">
+      <div>
+        <h1 class="page-title">基本面分析</h1>
+        <p class="muted">三表 + 关键指标历史 · 同比环比</p>
+      </div>
+      <div class="search">
+        <el-input v-model="tsCode" placeholder="600519.SH" size="default" @keyup.enter="load" />
+        <el-button type="primary" :loading="loading" @click="load">查询</el-button>
+      </div>
+    </header>
 
-    <div class="bar">
-      <el-input v-model="tsCode" placeholder="ts_code e.g. 600519.SH" style="width: 240px" @keyup.enter="load" />
-      <el-button type="primary" :loading="loading" @click="load">查询</el-button>
-    </div>
+    <div v-if="error" class="err-banner">加载失败：{{ error }}</div>
 
-    <el-alert v-if="error" type="error" :title="error" show-icon :closable="false" />
+    <!-- 最新报告期 -->
+    <section v-if="snapshot && snapshot.report_date" class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">最新报告期</h2>
+        <span class="report-badge">{{ snapshot.report_date }}</span>
+      </div>
 
-    <el-card v-if="snapshot && snapshot.report_date" class="section">
-      <template #header>
-        <span>报告期：{{ snapshot.report_date }}</span>
-      </template>
+      <div class="grid-3">
+        <!-- 利润表 -->
+        <div class="section-col">
+          <div class="col-title">利润表</div>
+          <div class="data-list">
+            <div class="data-row">
+              <span>营业总收入</span>
+              <strong class="mono">{{ fmtNum(snapshot.income.total_revenue) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>营业收入</span>
+              <strong class="mono">{{ fmtNum(snapshot.income.revenue) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>营业利润</span>
+              <strong class="mono">{{ fmtNum(snapshot.income.op_profit) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>净利润</span>
+              <strong class="mono">{{ fmtNum(snapshot.income.net_profit) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>归母净利润</span>
+              <strong class="mono">{{ fmtNum(snapshot.income.np_parent) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>EPS</span>
+              <strong class="mono">{{ fmtPct(snapshot.income.eps, 4) }}</strong>
+            </div>
+          </div>
+        </div>
 
-      <el-row :gutter="16">
-        <el-col :span="8">
-          <h4>利润表</h4>
-          <el-descriptions :column="1" size="small">
-            <el-descriptions-item label="营业总收入">
-              {{ snapshot.income.total_revenue ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="营业收入">
-              {{ snapshot.income.revenue ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="营业利润">
-              {{ snapshot.income.op_profit ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="净利润">
-              {{ snapshot.income.net_profit ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="归母净利润">
-              {{ snapshot.income.np_parent ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="EPS">
-              {{ snapshot.income.eps ?? '—' }}
-            </el-descriptions-item>
-          </el-descriptions>
-        </el-col>
+        <!-- 资产负债表 -->
+        <div class="section-col">
+          <div class="col-title">资产负债表</div>
+          <div class="data-list">
+            <div class="data-row">
+              <span>总资产</span>
+              <strong class="mono">{{ fmtNum(snapshot.balance.total_assets) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>总负债</span>
+              <strong class="mono">{{ fmtNum(snapshot.balance.total_liab) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>净资产</span>
+              <strong class="mono">{{ fmtNum(snapshot.balance.total_equity) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>归母权益</span>
+              <strong class="mono">{{ fmtNum(snapshot.balance.equity_parent) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>资产负债率</span>
+              <strong class="mono">{{ fmtPct(snapshot.balance.debt_ratio) }}%</strong>
+            </div>
+          </div>
+        </div>
 
-        <el-col :span="8">
-          <h4>资产负债表</h4>
-          <el-descriptions :column="1" size="small">
-            <el-descriptions-item label="总资产">
-              {{ snapshot.balance.total_assets ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="总负债">
-              {{ snapshot.balance.total_liab ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="净资产">
-              {{ snapshot.balance.total_equity ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="归母权益">
-              {{ snapshot.balance.equity_parent ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="资产负债率">
-              {{ snapshot.balance.debt_ratio ?? '—' }}
-            </el-descriptions-item>
-          </el-descriptions>
-        </el-col>
+        <!-- 现金流量 + 关键指标 -->
+        <div class="section-col">
+          <div class="col-title">现金流量表</div>
+          <div class="data-list">
+            <div class="data-row">
+              <span>经营现金流</span>
+              <strong class="mono">{{ fmtNum(snapshot.cashflow.cfo) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>投资现金流</span>
+              <strong class="mono">{{ fmtNum(snapshot.cashflow.cfi) }}</strong>
+            </div>
+            <div class="data-row">
+              <span>筹资现金流</span>
+              <strong class="mono">{{ fmtNum(snapshot.cashflow.cff) }}</strong>
+            </div>
+          </div>
+          <div class="col-title second">关键指标</div>
+          <div class="data-list">
+            <div v-for="row in indicatorRows" :key="row.label" class="data-row">
+              <span>{{ row.label }}</span>
+              <strong class="mono">{{ fmtIndicator(row) }}</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
 
-        <el-col :span="8">
-          <h4>现金流量表</h4>
-          <el-descriptions :column="1" size="small">
-            <el-descriptions-item label="经营现金流">
-              {{ snapshot.cashflow.cfo ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="投资现金流">
-              {{ snapshot.cashflow.cfi ?? '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="筹资现金流">
-              {{ snapshot.cashflow.cff ?? '—' }}
-            </el-descriptions-item>
-          </el-descriptions>
-
-          <h4>关键指标</h4>
-          <el-table :data="indicatorRows" size="small" :show-header="false">
-            <el-table-column prop="label" width="120" />
-            <el-table-column prop="value">
-              <template #default="{ row }">
-                {{ row.value ?? '—' }}
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-col>
-      </el-row>
-    </el-card>
-
-    <el-card v-if="history.length > 0" class="section">
-      <template #header>利润表历史（最近 {{ history.length }} 期）</template>
-      <el-table :data="history" size="small" stripe>
-        <el-table-column prop="report_date" label="报告期" width="120" />
-        <el-table-column label="营业总收入" width="130">
-          <template #default="{ row }">{{ row.total_revenue ?? '—' }}</template>
-        </el-table-column>
-        <el-table-column label="净利润" width="130">
-          <template #default="{ row }">{{ row.net_profit ?? '—' }}</template>
-        </el-table-column>
-        <el-table-column label="归母净利润" width="130">
-          <template #default="{ row }">{{ row.np_parent ?? '—' }}</template>
-        </el-table-column>
-        <el-table-column label="归母同比%" width="120">
-          <template #default="{ row }">
-            <span v-if="row.np_parent_yoy != null" :style="{ color: (row.np_parent_yoy as number) >= 0 ? '#f56c6c' : '#67c23a' }">
-              {{ (row.np_parent_yoy as number).toFixed(2) }}%
+    <!-- 利润表历史 -->
+    <section v-if="history.length > 0" class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">利润表历史</h2>
+        <span class="muted">最近 {{ history.length }} 期</span>
+      </div>
+      <div class="table">
+        <div class="t-head">
+          <div>报告期</div>
+          <div class="num">营业总收入</div>
+          <div class="num">净利润</div>
+          <div class="num">归母净利润</div>
+          <div class="num">归母同比%</div>
+          <div class="num">EPS</div>
+        </div>
+        <div v-for="h in history" :key="h.report_date" class="t-row row-hover">
+          <div class="mono">{{ h.report_date }}</div>
+          <div class="num mono">{{ fmtNum(h.total_revenue) }}</div>
+          <div class="num mono">{{ fmtNum(h.net_profit) }}</div>
+          <div class="num mono">{{ fmtNum(h.np_parent) }}</div>
+          <div class="num">
+            <span v-if="h.np_parent_yoy != null" class="pct-chip" :class="historyYoYClass(h.np_parent_yoy)">
+              {{ h.np_parent_yoy >= 0 ? '+' : '' }}{{ h.np_parent_yoy.toFixed(2) }}%
             </span>
-            <span v-else>—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="EPS" width="100">
-          <template #default="{ row }">{{ row.eps ?? '—' }}</template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+            <span v-else class="muted">—</span>
+          </div>
+          <div class="num mono">{{ h.eps != null ? h.eps.toFixed(4) : '—' }}</div>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.lead {
-  color: var(--el-text-color-secondary);
-}
-.bar {
+.page {
+  padding: var(--space-5) var(--space-6);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
   display: flex;
-  gap: 12px;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.topbar {
+  display: flex;
   align-items: center;
-  margin: 16px 0;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
 }
-.section {
-  margin-top: 16px;
+.topbar > div:first-child {
+  flex: 1;
 }
-h4 {
-  margin: 0 0 8px 0;
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
+.page-title {
+  font-size: var(--font-2xl);
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+.search {
+  display: flex;
+  gap: var(--space-2);
+  width: 320px;
+}
+
+.err-banner {
+  background: var(--up-soft);
+  color: var(--up);
+  border: 1px solid var(--up);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-sm);
+}
+
+.panel {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-secondary);
+}
+.panel-title {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+.report-badge {
+  font-family: var(--font-mono);
+  font-size: var(--font-sm);
+  padding: 4px 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1px;
+  background: var(--border-secondary);
+}
+.section-col {
+  background: var(--bg-secondary);
+  padding: var(--space-4);
+}
+.col-title {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-secondary);
+}
+.col-title.second {
+  margin-top: var(--space-4);
+}
+.data-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.data-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--space-2) 0;
+  font-size: var(--font-sm);
+}
+.data-row span {
+  color: var(--text-secondary);
+}
+.data-row strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.table {
+  display: flex;
+  flex-direction: column;
+}
+.t-head,
+.t-row {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1.2fr 1.2fr 120px 100px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  font-size: var(--font-sm);
+}
+.t-head {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.t-row {
+  border-bottom: 1px solid var(--border-secondary);
+}
+.t-row:last-child {
+  border-bottom: none;
+}
+.num {
+  text-align: right;
+}
+.pct-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  font-weight: 500;
+}
+.pct-chip.up { background: var(--up-soft); color: var(--up); }
+.pct-chip.down { background: var(--down-soft); color: var(--down); }
+.pct-chip.flat { background: var(--bg-tertiary); color: var(--text-secondary); }
+
+@media (max-width: 1024px) {
+  .grid-3 {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
