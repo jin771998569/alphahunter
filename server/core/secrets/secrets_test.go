@@ -119,13 +119,13 @@ func TestResolveAll_MissingFileDoesNotPanic(t *testing.T) {
 func TestResolveAll_MultipleSecretsAtOnce(t *testing.T) {
 	dir := t.TempDir()
 	paths := map[string]string{
-		"MYSQL_ROOT_PASSWORD": filepath.Join(dir, "mysql_root"),
-		"MYSQL_PASSWORD":      filepath.Join(dir, "mysql_user"),
+		"MYSQL_ROOT_PASSWORD":    filepath.Join(dir, "mysql_root"),
+		"MYSQL_PASSWORD":         filepath.Join(dir, "mysql_user"),
 		"GRAFANA_ADMIN_PASSWORD": filepath.Join(dir, "grafana"),
 	}
 	contents := map[string]string{
-		"MYSQL_ROOT_PASSWORD": "rootpass",
-		"MYSQL_PASSWORD":      "userpass",
+		"MYSQL_ROOT_PASSWORD":    "rootpass",
+		"MYSQL_PASSWORD":         "userpass",
 		"GRAFANA_ADMIN_PASSWORD": "grafanapass",
 	}
 	for k, p := range paths {

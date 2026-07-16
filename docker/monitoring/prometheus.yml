@@ -3,6 +3,12 @@
 # G13.8 之后 prometheus 跟 backend 都在 alpha-net 里，
 # target 写 docker service name "backend:8888" 即可。
 # 不再需要 host.docker.internal 绕路。
+#
+# G13.9.5：监控升级
+# - remote_write 段默认注释（prometheus 自己不展开 ${VAR}，需要 envsubst 或手动编辑）
+#   启用方法见 docker/monitoring/README.md
+# - 加 service.yml rule 文件（G13.9.5 新增）：service up + health check
+# - retention 拉到 30d（默认）；命令在 docker-compose.yml
 
 global:
   scrape_interval: 5s
@@ -10,6 +16,34 @@ global:
   external_labels:
     monitor: alphahunter-local
     env: local
+
+# G13.9.5：remote_write（条件启用，**默认关闭**）
+# 启用方法（按需选一种）：
+#
+# 方法 A：直接编辑本文件
+#   1. 取消下面 remote_write 块的注释
+#   2. 把 url / basic_auth 改成实际值
+#   3. docker compose restart prometheus
+#
+# 方法 B：用 envsubst 模板化（适合 CI/CD 多环境部署）
+#   1. 把本文件重命名 prometheus.template.yml
+#   2. 创建一个 prometheus.yml 用 envsubst 引用 template
+#      （参考 docker/monitoring/entrypoint.sh）
+#   3. PROMETHEUS_REMOTE_WRITE_URL 等 env vars 在 .env 维护
+#
+# 适合场景：
+#   - 长期存储：Grafana Cloud / Mimir / Cortex 等
+#   - 跨集群聚合：每个 pod 写到同一个 endpoint
+#
+# remote_write:
+#   - url: https://prometheus-prod-01-eu-west-0.grafana.net/api/prom/push
+#     basic_auth:
+#       username: "12345"
+#       password: "glc_xxx"
+#     queue_config:
+#       capacity: 10000
+#       max_samples_per_send: 2000
+#       batch_send_deadline: 5s
 
 scrape_configs:
   - job_name: alphahunter-go
@@ -33,6 +67,22 @@ scrape_configs:
       - targets:
           - localhost:9090
 
+  # G13.9.5：service 自身健康监控
+  # backend 自带 /health endpoint，prometheus 周期性 GET 这个 endpoint
+  # 成功返回 200 → up=1；失败（容器挂 / 健康检查失败）→ up=0
+  # alert rule 配合 alerts/service.yml 用 up==0 触发 ServiceDown 告警
+  - job_name: services-readiness
+    metrics_path: /health
+    scheme: http
+    scrape_interval: 15s  # 比 /metrics 慢（健康检查不需高频）
+    scrape_timeout: 5s
+    static_configs:
+      - targets:
+          - backend:8888
+        labels:
+          service: alphahunter
+          component: backend
+
 # Alertmanager 接入（G13.7）
 # 同 compose 网络里 DNS 名 "alertmanager"，9094 是 Alertmanager 默认 API 端口
 alerting:
@@ -41,7 +91,8 @@ alerting:
         - targets:
             - alertmanager:9094
 
-# 告警规则文件（G13.7，4 份共 16 条规则）
+# 告警规则文件（G13.7 + G13.9.5 补全）
 # /etc/prometheus/rules/ 在 docker-compose.yml 里 mount 进去
+# 共 5 份：database / feature / http / jobs / service
 rule_files:
   - /etc/prometheus/rules/*.yml

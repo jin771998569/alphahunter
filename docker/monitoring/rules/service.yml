@@ -1,0 +1,82 @@
+# Service / container 告警（G13.9.5 监控升级）
+#
+# 关键 metric：
+# - up{job="services-readiness"}（1 = 200 OK，0 = 失败）
+# - up == 0 持续 1m → ServiceDown
+#
+# 配合 alertmanager.yml 的 inhibit_rules：
+# - ServiceDown 抑制 severity=critical 的子组件告警
+# - ServiceDown 抑制 JobStale / HTTPP95High / DBPoolSaturation / LLMFailureRateHigh / ForecastBatchStalled
+#   （避免"服务整个挂了"和"子组件失败"同时刷屏）
+#
+# 注意：up 指标是 prometheus scrape 的副作用
+#   - backend:8888/health 200 → up=1
+#   - 容器挂了 / 网络断 / health check 失败 → up=0
+# 这是"基础设施层"信号，比业务 metric（job_consecutive_failures / 5xx ratio）
+# 更早暴露问题。
+
+groups:
+  - name: service.alerts
+    interval: 15s
+    rules:
+      # critical: backend 健康检查失败
+      - alert: ServiceDown
+        expr: up{job="services-readiness"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: infrastructure
+        annotations:
+          summary: "alphahunter {{ $labels.service }} 健康检查失败"
+          description: |
+            服务 {{ $labels.service }} ({{ $labels.instance }}) 连续 1m 不可达
+            可能：进程 panic / OOM / 端口未起 / 容器重启
+            `docker compose ps backend` 看容器状态
+            `docker compose logs --tail=200 backend` 看 panic
+
+      # warning: scrape 连续失败（不一定是服务挂，可能是 prom 跟服务间网络抖）
+      - alert: PrometheusScrapeFailing
+        expr: up{job="alphahunter-go"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          component: prometheus
+        annotations:
+          summary: "prometheus scrape backend /metrics 失败 2m"
+          description: |
+            instance={{ $labels.instance }} scrape 连续失败
+            注意：跟 ServiceDown 不一样——可能是 prom 自己的网络问题
+            而不是 backend 真的挂了（backend 自身 /health 可能还 200）
+            `curl http://backend:8888/metrics` 验证
+
+      # critical: prometheus 自身挂了（scrape 自己失败）
+      - alert: PrometheusDown
+        expr: absent(up{job="prometheus-self"})
+        for: 2m
+        labels:
+          severity: critical
+          component: monitoring
+        annotations:
+          summary: "prometheus 自身不可达 2m"
+          description: |
+            prometheus 自监控 job 缺失
+            几乎肯定是 prometheus 容器挂了
+            `docker compose restart prometheus`
+
+      # warning: 远程写积压（remote_write 启用时）
+      # prometheus 暴露 prometheus_remote_storage_* 系列 metric
+      # high_pending_samples 持续高 → 远程写端跟不上
+      - alert: RemoteWriteBacklog
+        expr: prometheus_remote_storage_high_water_mark > 1000000
+        for: 10m
+        labels:
+          severity: warning
+          component: prometheus
+        annotations:
+          summary: "prometheus 远程写积压 > 1M samples (持续 10m)"
+          description: |
+            high_water_mark = {{ $value }}
+            远程写端（Grafana Cloud / Mimir / Thanos）跟不上
+            或本地 prometheus 抓取速率太高
+            看 remote_write queue_config + 远程端 metric
+            （注：仅在 remote_write 启用时才有此 metric，metric 缺失不触发）

@@ -53,9 +53,9 @@ http://localhost:3000/dashboards —— 左侧 "Alphahunter" 文件夹下应该�
 2. 检查 dashboard JSON：`ls docker/monitoring/grafana/dashboards/`
 3. 看 Grafana 容器日志：`docker compose logs grafana | grep -i provision`
 
-## 告警（G13.7）
+## 告警（G13.7 + G13.9.5 补全）
 
-监控栈自带 Alertmanager + 16 条告警规则，文件：
+监控栈自带 Alertmanager + **20 条告警规则**（G13.9.5 加 4 条 service 告警）：
 
 ```
 docker/monitoring/
@@ -64,7 +64,8 @@ docker/monitoring/
 │   ├── http.yml              # HTTP / Gin 流量（4 条）
 │   ├── database.yml          # DB pool / Redis pool（3 条）
 │   ├── jobs.yml              # Cron job 状态（4 条）
-│   └── feature.yml           # WS / LLM / Forecast（5 条）
+│   ├── feature.yml           # WS / LLM / Forecast（5 条）
+│   └── service.yml           # G13.9.5 新增：service up + scrape + remote_write（4 条）
 ```
 
 ### 启用 webhook 通知
@@ -119,10 +120,14 @@ docker compose up -d alertmanager
 | `LLMLatencyHigh` | critical | G13.6.4b | p95 > 30s 持续 5m |
 | `ForecastBatchStalled` | warning | G13.6.4c | batches 在跑但 processed = 0 持续 10m |
 | `ForecastErrorRateHigh` | warning | G13.6.4c | error / total > 10% 持续 10m |
+| `ServiceDown` | critical | G13.9.5 | backend /health 1m 不可达 |
+| `PrometheusScrapeFailing` | warning | G13.9.5 | prometheus 抓 backend /metrics 失败 2m |
+| `PrometheusDown` | critical | G13.9.5 | prometheus 自监控 job 缺失 2m |
+| `RemoteWriteBacklog` | warning | G13.9.5 | remote_write high_water_mark > 1M 持续 10m（仅启用 remote_write 时） |
 
 ### 验证告警在跑
 
-http://localhost:9090/alerts —— 16 条规则应该全部 `INACTIVE`（没触发）但出现在列表里。
+http://localhost:9090/alerts —— 20 条规则应该全部 `INACTIVE`（没触发）但出现在列表里。
 
 想故意触发看通知：
 ```bash
@@ -132,6 +137,40 @@ for i in {1..50}; do curl -s http://localhost:8888/this-route-does-not-exist; do
 ```
 
 http://localhost:9093 —— Alertmanager UI 看 active alerts / silenced / inhibit 状态。
+
+## 远程写（remote_write，G13.9.5）
+
+G13.9.5 加了 `remote_write` 段（**默认注释关闭**）支持把数据发到
+Grafana Cloud / Mimir / Thanos / Cortex 等长期存储。
+
+**启用方法**（两种，按需选）：
+
+### 方法 A：直接编辑 `prometheus.yml`
+
+1. 打开 `docker/monitoring/prometheus.yml`，找到 `remote_write:` 段
+2. 取消注释 + 填 url / basic_auth
+3. `docker compose restart prometheus`
+
+### 方法 B：用 envsubst 模板化（CI/CD 多环境部署）
+
+1. `cp docker/monitoring/prometheus.yml docker/monitoring/prometheus.template.yml`
+2. 用 `envsubst` 在容器启动时替换 `${PROMETHEUS_REMOTE_WRITE_URL}` 等
+3. 在 docker-compose.yml 把 prometheus entrypoint 改成：
+   ```yaml
+   command:
+     - /bin/sh
+     - -c
+     - |
+       envsubst < /etc/prometheus/prometheus.template.yml > /etc/prometheus/prometheus.yml
+       exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml ...
+   ```
+4. `.env` 维护 `PROMETHEUS_REMOTE_WRITE_URL` 等变量
+
+**注意**：本地 TSDB **仍保留**（Grafana / Alertmanager / 短期查询都用本地）。
+remote_write 是双写 + 长期归档。
+
+`PROMETHEUS_RETENTION` 控制本地 TSDB 保留时长（默认 30d，超过自动删除）。
+remote_write 端用云厂商的 retention（通常 13+ 月）。
 
 ### 改告警规则
 
