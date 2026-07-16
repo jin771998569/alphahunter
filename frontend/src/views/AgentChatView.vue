@@ -18,7 +18,6 @@ const inputText = ref<string>('')
 const loading = ref(false)
 const chatScrollRef = ref<HTMLDivElement | null>(null)
 
-// Default starter message to help users kick off.
 const STARTER_PROMPTS: Record<string, string> = {
   ma_cross: '请帮我看一下当前均线状态，有没有金叉或死叉信号？',
   chan: '帮我分析一下最近的笔和线段结构，有没有买卖点？',
@@ -64,7 +63,6 @@ const send = async () => {
     ElMessage.warning('请选择策略')
     return
   }
-  // Push the user message optimistically so the UI feels responsive.
   messages.value.push({ role: 'user', content: text })
   inputText.value = ''
   await scrollToBottom()
@@ -77,14 +75,12 @@ const send = async () => {
       conversation_id: currentConvId.value || undefined,
     })
     currentConvId.value = resp.conversation_id
-    // Parse messages back from server to keep our local view in sync.
     messages.value = parseMessages(
       JSON.stringify(resp.messages.length ? resp.messages : [
         ...messages.value,
         { role: 'assistant', content: resp.reply },
       ])
     )
-    // If server didn't echo a clean history, append the reply directly.
     const hasAssistant = messages.value.some(m => m.role === 'assistant' && m.content === resp.reply)
     if (!hasAssistant) {
       messages.value.push({ role: 'assistant', content: resp.reply })
@@ -111,56 +107,42 @@ const fillStarter = () => {
 }
 
 const onStrategyChange = () => {
-  // Switching strategy starts a new conversation so the system-prompt
-  // context (which is per-conversation) matches.
   reset()
 }
 </script>
 
 <template>
-  <div class="agent-chat-view">
-    <header class="page-header">
+  <div class="page">
+    <!-- 顶 bar：标题 + 股票 + 策略 -->
+    <header class="topbar">
       <div>
-        <h2>💬 Agent 策略问股</h2>
-        <p class="lead">基于 LLM 的多轮投研对话；选策略 → 提问题 → 持续追问。</p>
+        <h1 class="page-title">Agent 策略问股</h1>
+        <p class="muted">多轮投研对话 · LLM 驱动 · 6 策略模板</p>
+      </div>
+      <div class="config-form">
+        <el-input v-model="tsCode" placeholder="600519.SH" size="default" class="ts-input" />
+        <el-select v-model="selectedStrategy" @change="onStrategyChange" class="strategy-select">
+          <el-option
+            v-for="s in strategies"
+            :key="s.name"
+            :label="s.name"
+            :value="s.name"
+          />
+        </el-select>
       </div>
       <el-button @click="reset">新建会话</el-button>
     </header>
 
-    <el-card class="config-card">
-      <el-form :inline="true">
-        <el-form-item label="股票代码">
-          <el-input
-            v-model="tsCode"
-            placeholder="600519.SH"
-            style="width: 140px"
-          />
-        </el-form-item>
-        <el-form-item label="策略">
-          <el-select
-            v-model="selectedStrategy"
-            @change="onStrategyChange"
-            style="width: 200px"
-          >
-            <el-option
-              v-for="s in strategies"
-              :key="s.name"
-              :label="s.name"
-              :value="s.name"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button size="small" @click="fillStarter">填充示例问题</el-button>
-        </el-form-item>
-      </el-form>
-      <p class="strategy-desc">{{ selectedStrategyDesc }}</p>
-    </el-card>
+    <p v-if="selectedStrategyDesc" class="strategy-hint muted">
+      {{ selectedStrategyDesc }}
+    </p>
 
-    <el-card class="chat-card">
+    <!-- 对话区 -->
+    <section class="chat-panel">
       <div ref="chatScrollRef" class="chat-scroll" v-loading="loading">
         <div v-if="messages.length === 0" class="empty-hint">
-          <el-empty description="开始提问，或点上方「填充示例问题」" />
+          <div class="empty-icon">💬</div>
+          <div class="empty-text">开始提问，或点下方填示例问题</div>
         </div>
         <div
           v-for="(m, i) in messages"
@@ -168,10 +150,12 @@ const onStrategyChange = () => {
           class="bubble"
           :class="m.role === 'user' ? 'bubble-user' : 'bubble-assistant'"
         >
-          <div class="bubble-role">
-            {{ m.role === 'user' ? '你' : 'Agent' }}
+          <div class="bubble-avatar">
+            {{ m.role === 'user' ? '我' : 'AI' }}
           </div>
-          <div class="bubble-content">{{ m.content }}</div>
+          <div class="bubble-body">
+            <div class="bubble-content">{{ m.content }}</div>
+          </div>
         </div>
       </div>
 
@@ -185,101 +169,172 @@ const onStrategyChange = () => {
           @keydown.enter.exact.prevent="send"
         />
         <div class="composer-actions">
-          <span class="hint">
-            会话 ID: {{ currentConvId || '（新）' }} · 策略: {{ selectedStrategy }}
+          <span class="muted hint">
+            会话 #{{ currentConvId || '新' }} · 策略 {{ selectedStrategy }}
           </span>
-          <el-button type="primary" :loading="loading" @click="send">发送</el-button>
+          <div class="composer-buttons">
+            <el-button @click="fillStarter" :disabled="loading">示例问题</el-button>
+            <el-button type="primary" :loading="loading" @click="send">发送</el-button>
+          </div>
         </div>
       </div>
-    </el-card>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.agent-chat-view {
+.page {
+  padding: var(--space-5) var(--space-6);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  height: calc(100vh - 120px);
+  gap: var(--space-3);
+  height: calc(100vh - var(--header-height) - var(--space-6));
 }
-.page-header {
+
+.topbar {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
 }
-.lead {
-  color: var(--el-text-color-secondary);
-  margin-top: 4px;
+.topbar > div:first-child {
+  flex: 1;
 }
-.config-card .el-form-item {
-  margin-bottom: 0;
+.page-title {
+  font-size: var(--font-xl);
+  font-weight: 600;
+  margin: 0 0 2px;
 }
-.strategy-desc {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-top: 4px;
-  padding-left: 4px;
+.config-form {
+  display: flex;
+  gap: var(--space-2);
 }
-.chat-card {
+.ts-input {
+  width: 140px;
+}
+.strategy-select {
+  width: 180px;
+}
+
+.strategy-hint {
+  margin: 0;
+  padding: 0 var(--space-2);
+  font-size: var(--font-sm);
+}
+
+.chat-panel {
   flex: 1;
   display: flex;
   flex-direction: column;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
   overflow: hidden;
+  min-height: 0;
 }
 .chat-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 16px;
-  min-height: 320px;
-  max-height: calc(100vh - 480px);
-  background: var(--el-fill-color-blank);
+  padding: var(--space-4) var(--space-5);
+  min-height: 0;
 }
 .empty-hint {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   height: 100%;
+  color: var(--text-tertiary);
+  gap: var(--space-3);
 }
+.empty-icon {
+  font-size: 48px;
+  opacity: 0.5;
+}
+.empty-text {
+  font-size: var(--font-sm);
+}
+
 .bubble {
-  margin-bottom: 12px;
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
   max-width: 80%;
-  padding: 10px 14px;
-  border-radius: 8px;
-  line-height: 1.6;
-  word-break: break-word;
-  white-space: pre-wrap;
 }
 .bubble-user {
-  background: var(--el-color-primary-light-9);
   margin-left: auto;
-  border: 1px solid var(--el-color-primary-light-7);
+  flex-direction: row-reverse;
 }
 .bubble-assistant {
-  background: var(--el-fill-color-light);
   margin-right: auto;
-  border: 1px solid var(--el-border-color-lighter);
 }
-.bubble-role {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
-  margin-bottom: 4px;
+.bubble-avatar {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+}
+.bubble-user .bubble-avatar {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand);
+}
+.bubble-assistant .bubble-avatar {
+  background: var(--up-soft);
+  border-color: var(--up);
+  color: var(--up);
+}
+.bubble-body {
+  flex: 1;
+  min-width: 0;
 }
 .bubble-content {
-  font-size: 14px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  line-height: 1.7;
+  font-size: var(--font-sm);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
+.bubble-user .bubble-content {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--text-primary);
+}
+
 .composer {
-  border-top: 1px solid var(--el-border-color-lighter);
-  padding: 12px;
-  background: var(--el-bg-color);
+  border-top: 1px solid var(--border-secondary);
+  padding: var(--space-3) var(--space-5);
+  background: var(--bg-secondary);
 }
 .composer-actions {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: 8px;
+  margin-top: var(--space-2);
+  gap: var(--space-3);
+}
+.composer-buttons {
+  display: flex;
+  gap: var(--space-2);
 }
 .hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  font-size: var(--font-xs);
 }
 </style>
