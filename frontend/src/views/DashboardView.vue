@@ -10,8 +10,7 @@ const newCode = ref('')
 onMounted(async () => {
   await Promise.all([store.loadIndices(), store.loadSectors(2)])
   store.setWatchCodes(['600519.SH', '000001.SZ', '000300.SH', 'BK0481', '00700.HK'])
-  await store.refreshRealtime()
-  generateSparkData()
+  await Promise.all([store.refreshRealtime(), loadAllSparklines()])
 })
 
 interface Row {
@@ -22,35 +21,15 @@ interface Row {
   spark: number[]
 }
 
-const sparkMap = ref<Record<string, number[]>>({})
-
-function generateSparkline(seed: number): number[] {
-  // dev 占位 sparkline：60 个点随机游走
-  const out: number[] = []
-  let v = 100 + (seed % 13) * 0.3
-  for (let i = 0; i < 60; i++) {
-    v += (Math.sin(i * 0.3 + seed) + Math.cos(i * 0.17)) * 0.4
-    out.push(parseFloat(v.toFixed(2)))
-  }
-  return out
-}
-
-function generateSparkData() {
-  const m: Record<string, number[]> = {}
-  for (const r of quoteRows.value) {
-    m[r.code] = generateSparkline(r.code.charCodeAt(0) + r.code.length)
-  }
-  for (const idx of store.indices) {
-    if (!m[idx.ts_code]) {
-      m[idx.ts_code] = generateSparkline(idx.ts_code.charCodeAt(0) + idx.ts_code.length * 3)
-    }
-  }
-  for (const sec of store.sectors) {
-    if (!m[sec.code]) {
-      m[sec.code] = generateSparkline(sec.code.charCodeAt(0) + sec.code.length * 7)
-    }
-  }
-  sparkMap.value = m
+/** 收集 hero / watch / sectors 全部 tsCode，一次性批量拉 sparkline
+ *  store.loadSparklines 内部 dedup + cache，避免重复 fetch
+ */
+async function loadAllSparklines() {
+  const codes = new Set<string>()
+  for (const c of store.watchCodes) codes.add(c)
+  for (const idx of store.indices.slice(0, 8)) codes.add(idx.ts_code)
+  for (const sec of store.sectors.slice(0, 8)) codes.add(sec.code)
+  await store.loadSparklines([...codes])
 }
 
 const quoteRows = computed<Row[]>(() => {
@@ -63,7 +42,7 @@ const quoteRows = computed<Row[]>(() => {
       name: idx?.name ?? sec?.name ?? code,
       price: q?.price ?? null,
       changePct: q?.change_pct ?? null,
-      spark: sparkMap.value[code] ?? [],
+      spark: store.sparklines[code] ?? [],
     }
   })
 })
@@ -88,18 +67,15 @@ function addCode() {
   if (store.watchCodes.includes(code)) return
   store.setWatchCodes([...store.watchCodes, code])
   newCode.value = ''
-  void store.refreshRealtime()
-  generateSparkData()
+  void Promise.all([store.refreshRealtime(), store.loadSparklines([code])])
 }
 
 function removeCode(code: string) {
   store.setWatchCodes(store.watchCodes.filter((c) => c !== code))
-  sparkMap.value = { ...sparkMap.value }
 }
 
 async function refresh() {
-  await store.refreshRealtime()
-  generateSparkData()
+  await Promise.all([store.refreshRealtime(), loadAllSparklines()])
 }
 
 function toNumber(v: unknown): number | null {
@@ -152,7 +128,7 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
         </div>
         <div class="hero-spark">
           <Sparkline
-            :data="sparkMap[heroIndex.ts_code] ?? generateSparkline(heroIndex.ts_code.charCodeAt(0))"
+            :data="store.sparklines[heroIndex.ts_code] ?? []"
             :height="56"
           />
         </div>
@@ -248,7 +224,7 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
             </div>
             <div class="idx-spark">
               <Sparkline
-                :data="sparkMap[sec.code] ?? generateSparkline(sec.code.charCodeAt(0) + sec.code.length * 7)"
+                :data="store.sparklines[sec.code] ?? []"
                 :height="32"
               />
             </div>

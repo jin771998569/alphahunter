@@ -21,6 +21,8 @@ async function load() {
   try {
     const resp = await fetchIndustryStocks(industryCode.value, 50)
     peerStocks.value = resp.items
+    // G15.2：成分股列表变了，触发 sparkline 真实数据加载
+    await store.loadSparklines(resp.items.map((s) => s.ts_code))
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -32,6 +34,8 @@ watch(industryCode, load)
 onMounted(async () => {
   await store.loadSectors(2)
   await load()
+  // G15.2：拉完行业成分股后，批量拉 sparkline 真实数据
+  await store.loadSparklines(peerStocks.value.map((s) => s.ts_code))
 })
 
 const sectorName = computed(() => {
@@ -51,16 +55,6 @@ function dirClass(v: number | null): string {
 
 function fmtPct(v: number | null): string {
   return v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
-}
-
-function genSpark(code: string): number[] {
-  let v = 100
-  const out: number[] = []
-  for (let i = 0; i < 40; i++) {
-    v += (Math.sin(i * 0.3 + code.charCodeAt(0)) + Math.cos(i * 0.17)) * 0.3
-    out.push(parseFloat(v.toFixed(2)))
-  }
-  return out
 }
 </script>
 
@@ -109,7 +103,7 @@ function genSpark(code: string): number[] {
           </div>
           <div class="market-badge">{{ s.market }}</div>
           <div class="spark-cell">
-            <Sparkline :data="genSpark(s.ts_code)" :height="28" />
+            <Sparkline :data="store.sparklines[s.ts_code] ?? []" :height="28" />
           </div>
           <div class="price-cell mono" :class="dirClass(store.quotes[s.ts_code]?.change_pct ?? null)">
             <span class="pct-chip" :class="dirClass(store.quotes[s.ts_code]?.change_pct ?? null)">

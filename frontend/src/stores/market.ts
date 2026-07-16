@@ -9,8 +9,9 @@ import {
   fetchRealtime,
   fetchSectors,
 } from '@/api/market'
+import { fetchSparkline, generateDevSparkline } from '@/api/sparkline'
 
-/** 行情 store：指数 / 板块 / 自选股实时报价。 */
+/** 行情 store：指数 / 板块 / 自选股实时报价 + sparkline K线数据。 */
 export const useMarketStore = defineStore('market', () => {
   const indices = ref<IndexInfo[]>([])
   const sectors = ref<IndustryInfo[]>([])
@@ -19,6 +20,14 @@ export const useMarketStore = defineStore('market', () => {
   const quotesUpdatedAt = ref<number>(0)
   const loading = ref<boolean>(false)
   const error = ref<string | null>(null)
+
+  /** sparkline 数据：tsCode → close price 数组
+   *  - fetch OK：真实 K 线 close 数组（最近 60 个交易日）
+   *  - fetch 失败：dev 占位随机游走（保证 UI 不空白）
+   *  - 未加载：空数组（Sparkline 组件显示空白）
+   */
+  const sparklines = ref<Record<string, number[]>>({})
+  const sparklinesLoading = ref<boolean>(false)
 
   async function loadIndices(market?: string) {
     try {
@@ -65,6 +74,35 @@ export const useMarketStore = defineStore('market', () => {
     }
   }
 
+  /** 批量拉多个 tsCode 的 sparkline 数据（G15.2：dev 占位 → 真实 K 线）
+   *  - 已加载的 code 跳过（缓存）
+   *  - fetch 失败的 code 用 dev 占位 fallback
+   */
+  async function loadSparklines(codes: string[], points: number = 60) {
+    const todo = codes.filter((c) => c && !sparklines.value[c])
+    if (todo.length === 0) return
+
+    sparklinesLoading.value = true
+    try {
+      const results = await Promise.all(
+        todo.map(async (code) => {
+          const real = await fetchSparkline(code, points)
+          const data = real.length >= 2
+            ? real
+            : generateDevSparkline(seedFromCode(code), points)
+          return [code, data] as const
+        })
+      )
+      const next = { ...sparklines.value }
+      for (const [code, data] of results) {
+        next[code] = data
+      }
+      sparklines.value = next
+    } finally {
+      sparklinesLoading.value = false
+    }
+  }
+
   return {
     indices,
     sectors,
@@ -73,9 +111,22 @@ export const useMarketStore = defineStore('market', () => {
     quotesUpdatedAt,
     loading,
     error,
+    sparklines,
+    sparklinesLoading,
     loadIndices,
     loadSectors,
     setWatchCodes,
     refreshRealtime,
+    loadSparklines,
   }
 })
+
+/** 用 code 字符串算 seed（保持确定性） */
+function seedFromCode(code: string): number {
+  let s = 0
+  for (let i = 0; i < code.length; i++) {
+    s = s * 31 + code.charCodeAt(i)
+  }
+  return s
+}
+
