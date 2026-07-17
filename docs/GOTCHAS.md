@@ -545,6 +545,327 @@ go run . 2>&1 | grep -i 'database ensured'
 
 ---
 
+## WS hub `bus_type=redis` 切换前必须先确认 Redis 端可达
+
+**陷阱**：G14.1 引入 `wshub.MessageBus` interface 切 `bus_type=redis` 时，
+backend 启动时 `ws_hub_manager.go` 立即 `Subscribe(bus_channel)`。如果
+Redis 端不可达（密码错 / 网络断 / channel 名拼错），**Subscribe 阻塞
+init 流程**或悄无声息丢消息（取决于 driver 行为），不会有 panic，但
+后续所有 tick 都不会跨 pod 推送。
+
+**触发条件**：
+
+```yaml
+# config.yaml
+ws:
+  bus_type: "redis"
+  bus_channel: "ws.quote"     # ← 拼写错也会"看似 OK"
+# Redis 端 down 或密码错
+```
+
+**alphahunter 影响范围**：
+
+- G14.1 之后所有 multi-replica 部署（G13.9.2 scale.sh 起 ≥2 副本）
+- 单 pod 跑没事（`bus_type=inmemory` 默认）
+
+**绕开**：
+
+- 启动 backend 后 curl `/api/v1/health` 看 ws_hub status 字段：
+  ```json
+  {"ws_hub": {"bus_type": "redis", "subscribers": 0, "errors": 1}}
+  ```
+  `errors > 0` → Subscribe 失败
+- `docker compose logs backend | grep wshub` 看启动时 bus 初始化日志
+- dev 验：先起 redis 容器（`docker compose up -d redis`），再起 backend
+
+**根治**：
+
+启动时给 `ws.bus_type=redis` 加显式 health check：Subscribe 失败时返回
+非 0 exit code（防止 backend 看似 OK 但 ws hub 实际静默死掉）。G14.1
+未做（按 fail-open 同 G14.2 哲学：bus 不可用不阻塞 server 启动，由
+monitor 告警后续补）。
+
+**排查路径（30 秒定位）**：
+
+```bash
+# 1. 确认 Redis 可达
+docker compose exec redis redis-cli ping
+# 期望 PONG
+
+# 2. 确认 channel 一致（backend subscribe + 推送都用同一个）
+docker compose exec redis redis-cli pubsub channels '*'
+# 期望含 ws.quote
+
+# 3. backend 日志看 bus 初始化
+docker compose logs backend | grep -i 'wshub\|bus\|subscribe'
+```
+
+**参考**：
+- `server/core/wshub/bus.go`（InMemoryBus / RedisBus 实现）
+- `server/initialize/ws_hub_manager.go`（启动时 Subscribe）
+- G14.1 commit `474f05e`
+
+---
+
+## Redis SETNX 锁 fail-open 模式：Redis down 时多 pod 重复执行
+
+**陷阱**：G14.2 jobs 加 Redis SETNX 锁防 multi-pod 重复跑 job。但当
+Redis 不可达时 `lock.TryAcquire()` 走 fail-open：log warn + 直接允许
+执行（**强制 proceed**），不阻塞 cron。设计哲学是"notify 重复比 cron
+停更可接受"。
+
+**触发条件**：
+
+```go
+// server/jobs/lock.go:RedisLock.TryAcquire
+func (l *RedisLock) TryAcquire(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+    ok, err := l.client.SetNX(ctx, key, "1", ttl).Result()
+    if err != nil {
+        log.Warnf("redis lock unavailable, fail-open: %v", err)
+        return true, nil   // ← fail-open：返回 true（不阻塞）
+    }
+    return ok, nil
+}
+```
+
+**alphahunter 影响范围**：
+
+- G14.2 之后所有 scheduler job（kline_sync / quote_sync / forecast_batch / ...）
+- Redis down → 所有 multi-pod job 都重复跑
+
+**绕开**：
+
+- 监控 Redis 健康（G13.6.2 已加 `go_redis_pool_*` 指标；G13.7 alert
+  还没覆盖 Redis-down，独立 alert 待补）
+- 跑单 pod 时（`./scripts/scale.sh backend 1`）fail-open 不会触发重复
+- 关键 job（forecast_batch）db 写入用 unique key 兜底（`predictions` 表
+  ts_code + forecast_date 唯一约束）
+
+**根治（关 fail-open，不推荐）**：
+
+加 `lock.fail_open: false` config 开关，Redis down 时直接返回 error 不跑
+job。生产场景更在乎"数据正确性"时考虑切。
+
+**排查路径**：
+
+```bash
+# 1. 看 backend 日志是否有 fail-open warn
+docker compose logs backend | grep 'fail-open'
+
+# 2. 看 Redis 是否健康
+docker compose exec redis redis-cli ping
+
+# 3. 看 job 重复执行（DB 落库数量）
+# 比如 predictions 表同 (ts_code, forecast_date) 多个 row → 锁没生效
+mysql -e "SELECT ts_code, forecast_date, COUNT(*) FROM predictions GROUP BY 1,2 HAVING COUNT(*)>1"
+```
+
+**参考**：
+- `server/jobs/lock.go:TryAcquire`（fail-open 逻辑）
+- `server/jobs/lock_test.go`（mock Redis 失败 case）
+- G14.2 commit `daf63cd`
+
+---
+
+## 后端 `GetKline` 不支持 `limit` 参数；前端必须 start/end + 自己截取
+
+**陷阱**：前端 G15.2 调 `/v1/stocks/:tsCode/kline?period=daily&limit=60`
+期望后端返回最近 60 个 daily bar。**但后端 `GetKline` handler 不读
+`limit` 参数**，只接 `start` + `end` + `period`。前端传 `limit` 是
+silent ignored，返回的是 start~end 范围内**所有** daily bar，可能数百个。
+
+**触发条件**：
+
+```bash
+# 前端调（看似正确）
+curl 'http://api/v1/stocks/600519.SH/kline?period=daily&limit=60'
+# 后端实际：忽略 limit，返回 start~end 范围内所有 bar（可能 250+）
+```
+
+**alphahunter 影响范围**：
+
+- G15.2 sparkline 接真数据（`api/sparkline.fetchSparkline`）
+- 任何想"分页"取 K 线的客户端
+
+**绕开（前端侧）**：
+
+```ts
+// fetchSparkline 实现：start = today - 90 days，前端 slice(-60)
+const end = new Date()
+const start = new Date()
+start.setDate(start.getDate() - Math.ceil(points * 1.5))  // 60 → 90 天
+const resp = await fetchKLine(code, {
+  freq: 'daily',
+  start: formatDate(start),
+  end: formatDate(end),
+})
+return resp.points.map(p => p.close).slice(-points)  // ← 截取最后 60
+```
+
+**根治（后端侧）**：
+
+`GetKline` handler 加 `limit` 解析（1-500，clamp），service 层
+`getKlineDaily` 调 `db.Limit(N).Order("trade_date desc")`。owner 后续
+如果要做"分页"再加。
+
+**排查路径**：
+
+```bash
+# 1. 直接调后端看返回数量
+curl 'http://api/v1/stocks/600519.SH/kline?period=daily' | jq '.count'
+# 期望 < 60（如果 DB 只存 30 天 daily）；实际可能 250+
+
+# 2. 看前端 network 请求
+# 如果 start/end 是空 → fetchKLine 没传日期范围 → 拉全量
+```
+
+**参考**：
+- `server/api/v1/market.go:GetKlineHandler`（start/end/period 解析，无 limit）
+- `server/service/market_service.go:getKlineDaily`（无 limit 应用）
+- G15.2 commit `dc329f0` + `frontend/src/api/sparkline.ts`
+
+---
+
+## tseslint flat config `recommended` 是 `files=ALL`，会覆盖 `.vue` 的 vue-eslint-parser
+
+**陷阱**：G15.3 装 `typescript-eslint` 后用 `tseslint.configs.recommended`
+配 ESLint v9 flat config。该 config 内部 `[0] base` 块 `files=ALL`，
+设 `languageOptions.parser = tseslint.parser`，**会覆盖 `.vue` 文件的
+`vue-eslint-parser`**。结果：所有 .vue 文件解析失败（`'>' expected`）。
+
+**触发条件**：
+
+```js
+// eslint.config.js
+import tseslint from 'typescript-eslint'
+export default [
+  ...pluginVue.configs['flat/recommended'],  // .vue 走 vue-eslint-parser
+  ...tseslint.configs.recommended,            // ❌ base 是 files=ALL，覆盖 .vue parser
+]
+// 跑 eslint . → 16 个 .vue 文件报 "Parsing error: '>' expected"
+```
+
+**alphahunter 影响范围**：
+
+- G15.3 ESLint v9 migration 阶段
+- 任何想"在 Vue + TS 项目"用 tseslint recommended 的场景
+
+**绕开（map 限范围到 .ts/.tsx）**：
+
+```js
+// eslint.config.js（正确写法）
+...tseslint.configs.recommended.map((c) => ({
+  ...c,
+  files: ['**/*.ts', '**/*.tsx'],
+})),
+// .vue 走 vue-eslint-parser；<script lang="ts"> 内部 TS 走 tseslint parser
+// （在下面单独配 parserOptions.parser）
+{
+  files: ['**/*.vue'],
+  languageOptions: {
+    parserOptions: {
+      parser: tseslint.parser,
+      extraFileExtensions: ['.vue'],
+    },
+  },
+},
+```
+
+**根治**：
+
+typescript-eslint v8 暂无"自动避让 .vue"选项；map + 单独 .vue block
+是当前唯一干净写法。
+
+**排查路径**：
+
+```bash
+# 1. 跑 eslint 看是否 16 个 .vue 文件都报 "Parsing error: '>' expected"
+npx eslint . 2>&1 | grep "Parsing error" | wc -l
+
+# 2. 看 .vue 用的 parser
+# 跑 ESLINT_USE_FLAT_CONFIG=true npx eslint --print-config src/App.vue | jq '.parser'
+# 期望含 "vue-eslint-parser"
+
+# 3. 看 tseslint 用了哪个 config 块
+node -e "const t = require('typescript-eslint'); console.log(t.configs.recommended.map(c => c.name))"
+# 期望 ['typescript-eslint/base', 'typescript-eslint/eslint-recommended', 'typescript-eslint/recommended']
+```
+
+**参考**：
+- `frontend/eslint.config.js`（正确写法参考）
+- G15.3 commit `5175731`（含踩坑过程 commit message）
+
+---
+
+## 主题切换 FOUC：main.ts 加载前必须内联脚本设 data-theme
+
+**陷阱**：G15.4 引入 light theme + sidebar 切换按钮。理论上 Pinia store
+在 main.ts mount 时读 localStorage 设 data-theme 即可。但 main.ts 是
+ES module 加载（async），HTML 解析到 `<script type="module">` 后**先**
+画首帧（白底闪）**再**执行 main.ts，期间用户看到 dark → light 切换时的
+"白屏闪烁"（FOUC，Flash of Unstyled Content）。
+
+**触发条件**：
+
+- 用户之前选 light theme → reload 页面
+- main.ts 加载延迟（网络 / chunk 拆分 / first paint 之前）
+- 用户看到"瞬间白屏 → 闪到深色 → 再切浅色"
+
+**alphahunter 影响范围**：
+
+- G15.4 light theme 引入后所有 theme-aware 页面
+- 切 theme 时不闪（store 同步设），reload 时闪（main.ts 之前没设）
+
+**绕开（内联脚本防 FOUC）**：
+
+```html
+<!-- frontend/index.html <head> 里 -->
+<script>
+  (function () {
+    try {
+      var stored = localStorage.getItem('alphahunter.theme');
+      var theme = (stored === 'dark' || stored === 'light' || stored === 'system') ? stored : 'system';
+      var resolved = theme;
+      if (theme === 'system') {
+        resolved = window.matchMedia('(prefers-color-scheme: light)').matches
+          ? 'light' : 'dark';
+      }
+      document.documentElement.setAttribute('data-theme', resolved);
+      document.documentElement.style.colorScheme = resolved;
+    } catch (e) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  })();
+</script>
+```
+
+**根治**：
+
+用 SSR（vite-plugin-ssr / Nuxt）把 theme 渲染到 server side，避免客户端
+异步加载。alphahunter 是 SPA，短期不上 SSR。
+
+**排查路径**：
+
+```bash
+# 1. DevTools Network 录 reload，看 main.ts chunk 加载时机
+# 期望 main.ts 加载 < 100ms（首帧前）
+
+# 2. Performance 录 reload，看 paint 时间
+# 期望 FP (First Paint) 之前 data-theme 已设
+
+# 3. 手动验证：disable JS → 看页面背景色
+# DevTools → Settings → Disable JavaScript → reload
+# 期望背景色 = 之前设的 theme（不是 dark 默认）
+```
+
+**参考**：
+- `frontend/index.html`（内联脚本）
+- `frontend/src/main.ts`（useThemeStore() 在 router 之前同步初始化）
+- `frontend/src/stores/theme.ts`（`applyDomTheme` 同步写 data-theme）
+- G15.4 commit `1154325`
+
+---
+
 ## [占位] 更多 gotcha 待 append
 
 新发现直接加在下方，按"陷阱 / 触发条件 / 影响范围 / 修法 / 参考"五段写。
