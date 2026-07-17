@@ -36,9 +36,17 @@ func Cors() gin.HandlerFunc {
 
 	origins := global.AH_CONFIG.Server.CORSOrigins
 	if len(origins) == 0 {
+		// Local-dev fallback list. Keep in sync with the Vite dev ports
+		// the frontend might run on. The user-controlled default landed
+		// on 3000 (G15.x), so list it here; 5173/5174 are kept for
+		// older configs / parallel local instances. To lock this down
+		// for a custom domain, set server.cors_origins in
+		// config.local.yaml (gitignored).
 		origins = []string{
+			"http://localhost:3000",
 			"http://localhost:5173",
 			"http://localhost:5174",
+			"http://127.0.0.1:3000",
 			"http://127.0.0.1:5173",
 			"http://127.0.0.1:5174",
 		}

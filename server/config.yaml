@@ -8,10 +8,16 @@ server:
   port: 8888
   # Gin 运行模式：debug / release / test
   mode: "debug"
-  # CORS 允许来源（dev 默认开 vite 5173/5174，生产收紧到前端域名）
+  # CORS 允许来源（dev 默认开 vite 5173/5174/3000，生产收紧到前端域名）
+  # G7.8 bug fix：之前只有 5173/5174，frontend 改 Vite 到 3000 后被
+  # gin-contrib/cors 直接 403（Origin 不在 allowlist），但 200 OK（无
+  # Origin）能通过 → 表现成"浏览器 fetch 403 / curl 直 200"很迷的 bug。
+  # 注意：任何"看起来正常但只有浏览器报错"的 CORS 问题先查这。
   cors_origins:
+    - "http://localhost:3000"
     - "http://localhost:5173"
     - "http://localhost:5174"
+    - "http://127.0.0.1:3000"
     - "http://127.0.0.1:5173"
     - "http://127.0.0.1:5174"
 
