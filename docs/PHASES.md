@@ -93,25 +93,332 @@ prompt 集成（`5892bbd`）。
 
 ---
 
-## G13.2 — WebSocket 实时行情推送（🟡 `g13-2-websocket` 本 worktree）
+## G13.2 — WebSocket 实时行情推送（✅ main `f27d1a8`）
 
 | 项 | 内容 |
 | --- | --- |
 | 动机 | HTTP 轮询只能手动刷新，个股详情页需要低延迟实时价更新 |
 | 设计 | 单进程内存 `wshub.Hub` 管订阅，`/ws/market` + `/api/v1/ws/market` 双入口，`QuotePushTick` 按订阅代码周期拉 `source.FetchQuoteRealtime` 后 fanout |
-| 关键 commit | `<pending>` |
+| 关键 commit | `25b19af`（merge）+ `b8d28e1`（hub 核心）+ `f27d1a8`（jobs + WS 端点）|
 | 关联文件 | `server/core/wshub/` `server/api/v1/market_ws.go` `server/jobs/quote_push.go` `server/initialize/ws_hub_manager.go` `server/main.go` `server/router/router.go` `frontend/src/composables/useWebSocket.ts` `frontend/src/views/StockDetailView.vue` `docs/GOTCHAS.md` |
-| 关键决策 | v1 不做跨进程共享；多实例后续上 Redis pub/sub；推送 payload 转成浏览器友好 JSON，不暴露 `decimal.NullDecimal` / `sql.NullInt64` 内部结构 |
+| 关键决策 | v1 单进程内存；G14.1 升级为 Redis pub/sub 多 pod 共享；推送 payload 转成浏览器友好 JSON，不暴露 `decimal.NullDecimal` / `sql.NullInt64` 内部结构 |
 | 已知遗留 | 不含交易所节假日日历；`trading_hours_only` 只按工作日 + 交易时段判断；鉴权订阅后续接 G7 用户体系 |
 
 ---
 
-## G13.x 候选（未启动）
+## G13.3 — ONNX 预测 runtime boundary（✅ main `2f0eeaf`）
 
-见 ARCHITECTURE.md §9.2 候选清单（g13-arch-doc 重写后吸收）：
+| 项 | 内容 |
+| --- | --- |
+| 动机 | sklearn 模型装载硬绑 Python，Go runtime 跑不了；要做"模型可换 + Go 端可预测" |
+| 设计 | 定义 `source.Forecaster` interface（Predict / PredictBatch），提供 static default + onnx opt-in 两种实现；后者走 ONNX runtime（cgo） |
+| 关键 commit | `2f0eeaf`（runtime boundary）+ `a6c43e9`（merge）|
+| 关联文件 | `server/source/forecast.go` `server/source/forecast_static.go` `server/source/forecast_onnx.go` `server/source/manager.go` |
+| 关键决策 | 静态预测（`static`）作为 default 避免外部依赖；ONNX 作为 opt-in（编译 flag / build tag）；不引入 Python 子进程调用 |
+| 已知遗留 | ONNX runtime cgo 编译链没在生产镜像验证（只在 dev 跑过）|
 
-- G13.3 预测模型（sklearn 模型装载）
-- G13.4 ...
+---
+
+## G13.4 — 预测 batch 持久化（✅ main `1bc49a2`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 预测结果只存在内存，前端刷新就丢；需要写库 + scheduler 周期跑 |
+| 设计 | `predictions` 表（ts_code / forecast_date / direction / confidence / model_version / created_at），新增 `ForecastBatchJob` scheduler 周期跑批量预测 + 落库 |
+| 关键 commit | `1bc49a2`（batch + 持久化）+ `32f1d24`（merge）|
+| 关联文件 | `server/jobs/forecast_batch.go` `server/jobs/scheduler.go` `server/model/prediction.go` `server/service/forecast_service.go` |
+| 关键决策 | 批预测 = 一组股票 × 多个时间窗口；scheduler 走 `robfig/cron`，不引入额外 worker pool |
+| 已知遗留 | 批预测失败无 retry；G14.2 Redis SETNX 锁解决多 pod 重复跑 |
+
+---
+
+## G13.5 — 前端 forecast page 接入 batch data（✅ main `9d2bbca`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G13.4 batch 数据有但前端没接；G13.4 commit 提到"前端接入后续 phase 做" |
+| 设计 | `fetchPredictions(tsCode, range)` API 走 `/v1/forecast/predictions`，ForecastView 用 batch 数据 + 老的 single-stock 预测 fallback |
+| 关键 commit | `9d2bbca`（page wired）+ `3a99c0f`（merge）|
+| 关联文件 | `frontend/src/api/forecast.ts` `frontend/src/views/ForecastView.vue` `tests/forecast.test.ts` |
+| 关键决策 | 单股预测 API 仍保留（用于即时计算）；batch 数据优先（覆盖更全） |
+
+---
+
+## G13.6.1 — Prometheus metrics 基础设施（✅ main `bed9d60`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 业务 metrics 缺失（G12 之前没有可观测性）；Grafana dashboard 不知道看啥 |
+| 设计 | `core/metrics` 包（prometheus client_golang），统一注册 handler + Gin middleware；`/metrics` 端点暴露 |
+| 关键 commit | `bed9d60`（foundation）|
+| 关联文件 | `server/core/metrics/` `server/main.go` `server/router/router.go` |
+| 关键决策 | 走 prometheus 标准库（`github.com/prometheus/client_golang`），不引入 OpenTelemetry（范围控制）|
+
+---
+
+## G13.6.2 — DB pool + Redis pool metrics（✅ main `a4d10ba`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G13.6.1 只有 framework metrics，业务层（DB / Redis 池使用率）盲区 |
+| 设计 | GORM `db.Stats()` 周期采样 + go-redis `PoolStats()` hook，输出 `go_sql_*` / `go_redis_pool_*` 指标 |
+| 关键 commit | `a4d10ba` |
+| 关联文件 | `server/core/metrics/db.go` `server/core/metrics/redis.go` `server/initialize/gorm.go` `server/source/redis.go` |
+| 关键决策 | 5s 采样一次（避免 metric cardinality 爆炸），不上 callback（per-call 采样太贵）|
+
+---
+
+## G13.6.3 — per-job metrics（✅ main `6cfcc03`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | cron 任务跑成功 / 失败 / 时长没指标，scheduler 故障难发现 |
+| 设计 | `JobLog` 表已记录每次执行（status / duration / error），加 `cron_job_*` prometheus counter + histogram |
+| 关键 commit | `6cfcc03` |
+| 关联文件 | `server/core/metrics/jobs.go` `server/jobs/scheduler.go` `server/jobs/job_log.go` |
+| 关键决策 | 用 `label = job_name` 维度，限定 1-2 个 job 时不爆；job 数量未来超 20 时再考虑 hash 降维 |
+
+---
+
+## G13.6.4a — WS hub metrics（✅ main `c76b889`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | WS 连接数 / 消息 fanout 速率 / 队列深度不可见；G13.2 引入 hub 后是盲区 |
+| 设计 | `core/wshub.Hub` 内 stats counter（active_conns / msg_sent / fanout_latency）走 prom 注册 |
+| 关键 commit | `c76b889` |
+| 关联文件 | `server/core/wshub/hub_metrics.go` `server/core/wshub/hub.go` `server/core/metrics/ws.go` |
+| 关键决策 | fanout latency 用 histogram（quantile 算 P95/P99）；active_conns 用 gauge（带 `pod` label，G13.9.2 multi-replica 后才能聚合）|
+
+---
+
+## G13.6.4b — LLM manager metrics（✅ main `a380ac1`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | LLM 调用成功率 / 时延 / token 用量没指标，agent chat 难优化 |
+| 设计 | LLM manager（`source/llm`）拦截每次调用，记 `llm_request_total` / `llm_latency_seconds` / `llm_tokens_total`（按 provider / model 维度）|
+| 关键 commit | `a380ac1` |
+| 关联文件 | `server/core/metrics/llm.go` `server/source/llm/manager.go` |
+| 关键决策 | provider / model 做 label（OpenAI / DeepSeek / Gemini），不展开到 request_id 维（cardinality 控）|
+
+---
+
+## G13.6.4c — forecast batch metrics（✅ main `9249fd6`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G13.4 batch 任务的成功率 / 单次耗时 / 处理股票数不可见 |
+| 设计 | `ForecastBatchJob` 跑完记 `forecast_batch_*` 指标（total / success / latency / stocks_processed）|
+| 关键 commit | `9249fd6` |
+| 关联文件 | `server/core/metrics/forecast.go` `server/jobs/forecast_batch.go` |
+
+---
+
+## G13.7 — Alertmanager + 16 Prometheus alert rules（✅ main `dc1c3f5`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 监控数据有了但没告警；线上故障要主动通知 |
+| 设计 | 16 条 alert rule（cron 失败 / DB pool 满 / Redis 连接耗尽 / 5xx rate 高 / API P95 超阈值 / forecast 任务超时 等），alertmanager 做抑制 + 路由（critical → webhook，warning → 邮件）|
+| 关键 commit | `dc1c3f5` |
+| 关联文件 | `docker/monitoring/prometheus.yml` `docker/monitoring/rules/*.yml` `docker/monitoring/alertmanager.yml` |
+| 关键决策 | 抑制规则：ServiceDown 抑制下游组件告警（避免雪崩噪声）|
+
+---
+
+## G13.8 — Prometheus + Grafana stack（✅ main `9e80d9b`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G13.6 + G13.7 数据点齐了，但 Grafana dashboard 缺失；根 docker-compose 还没整合 monitoring |
+| 设计 | docker-compose.yml 重写（Go era）：prometheus + alertmanager + grafana + node-exporter sidecar；Grafana provisioning 自动导入 overview dashboard |
+| 关键 commit | `9e80d9b` |
+| 关联文件 | `docker-compose.yml` `docker/monitoring/` `docker/grafana/` |
+| 关键决策 | 单一 root compose（dev / prod 同 compose，profile 切）；Grafana dashboard JSON 走 provisioning（不手 import）|
+
+---
+
+## G13.9 — prod hardening（✅ main `f05dff4`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | dev compose 跟 prod compose 共享一份，但 prod 缺 TLS / non-root / resource limit / log rotation / backup |
+| 设计 | 5 件：TLS cert（自签 + 切 Let's Encrypt 占位）/ non-root user / cgroup resource limit（CPU + mem）/ log rotation（10MB × 5）/ backup script（`scripts/backup.sh`）|
+| 关键 commit | `f05dff4` |
+| 关联文件 | `docker-compose.yml` `docker/nginx/` `scripts/backup.sh` `docker/monitoring/` |
+| 关键决策 | TLS 证书 dev 用自签（不依赖外部），prod owner 替换；log rotation 走 `json-file` driver 默认 10MB×5（k8s 场景换 sidecar）|
+
+---
+
+## G13.9.2 — backend multi-replica（✅ main `a917f84`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G13.9.5 之前 backend 是单 pod；要做 HA + WS hub 跨 pod 共享（→ G14.1 触发）|
+| 设计 | `scripts/scale.sh backend N` 起 N 副本；nginx upstream `backend:8888` docker DNS round-robin LB；prometheus scrape 随机到 1 pod（metric 自动聚合）|
+| 关键 commit | `a917f84` |
+| 关联文件 | `scripts/scale.sh` `docker-compose.yml` `docker/monitoring/prometheus.yml` `docker/monitoring/README.md` |
+| 关键决策 | 多副本不引入 k8s / swarm（普通 compose `--scale` 足够）；host port 在 multi-replica 自动 unset（外部走 nginx:443）|
+| 已知遗留 | WS 实时消息 per-pod 独立 fanout（其他 pod 收到 tick 推不到本 pod 客户端）→ G14.1 Redis bus 解决；scheduled jobs 多 pod 跑多次 → G14.2 Redis lock 解决 |
+
+---
+
+## G13.9.3 — externalize via env（✅ main `ff07b6f`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | dev 用本地 MySQL/Redis/Prometheus/Grafana 容器；生产要切外部托管（RDS/ElastiCache/Grafana Cloud）|
+| 设计 | docker-compose 加 `ALPHAHUNTER__DATABASE__DSN` / `ALPHAHUNTER__REDIS__ADDR` env 覆盖；PROMETHEUS_RETENTION env 驱动；GF_PROMETHEUS_URL env 覆盖 |
+| 关键 commit | `ff07b6f` |
+| 关联文件 | `docker-compose.yml` `docker/.env.example` `docker/external.md` |
+| 关键决策 | 切外部 = 改 `.env` 一行（不 = 改 compose）；docker compose v2.20+ deprecated `external_links`，env 模型最简单 |
+| 已知限制 | DSN secret 模式（`DSN_FILE`）留 compose 注释未默认启用（dev 简单切不到；G13.9.6 文档化启用方式）|
+
+---
+
+## G13.9.4 — docker secrets（✅ main `98cc4c8`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | mysql/redis/grafana 密码写 .env 漏 git 风险；改走 docker secrets 文件 mount |
+| 设计 | `docker/secrets.example/*` dev 默认值（git committed）；`docker/secrets/*` 实际 mount（gitignored）；`ResolveAll()` 启动时把 `*_FILE` env 读成 env var |
+| 关键 commit | `98cc4c8` |
+| 关联文件 | `docker/secrets.example/` `docker-compose.yml` `scripts/setup-secrets.sh` `server/core/secrets/secrets.go` `server/initialize/config.go` `docker/secrets.md` |
+| 关键决策 | dev 默认值入 git（`secrets.example`），prod owner 替换 `docker/secrets/*`；不引入 swarm / k8s secret（单机 compose 够用）|
+
+---
+
+## G13.9.5 — prometheus remote_write + retention 30d + 4 service alerts（✅ main `2db3b5c`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 监控只在本地 prom 容器，生产要 push 到 Grafana Cloud / Thanos；retention 7d 太短要 30d；G13.7 16 rule 缺 service 类 |
+| 设计 | 3 件：prometheus.yml 加 remote_write 块（默认注释启用方式）；retention 改 30d；4 条 service 类 alert（ServiceDown / PrometheusScrapeFailing / PrometheusDown / RemoteWriteBacklog）|
+| 关键 commit | `2db3b5c` |
+| 关联文件 | `docker/monitoring/prometheus.yml` `docker/monitoring/rules/service.yml` `docker/monitoring/README.md` `docker/monitoring/alertmanager.yml` `docker-compose.yml` |
+| 关键决策 | remote_write 默认注释（prom 自己读 YAML 不展开 `${VAR}`，需要 envsubst 或手动编辑）；ServiceDown 抑制下游组件告警避免雪崩 |
+
+---
+
+## G13.9.6 — G13.9.3-4-5 followup 收尾（✅ main `a85b4ce`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G13.9.3 / G13.9.4 commit message 末尾的"已知限制"未显式收尾（backend hardcode host 要审 / DSN secret 未启用）|
+| 设计 | 1 commit 纯文档：grep 审计 backend 无 hardcode host（结论：切外部不会因 hardcode 失败）；DSN_FILE 启用 2 步指南（写 secret + compose 切 FILE 模式）|
+| 关键 commit | `a85b4ce` |
+| 关联文件 | `docker/external.md` `docker/secrets.md` |
+| 关键决策 | 纯文档不改代码（最小侵入）；DSN_FILE 不默认启用（dev 用 env 拼本地 DSN 简单，prod 切外部才用 secret）|
+
+---
+
+## G14.1 — WS hub Redis pub/sub MessageBus 抽象（✅ main `474f05e`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G13.9.2 multi-replica 后 WS hub 内存 conn list per-pod 独立；pod A 收 connect，pod B 收不到 tick |
+| 设计 | `wshub.MessageBus` interface（Publish / Subscribe），实现 2 个：`InMemoryBus`（单进程，原行为）+ `RedisBus`（多 pod 共享 channel）；`bus_type` config 切 |
+| 关键 commit | `474f05e` |
+| 关联文件 | `server/core/wshub/bus.go` `server/core/wshub/bus_test.go` `server/core/wshub/hub.go` `server/initialize/ws_hub_manager.go` `server/config/config.go` |
+| 关键决策 | default `bus_type=inmemory`（单 pod 行为不变）；多 pod 设 `bus_type=redis` + `bus_channel=ws.quote`；`core/wshub` 已有 Redis client 复用，不新建连接 |
+
+---
+
+## G14.2 — jobs Redis SETNX 分布式锁（✅ main `daf63cd`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G13.9.2 multi-replica 后每个 pod 都启 scheduler，同 job 在多 pod 跑多次（重复写库、重复推送）|
+| 设计 | `jobs.Lock` interface（TryAcquire / Release），实现 `RedisLock`（SETNX + TTL 自动过期）；scheduler 跑 job 前 TryAcquire，job 结束 Release；TTL 兜底 OS kill 锁泄漏 |
+| 关键 commit | `daf63cd` |
+| 关联文件 | `server/jobs/lock.go` `server/jobs/lock_test.go` `server/initialize/scheduler.go` `server/config/config.go` `server/jobs/job_log.go` |
+| 关键决策 | fail-open：Redis down 时 log warn + 强制执行（notify 重复比 cron 停更可接受）；TTL = job 估算最大耗时 × 2（OS kill 时自动回收）|
+
+---
+
+## G15 — TradingView 暗色 + 3 重点 view 重设计（✅ main `103c5df`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 前端 13 view 都是 Element Plus 默认风格，跟"投研"气质不符；竞品雪球/同花顺 暗色 + 红绿涨跌色 |
+| 设计 | design system 3 件：`tokens.css`（颜色/间距/字号单一 source of truth）+ `dark.css`（Element Plus 变量覆盖）+ Sparkline/KLineChart 组件；3 重点 view 重设计（Dashboard / StockDetail / Forecast）：220px 侧栏 + 数据 hero + sparkline |
+| 关键 commit | `103c5df` |
+| 关联文件 | `frontend/src/assets/styles/{tokens,dark}.css` `frontend/src/components/{Sparkline,KLineChart}.vue` `frontend/src/main.ts` `frontend/src/App.vue` `frontend/src/views/{Dashboard,StockDetail,Forecast}View.vue` |
+| 关键决策 | A 股红绿（涨红跌绿，雪球/同花顺/东财 习惯）—— 不是美股（涨绿跌红）；ECharts 走 `getComputedStyle` 读 token 自动跟 theme；dev 占位 sparkline 随机游走（接真数据 G15.2）|
+
+---
+
+## G15.1a — 5 高价值 view（✅ main `7832d9c`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G15 design system + 3 重点 view 完成；剩 10 view 风格不统一 |
+| 设计 | 5 高价值 view 接 design system：Analyses（决策 dashboard 列表）/ AnalysisDetail（单条 dashboard + score + risks/catalysts）/ Backtest（K线 marker + 资金曲线）/ Industry（板块 + 龙头股）/ Financial（4 张表 + 财务指标）|
+| 关键 commit | `7832d9c` |
+| 关联文件 | 5 个 view 文件 + components.d.ts 重生 |
+| 关键决策 | BacktestView K线 marker 反向校正：A 股习惯 买入=绿(`--down`)/ 卖出=红(`--up`)；高价值 vs 轻改分 2 commit 独立 review（G15.1a + G15.1b）|
+
+---
+
+## G15.1b — 5 轻改 view（✅ main `2b2ccd7`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 跟 G15.1a 同源（剩 10 view）|
+| 设计 | 5 轻改 view 接 design system：TechAnalysis（4 图表 panel）/ AgentChat（聊天气泡）/ About（项目说明）/ Portfolio（占位）/ NotFound（404）|
+| 关键 commit | `2b2ccd7` |
+| 关联文件 | 5 个 view 文件 |
+| 关键决策 | 单 commit 一次性收尾（不分 sub-block）；TechAnalysisView 是 G15.1 最大单文件（806 行）|
+
+---
+
+## G15.2 — sparkline 真实 K线 data（✅ main `dc329f0`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G15 Sparkline 用 dev 占位随机游走（`generateSparkline`），不是真数据 |
+| 设计 | `api/sparkline.fetchSparkline(tsCode, points=60)` 调 `/v1/stocks/:tsCode/kline?period=daily&start=...&end=...` 拉最近 ~90 天 daily K 线，取 close 数组；market store 加 `loadSparklines(codes)` 批量 + dedup + dev 占位 fallback |
+| 关键 commit | `dc329f0` |
+| 关联文件 | `frontend/src/api/sparkline.ts` `frontend/src/stores/market.ts` `frontend/src/views/{Dashboard,Industry}View.vue` `frontend/tests/sparkline.test.ts` |
+| 关键决策 | 复用现有 kline endpoint（不新建 `/v1/quote/history`）；后端 `GetKline` 不支持 `limit`（只 start/end + period）→ 用 `start = today - 90 days` 前端截取；dev 占位 fallback（fetch 失败时用 seed 算占位，保 UI 不空白）|
+| 已知限制 | 多 code 批量 fetch 没限流（30+ code 一次发 backend 待加 throttle）|
+
+---
+
+## G15.3 — ESLint v9 flat config migration（✅ main `5175731`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | ESLint 9.17+ 已装但没 flat config；`npm run lint` 报 "could not find eslint.config.(js\|mjs\|cjs)" |
+| 设计 | `eslint.config.js` flat config：`@eslint/js` + `eslint-plugin-vue/flat/recommended` + `typescript-eslint` recommended；显式 plugin 注册；vue + tseslint parser 不冲突（tseslint configs 用 `.map(files=ts/tsx)` 限范围，.vue 走 vue-eslint-parser 解析 SFC + tseslint parser 解析 `<script lang="ts">`）|
+| 关键 commit | `5175731` |
+| 关联文件 | `frontend/eslint.config.js` `frontend/package.json` `frontend/package-lock.json` |
+| 关键决策 | 729 vue/* style warnings（G15.3 引入后暴露）后续 G15.4a 一次性 autofix；lint script 去掉 `--fix` 防止未来 code 被误改（pre-existing 不动）|
+
+---
+
+## G15.4 — light theme 变体 + sidebar 切换（✅ main `1154325`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G15 只做 dark；A 股用户白天用 light 多，dark 看久眼睛累 |
+| 设计 | 3 件：`stores/theme.ts`（Pinia theme store + localStorage + prefers-color-scheme + color-scheme 同步）/ `assets/styles/light.css`（完整 token 覆盖 + Element Plus 变量 + 滚动条 / card / dialog / input / button / tag / menu / tabs 浅色样式）/ `App.vue` sidebar footer 加 ☀/☾ 切换按钮 |
+| 关键 commit | `1154325` |
+| 关联文件 | `frontend/src/stores/theme.ts` `frontend/src/assets/styles/light.css` `frontend/src/App.vue` `frontend/src/main.ts` `frontend/index.html` `frontend/src/assets/styles/dark.css` |
+| 关键决策 | `data-theme` 属性（不是 class）避开 Element Plus `.dark` 冲突；A 股红绿跨主题一致（涨红跌绿不变）；品牌色 light 加深（`#5b8def` → `#3b6fd6`）；index.html 头部内联脚本防 FOUC；ECharts 零改动（用 getComputedStyle 读 token 自动跟随）|
+
+---
+
+## G15.4a — autofix 729 vue/* style warnings（✅ main `9bb8fa8`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G15.3 flat config 暴露 729 warnings（vue/singleline-html-element-content-newline 482 + max-attributes-per-line 223 + html-self-closing 20 + attributes-order 4）|
+| 设计 | `npx eslint . --fix` 一次性 autofix；14 个 .vue 文件净 +1425 / −386 行 |
+| 关键 commit | `9bb8fa8` |
+| 关联文件 | 14 个 view 文件 + App.vue |
+| 关键决策 | 单 commit（owner 选 "独立大 commit"）；不改 ESLint config（用规则默认值）；lint script 保持不带 `--fix`（防止未来 code 被误改）|
 
 ---
 
