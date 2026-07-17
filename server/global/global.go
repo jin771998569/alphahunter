@@ -109,4 +109,10 @@ var (
 	// data (Phase G13.2). nil when config.ws.enabled=false. The Run
 	// goroutine is started by main.go in commit 2 of G13.2.
 	AH_WS_HUB *wshub.Hub
+
+	// AH_AUTH_SVC is the auth service (Phase G7.1) — user signup,
+	// login, JWT issue / verify. Built in initialize/auth_manager.go
+	// after db + config are wired. Always non-nil (no provider gating
+	// like LLM services).
+	AH_AUTH_SVC *service.AuthService
 )

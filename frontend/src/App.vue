@@ -2,9 +2,11 @@
 import { RouterView, useRoute } from 'vue-router'
 import { computed, ref } from 'vue'
 import { useThemeStore } from '@/stores/theme'
+import { useAuthStore } from '@/stores/auth'
 import { storeToRefs } from 'pinia'
 
 const route = useRoute()
+const auth = useAuthStore()
 
 // TradingView 风格左侧导航：symbol icon + 文字
 const navItems = [
@@ -84,6 +86,24 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
             class="theme-label"
           >
             {{ isDark ? '浅色' : '深色' }}
+          </span>
+        </button>
+
+        <button
+          v-if="auth.isAuthenticated"
+          class="theme-toggle"
+          :class="{ 'is-collapsed': collapsed }"
+          title="退出登录"
+          aria-label="退出登录"
+          data-test="logout-btn"
+          @click="auth.clear()"
+        >
+          <span class="theme-icon">⏻</span>
+          <span
+            v-if="!collapsed"
+            class="theme-label"
+          >
+            {{ auth.user?.username || '退出' }}
           </span>
         </button>
 

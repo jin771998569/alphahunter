@@ -91,6 +91,10 @@ func main() {
 	// "static" by default (deterministic double); "onnx" requires a
 	// binary built with -tags onnxruntime or the service stays 503.
 	initialize.InitForecastService()
+	// Auth service (Phase G7.1). Depends only on db. Always wired
+	// when db is up; nil otherwise. Routes register but panic on
+	// first auth request if svc is nil (same as LLM pattern).
+	initialize.InitAuthManager()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone. The catalog lives in

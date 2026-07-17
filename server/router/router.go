@@ -128,6 +128,18 @@ func InitRouter() *gin.Engine {
 		// /forecast/:code wildcard so Gin routes them independently.
 		apiV1.GET("/forecast/rank", v1.GetForecastRankHandler)
 		apiV1.GET("/forecast/:code", v1.GetForecastHandler)
+
+		// Auth (Phase G7.1). Public routes (signup / login) live
+		// outside the auth group; /me requires Auth middleware.
+		// Registered before the auth-required group so the order is
+		// explicit.
+		if global.AH_AUTH_SVC != nil {
+			authH := v1.NewAuthHandler(global.AH_AUTH_SVC)
+			apiV1.POST("/auth/signup", authH.PostSignup)
+			apiV1.POST("/auth/login", authH.PostLogin)
+			authed := apiV1.Group("", middleware.Auth(global.AH_AUTH_SVC))
+			authed.GET("/auth/me", authH.GetMe)
+		}
 	}
 
 	return r

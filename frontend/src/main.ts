@@ -14,6 +14,7 @@ import './assets/styles/light.css'
 import App from './App.vue'
 import router from './router'
 import { useThemeStore } from './stores/theme'
+import { bindRouter } from './api/http'
 import './style.css'
 
 const app = createApp(App)
@@ -25,6 +26,9 @@ app.use(pinia)
 useThemeStore()
 
 app.use(router)
+// G7.1：把 router 绑到 http.ts，让 401 拦截器能 redirect /login
+bindRouter(router)
+
 app.use(ElementPlus, { locale: zhCn })
 
 app.mount('#app')

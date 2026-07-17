@@ -1,6 +1,13 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 
 const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/LoginView.vue'),
+    meta: { title: '登录', public: true },
+  },
   {
     path: '/',
     name: 'dashboard',
@@ -86,6 +93,20 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHistory(),
   routes,
+})
+
+// G7.1：路由守卫 — meta.public=true 的页面放行，否则要求登录。
+// 已登录用户访问 /login 自动跳首页。
+router.beforeEach((to) => {
+  const auth = useAuthStore()
+  const isPublic = to.meta.public === true
+  if (auth.isAuthenticated && to.name === 'login') {
+    return { path: '/' }
+  }
+  if (!auth.isAuthenticated && !isPublic) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  return true
 })
 
 router.afterEach((to) => {
