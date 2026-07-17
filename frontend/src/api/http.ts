@@ -66,11 +66,16 @@ http.interceptors.response.use(
       }
     }
     const status = error?.response?.status
-    // 404 在我们的语义里常是"暂无数据"（financial_indicator 等还没同步的
-    // 表；后端用 ErrNotFound → 404 表达"该 ts_code 没记录"），不算用户错。
-    // 组件自己处理"暂无数据" UI（参考 FinancialView 的 notFound 分支），
-    // 拦截器不弹 ElMessage，避免 double-noise。
-    if (status !== 404) {
+    const reqPath = error.config?.url ?? ''
+    // 静默的状态码 / 端点组合：这些是"暂无数据"语义，不是用户错。
+    //   - 404 全局：financial_indicator 等表为空 / 该 ts_code 没记录
+    //   - 502 / 400 on /v1/stocks/.../kline：板块代码（BK 前缀）或源
+    //     数据故障 — sparkline 静默给空数组即可，UI 会显示空白
+    //   - 400 on /v1/stocks/.../kline：validateTsCode 拒 BK 前缀也是
+    //     expected，DashboardView 主动过滤了，但兜底这里再静默一次
+    const isKline = reqPath.includes('/kline')
+    const isSilent = status === 404 || ((status === 502 || status === 400) && isKline)
+    if (!isSilent) {
       const msg =
         error?.response?.data?.detail ||
         error?.response?.data?.message ||

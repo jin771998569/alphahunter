@@ -27,12 +27,18 @@ interface Row {
 
 /** 收集 hero / watch / sectors 全部 tsCode，一次性批量拉 sparkline
  *  store.loadSparklines 内部 dedup + cache，避免重复 fetch
+ *
+ * 过滤掉 sector code（BK 前缀）：stock kline endpoint 不支持 BK，强行
+ * 请求会被 validateTsCode 拒成 400，sparkline 静默空着即可。
  */
 async function loadAllSparklines() {
   const codes = new Set<string>()
   for (const it of watchlist.items) codes.add(it.ts_code)
   for (const idx of store.indices.slice(0, 8)) codes.add(idx.ts_code)
-  for (const sec of store.sectors.slice(0, 8)) codes.add(sec.code)
+  for (const sec of store.sectors.slice(0, 8)) {
+    // BK-prefix 板块代码不调 stock kline；后端没有对应表
+    if (!sec.code.startsWith('BK')) codes.add(sec.code)
+  }
   await store.loadSparklines([...codes])
 }
 
