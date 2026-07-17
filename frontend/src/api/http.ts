@@ -67,3 +67,17 @@ export async function post<T>(
   const resp = await http.post<T>(url, data, config)
   return resp.data
 }
+
+export async function del<T = void>(url: string, config?: AxiosRequestConfig): Promise<T> {
+  const resp = await http.delete<T>(url, config)
+  return resp.data
+}
+
+export async function patch<T>(
+  url: string,
+  data?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  const resp = await http.patch<T>(url, data, config)
+  return resp.data
+}

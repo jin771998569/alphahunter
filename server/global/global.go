@@ -115,4 +115,9 @@ var (
 	// after db + config are wired. Always non-nil (no provider gating
 	// like LLM services).
 	AH_AUTH_SVC *service.AuthService
+
+	// AH_WATCHLIST_SVC is the per-user stock watchlist service
+	// (Phase G7.2). Built in initialize/watchlist_manager.go.
+	// nil when db isn't available.
+	AH_WATCHLIST_SVC *service.WatchlistService
 )

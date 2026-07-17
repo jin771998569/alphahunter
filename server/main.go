@@ -95,6 +95,10 @@ func main() {
 	// when db is up; nil otherwise. Routes register but panic on
 	// first auth request if svc is nil (same as LLM pattern).
 	initialize.InitAuthManager()
+	// Watchlist service (Phase G7.2). Depends only on db. Routes are
+	// registered inside the Auth-required group so 401 fires first
+	// when no token is present.
+	initialize.InitWatchlistManager()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone. The catalog lives in

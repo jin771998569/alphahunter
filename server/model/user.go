@@ -25,16 +25,20 @@ func (User) TableName() string { return "user" }
 // Watchlist mirrors the `watchlist` table (7 columns).
 //
 // Per-user stock watchlist with optional grouping (`group_name`) and
-// free-form note. Indexed by user_id since the common query is
-// "give me this user's watchlist".
+// free-form note. Composite unique on (user_id, ts_code) — one entry
+// per (user, stock) pair. Indexed by user_id alone since the common
+// query is "give me this user's watchlist".
+//
+// G7.2: composite unique constraint added to enforce idempotency at
+// the DB level. Service also checks for ErrConflict on duplicate Add.
 type Watchlist struct {
-	ID        int64     `gorm:"column:id;primaryKey;autoIncrement"                                json:"id"`
-	UserID    int64     `gorm:"column:user_id;not null;index:idx_wl_user"                         json:"user_id"`
-	TSCode    string    `gorm:"column:ts_code;size:16;not null"                                    json:"ts_code"`
-	GroupName string    `gorm:"column:group_name;size:32;not null"                                 json:"group_name"`
-	SortOrder int       `gorm:"column:sort_order;not null;default:0"                               json:"sort_order"`
-	Note      *string   `gorm:"column:note;size:255"                                               json:"note,omitempty"`
-	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime"                                  json:"created_at"`
+	ID        int64     `gorm:"column:id;primaryKey;autoIncrement"                                                       json:"id"`
+	UserID    int64     `gorm:"column:user_id;not null;uniqueIndex:uk_wl_user_code,priority:1;index:idx_wl_user"      json:"user_id"`
+	TSCode    string    `gorm:"column:ts_code;size:16;not null;uniqueIndex:uk_wl_user_code,priority:2"                 json:"ts_code"`
+	GroupName string    `gorm:"column:group_name;size:32;not null"                                                      json:"group_name"`
+	SortOrder int       `gorm:"column:sort_order;not null;default:0"                                                    json:"sort_order"`
+	Note      *string   `gorm:"column:note;size:255"                                                                    json:"note,omitempty"`
+	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime"                                                       json:"created_at"`
 }
 
 func (Watchlist) TableName() string { return "watchlist" }

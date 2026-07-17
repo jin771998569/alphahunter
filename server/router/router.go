@@ -137,8 +137,19 @@ func InitRouter() *gin.Engine {
 			authH := v1.NewAuthHandler(global.AH_AUTH_SVC)
 			apiV1.POST("/auth/signup", authH.PostSignup)
 			apiV1.POST("/auth/login", authH.PostLogin)
+			// Auth-required group: every route registered here
+			// demands a valid Bearer token. Phase G7.2+ adds more
+			// per-user endpoints here.
 			authed := apiV1.Group("", middleware.Auth(global.AH_AUTH_SVC))
 			authed.GET("/auth/me", authH.GetMe)
+			if global.AH_WATCHLIST_SVC != nil {
+				wlH := v1.NewWatchlistHandler(global.AH_WATCHLIST_SVC)
+				authed.GET("/watchlist", wlH.GetWatchlist)
+				authed.POST("/watchlist", wlH.PostWatchlist)
+				authed.POST("/watchlist/many", wlH.PostWatchlistMany)
+				authed.PATCH("/watchlist/:id", wlH.PatchWatchlist)
+				authed.DELETE("/watchlist/:id", wlH.DeleteWatchlist)
+			}
 		}
 	}
 

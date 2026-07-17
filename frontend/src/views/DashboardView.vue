@@ -2,14 +2,18 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { useMarketStore } from '@/stores/market'
+import { useWatchlistStore } from '@/stores/watchlist'
+import { ElMessage } from 'element-plus'
 import Sparkline from '@/components/Sparkline.vue'
 
 const store = useMarketStore()
+const watchlist = useWatchlistStore()
 const newCode = ref('')
 
 onMounted(async () => {
-  await Promise.all([store.loadIndices(), store.loadSectors(2)])
-  store.setWatchCodes(['600519.SH', '000001.SZ', '000300.SH', 'BK0481', '00700.HK'])
+  await Promise.all([store.loadIndices(), store.loadSectors(2), watchlist.load()])
+  // 把自选股 codes 同步到 market store 的 watchCodes 字段（refreshRealtime 用）
+  store.setWatchCodes(watchlist.items.map((i) => i.ts_code))
   await Promise.all([store.refreshRealtime(), loadAllSparklines()])
 })
 
@@ -26,14 +30,15 @@ interface Row {
  */
 async function loadAllSparklines() {
   const codes = new Set<string>()
-  for (const c of store.watchCodes) codes.add(c)
+  for (const it of watchlist.items) codes.add(it.ts_code)
   for (const idx of store.indices.slice(0, 8)) codes.add(idx.ts_code)
   for (const sec of store.sectors.slice(0, 8)) codes.add(sec.code)
   await store.loadSparklines([...codes])
 }
 
 const quoteRows = computed<Row[]>(() => {
-  return store.watchCodes.map((code) => {
+  return watchlist.items.map((it) => {
+    const code = it.ts_code
     const q = store.quotes[code]
     const idx = store.indices.find((i) => i.ts_code === code)
     const sec = store.sectors.find((s) => s.code === code)
@@ -61,17 +66,33 @@ const heroQuote = computed(() => (heroIndex.value ? store.quotes[heroIndex.value
 const heroPrice = computed(() => toNumber(heroQuote.value?.price))
 const heroPct = computed(() => toNumber(heroQuote.value?.change_pct))
 
-function addCode() {
+async function addCode() {
   const code = newCode.value.trim()
   if (!code) return
-  if (store.watchCodes.includes(code)) return
-  store.setWatchCodes([...store.watchCodes, code])
-  newCode.value = ''
-  void Promise.all([store.refreshRealtime(), store.loadSparklines([code])])
+  if (watchlist.items.some((i) => i.ts_code === code)) {
+    ElMessage.warning(`${code} 已在自选`)
+    return
+  }
+  try {
+    await watchlist.add({ ts_code: code })
+    newCode.value = ''
+    store.setWatchCodes(watchlist.items.map((i) => i.ts_code))
+    void Promise.all([store.refreshRealtime(), store.loadSparklines([code])])
+  } catch (e) {
+    // 错误已由 http.ts interceptor 弹 ElMessage
+    void e
+  }
 }
 
-function removeCode(code: string) {
-  store.setWatchCodes(store.watchCodes.filter((c) => c !== code))
+async function removeCode(code: string) {
+  const it = watchlist.items.find((i) => i.ts_code === code)
+  if (!it) return
+  try {
+    await watchlist.remove(it.id)
+    store.setWatchCodes(watchlist.items.map((i) => i.ts_code))
+  } catch (e) {
+    void e
+  }
 }
 
 async function refresh() {
