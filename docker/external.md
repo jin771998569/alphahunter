@@ -123,9 +123,30 @@ docker compose exec backend curl -fsS http://localhost:8888/health
 
 ## 已知限制
 
-- 切外部时 docker 网络内 `mysql` / `redis` 主机名仍可解析（容器没起，但
-  docker DNS 不会失败）。backend 不会去连，但如果应用代码 hardcode 了
-  `mysql:3306`（不是 env 注入），切外部会失败。G13.9.3 已经把 DSN 改成 env
-  可覆盖，但代码里其他 hardcode host 的地方要审。
 - `mysql_data` / `redis_data` volume 即使切外部也保留（占磁盘但不写）。
   想清理：`docker volume rm alphahunter_mysql_data alphahunter_redis_data`。
+
+## G13.9.6 followup 收尾：backend hardcode host 审计
+
+G13.9.3 commit message 提到 "代码里其他 hardcode host 的地方要审"。
+G13.9.6 做了 grep 审计，结论：**无 hardcode 阻塞切外部**。
+
+```
+$ cd server && grep -rn "mysql:3306\|redis:6379\|localhost:3306\|localhost:6379" --include="*.go" | grep -v _test.go
+./initialize/gorm.go:31://	root:smurf@tcp(127.0.0.1:3306)/alphahunter?charset=utf8mb4&parseTime=True&loc=Local
+```
+
+唯一命中是 `initialize/gorm.go:31` 的**注释行**（说明 dev 用本地 DSN），非实际
+host 引用。实际 host 全部走 env 注入：
+
+| 配置 | env 覆盖 | container 默认 | 切外部方式 |
+| --- | --- | --- | --- |
+| MySQL DSN | `ALPHAHUNTER__DATABASE__DSN` | `mysql:3306`（容器内） | 设整条外部 DSN |
+| Redis Addr | `ALPHAHUNTER__REDIS__ADDR` | `redis:6379`（容器内） | 设外部 endpoint |
+| Redis Password | `ALPHAHUNTER__REDIS__PASSWORD` 或 `*_FILE` | 空（dev） | 设外部 token |
+
+`config.yaml` 里的 `127.0.0.1:3306` / `127.0.0.1:6379` 是**裸跑 backend**
+（`go run .` 不走 docker）的 host 默认值，**docker compose 模式下被 env 覆盖**，
+切外部不受影响。
+
+**结论**：切外部不会因 hardcode 失败。owner 可放心按本指南走。

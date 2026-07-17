@@ -115,10 +115,61 @@ docker compose exec mysql ls -la /run/secrets/
 
 ## 已知限制
 
-- 当前 `database_dsn` secret **未启用**（compose 留了注释）。dev 用 DSN env
-  拼出，生产 owner 取消注释 ALPHAHUNTER__DATABASE__DSN_FILE 即可切到 secret
-  模式（前提是 secret 文件含完整 DSN 字符串）
 - secret 变更不会触发 service reload（Grafana / MySQL 不会重读）。改 secret
   后需要 `docker compose restart <service>`
 - 容器化 secret 不在 swarm mode 下用 `external: true`（单机 compose 场景够用；
   切 k8s 时改 k8s Secret 资源，docker secrets 不适用）
+
+## G13.9.6 followup 收尾：database_dsn secret 启用方式
+
+G13.9.4 留了 `ALPHAHUNTER__DATABASE__DSN_FILE` 注释行（dev 默认走 env 拼 DSN）。
+**未默认启用**是有意为之 — DSN secret 模式的安全收益主要在"切外部"场景，dev
+保持 env 模式启动更简单。owner 切外部 RDS 时可按下面 2 步启用 DSN secret：
+
+### Step 1：写 `docker/secrets/database_dsn.txt`（dev 不需要，prod 才加）
+
+```bash
+# dev 不需要这步（用 env 拼本地 DSN 即可）
+# 切外部时写完整 DSN 字符串（注意末尾不换行）：
+printf 'root:YOUR_RDS_PASSWORD@tcp(myrds.xxx.amazonaws.com:3306)/alphahunter?charset=utf8mb4&parseTime=True&loc=Local' \
+  > docker/secrets/database_dsn.txt
+chmod 600 docker/secrets/database_dsn.txt
+```
+
+### Step 2：compose 切换 DSN 来源
+
+`docker-compose.yml` 里 backend service 的 environment 段，把 DSN env 行注释，
+启用 DSN_FILE：
+
+```yaml
+      # G13.9.4：DSN 走 docker secret（切外部时启用）
+      ALPHAHUNTER__DATABASE__DSN_FILE: /run/secrets/database_dsn
+      # 注释掉 env 拼 DSN 那行
+      # ALPHAHUNTER__DATABASE__DSN: ${ALPHAHUNTER__DATABASE__DSN:-root:${MYSQL_ROOT_PASSWORD:-rootpass}@tcp(mysql:3306)/...}
+
+      # 别忘了在 services.backend.secrets 段加：
+      #   secrets:
+      #     - database_dsn
+```
+
+backend 启动时 `secrets.ResolveAll()`（G13.9.4 加的）会把 `DATABASE_DSN_FILE`
+的内容读进 `ALPHAHUNTER__DATABASE__DSN`，下游代码无感知。
+
+### 跟 env 模式的对比
+
+| 维度 | env 拼 DSN（dev 默认） | DSN secret（prod 推荐） |
+| --- | --- | --- |
+| 配置位置 | `.env` 变量 | `docker/secrets/database_dsn.txt` 文件 |
+| 切外部 | 改 `.env` 一行 | 改 secret 文件 + compose 切 FILE 模式 |
+| 进 git 风险 | `.env` gitignored | `docker/secrets/*` gitignored |
+| CI/CD | vault 解密 → `.env` | sops 加密 secret → deploy runner 解密 |
+| 适用 | dev / 单机 | 生产 / 多环境 |
+
+**何时启用 DSN_FILE**：
+- ✅ 切外部 RDS / CloudSQL（DSN 含敏感密码）
+- ❌ dev / 本地 DSN 拼 mysql:3306（env 模式更直接）
+
+**为何不默认启用**：
+DSN secret 模式相对 env 模式没有 dev 收益（dev 用本地 DSN，敏感度低），
+但增加一层配置（要写 secret 文件 + 改 compose 切换）。所以 dev 默认 env，
+切外部时 owner 主动切到 secret 模式。
