@@ -119,6 +119,10 @@ func TestPortfolio_Update_WrongUser(t *testing.T) {
 
 func TestPortfolio_Delete(t *testing.T) {
 	db := setupPortfolioTestDB(t)
+	// G7.5: Delete cascade 删 position，position 表必须存在
+	if err := db.AutoMigrate(&model.Position{}); err != nil {
+		t.Fatalf("automigrate position: %v", err)
+	}
 	svc := NewPortfolioService(db)
 	ctx := context.Background()
 
@@ -145,5 +149,67 @@ func TestPortfolio_Delete_WrongUser(t *testing.T) {
 	// user 1's portfolio still exists
 	if _, err := svc.Get(ctx, 1, res.ID); err != nil {
 		t.Errorf("user 1 portfolio should still exist, got %v", err)
+	}
+}
+
+func TestPortfolio_Delete_CascadePositions(t *testing.T) {
+	// G7.5 安全修复：删 portfolio 时 cascade 删其下所有 position，
+	// 避免"幽灵 position"（portfolio_id 指向不存在的 portfolio）。
+	db := setupPortfolioTestDB(t)
+	// 多 migrate 1 张表（Position）
+	if err := db.AutoMigrate(&model.Position{}); err != nil {
+		t.Fatalf("automigrate position: %v", err)
+	}
+	pfSvc := NewPortfolioService(db)
+	posSvc := NewPositionService(db)
+	ctx := context.Background()
+
+	pf, _ := pfSvc.Create(ctx, 1, CreateRequest{Name: "ToDelete", InitialCash: decimal.NewFromInt(100000)})
+	// 加 3 笔 position
+	for i, code := range []string{"600519.SH", "000001.SZ", "300750.SZ"} {
+		_, err := posSvc.Add(ctx, 1, pf.ID, AddPositionRequest{
+			TSCode: code, Shares: 100 * (i + 1), AvgCost: decimal.NewFromInt(1500),
+		})
+		if err != nil {
+			t.Fatalf("Add %s: %v", code, err)
+		}
+	}
+	// 确认有 3 笔
+	positions, _ := posSvc.List(ctx, 1, pf.ID)
+	if len(positions) != 3 {
+		t.Fatalf("setup: positions = %d, want 3", len(positions))
+	}
+
+	// 删 portfolio
+	if err := pfSvc.Delete(ctx, 1, pf.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	// 验证：portfolio 不在了
+	if _, err := pfSvc.Get(ctx, 1, pf.ID); !IsNotFound(err) {
+		t.Errorf("portfolio should be gone, got %v", err)
+	}
+	// 验证：所有 position 也都被 cascade 删了
+	for _, code := range []string{"600519.SH", "000001.SZ", "300750.SZ"} {
+		var p model.Position
+		err := db.Where("ts_code = ?", code).First(&p).Error
+		if err == nil {
+			t.Errorf("position %s should be cascade-deleted, still exists: %+v", code, p)
+		}
+	}
+}
+
+func TestPortfolio_Delete_NoPositions(t *testing.T) {
+	// G7.5 边界 case：删空 portfolio（无 position）也 OK
+	db := setupPortfolioTestDB(t)
+	if err := db.AutoMigrate(&model.Position{}); err != nil {
+		t.Fatalf("automigrate: %v", err)
+	}
+	pfSvc := NewPortfolioService(db)
+	ctx := context.Background()
+
+	pf, _ := pfSvc.Create(ctx, 1, CreateRequest{Name: "Empty", InitialCash: decimal.NewFromInt(1000)})
+	if err := pfSvc.Delete(ctx, 1, pf.ID); err != nil {
+		t.Errorf("Delete empty portfolio: %v", err)
 	}
 }

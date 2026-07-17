@@ -121,19 +121,43 @@ func (s *PortfolioService) Update(ctx context.Context, userID, id int64, req Upd
 // 当前 model.Position 没设外键，删 portfolio 不自动删 position。
 // 调用方需要先删 position 或显式接受\"幽灵 position\"——G7.3 范围
 // 不做 cascade，handler 层在 Delete 之前先 RemoveAllPositions。
+// Delete 删 portfolio + cascade 删其下所有 position。
+//
+// G7.5 安全修复：之前 model.Position 没设 FK 约束，删 portfolio 不
+// 删 position 会留"幽灵 position"（portfolio_id 指向不存在的 portfolio）。
+// 现在用 transaction 包裹，position 先删 → portfolio 再删，原子性保证。
+// 任何一步失败回滚整个事务，DB 状态保持一致。
+//
+// 注：G7.5 范围不在 model 加 FK（GORM 迁移现有数据时 FK constraint
+// 严格触发问题），仅 service 层做 cascade；后续 G+ 加 transaction 表
+// 时一并考虑 model 级 FK。
 func (s *PortfolioService) Delete(ctx context.Context, userID, id int64) error {
-	// 先校验归属（避免\"幽灵 404\"）
+	// 先校验归属（避免"幽灵 404"）
 	if _, err := s.Get(ctx, userID, id); err != nil {
 		return err
 	}
-	// 删 portfolio
-	res := s.db.WithContext(ctx).Where("id = ? AND user_id = ?", id, userID).
-		Delete(&model.Portfolio{})
-	if res.Error != nil {
-		return Wrap(fmt.Sprintf("Delete:%v", res.Error), ErrInternal)
-	}
-	return nil
+	// 事务：删 position + 删 portfolio
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 先删 position（cascade）
+		posRes := tx.Where("portfolio_id = ?", id).Delete(&model.Position{})
+		if posRes.Error != nil {
+			return Wrap(fmt.Sprintf("Delete:positions:%v", posRes.Error), ErrInternal)
+		}
+		// 再删 portfolio
+		pfRes := tx.Where("id = ? AND user_id = ?", id, userID).
+			Delete(&model.Portfolio{})
+		if pfRes.Error != nil {
+			return Wrap(fmt.Sprintf("Delete:portfolio:%v", pfRes.Error), ErrInternal)
+		}
+		if pfRes.RowsAffected == 0 {
+			// race condition：Get 已校验但并发删了
+			return ErrNotFound
+		}
+		return nil
+	})
+	return err
 }
+
 
 // Summary 聚合该 portfolio 的持仓快照 + 当前市值 + 盈亏。
 //
