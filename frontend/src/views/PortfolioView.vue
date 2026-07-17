@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import * as echarts from 'echarts/core'
+import { LineChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import { ElMessage, ElMessageBox } from 'element-plus'
+
+// 注册用到的 chart / component（避免把整个 echarts 拉进 bundle）。
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
 import { usePortfolioStore } from '@/stores/portfolio'
 import { usePositionStore } from '@/stores/position'
 import { useTransactionStore } from '@/stores/transaction'
+import { useSnapshotStore } from '@/stores/snapshot'
 import type { Portfolio } from '@/api/portfolio'
 
 const pfStore = usePortfolioStore()
 const posStore = usePositionStore()
 const transStore = useTransactionStore()
+const snapStore = useSnapshotStore()
 const showCreate = ref(false)
 const createForm = ref({ name: '', initial_cash: '100000' })
 const editingId = ref<number | null>(null)
@@ -155,8 +164,140 @@ function onExpandChange(_row: any, _expanded: any) {
     }
     void posStore.load(p.id)
     void transStore.load(p.id)
+    void snapStore.load(p.id)
   }
 }
+
+// ---- 收益率曲线 (G7.7) ----
+// 每个展开的 portfolio 独立一个 ECharts 实例；portfolio 关闭时 dispose。
+const snapCharts = new Map<number, echarts.ECharts>()
+const snapElMap = new Map<number, HTMLDivElement>()
+
+function setSnapEl(portfolioId: number, el: Element | null) {
+  if (el instanceof HTMLDivElement) {
+    snapElMap.set(portfolioId, el)
+  } else {
+    snapElMap.delete(portfolioId)
+  }
+}
+
+function getCssVar(name: string): string {
+  if (typeof window === 'undefined') return ''
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+}
+
+function renderSnapChart(portfolioId: number) {
+  const el = snapElMap.get(portfolioId)
+  if (!el) return
+  const rows = snapStore.getSnapshots(portfolioId)
+  let chart = snapCharts.get(portfolioId)
+  if (!chart) {
+    chart = echarts.init(el, 'dark')
+    snapCharts.set(portfolioId, chart)
+  }
+  const dates = rows.map((r) => r.snapshot_date)
+  const marketValues = rows.map((r) => Number(r.total_market_value))
+  const costValues = rows.map((r) => Number(r.total_cost_basis))
+  const upColor = getCssVar('--up') || '#f6465d'
+  const downColor = getCssVar('--down') || '#2cbd7c'
+  const brandColor = getCssVar('--brand') || '#5b8def'
+  const mutedColor = getCssVar('--text-tertiary') || '#9aa0a6'
+  const borderColor = getCssVar('--border-primary') || '#2a2e39'
+  chart.setOption({
+    backgroundColor: 'transparent',
+    tooltip: { trigger: 'axis' },
+    legend: {
+      data: ['总市值', '总成本'],
+      textStyle: { color: mutedColor, fontSize: 11 },
+      right: 12,
+      top: 4,
+    },
+    grid: { left: 60, right: 24, top: 36, bottom: 32 },
+    xAxis: {
+      type: 'category',
+      data: dates,
+      axisLine: { lineStyle: { color: borderColor } },
+      axisLabel: { color: mutedColor, fontSize: 10 },
+    },
+    yAxis: {
+      type: 'value',
+      scale: true,
+      splitLine: { lineStyle: { color: borderColor, type: 'dashed' } },
+      axisLabel: {
+        color: mutedColor,
+        fontSize: 10,
+        formatter: (v: number) => v.toLocaleString('zh-CN'),
+      },
+    },
+    series: [
+      {
+        name: '总市值',
+        type: 'line',
+        data: marketValues,
+        smooth: true,
+        showSymbol: marketValues.length <= 2,
+        lineStyle: { color: brandColor, width: 2 },
+        itemStyle: { color: brandColor },
+        areaStyle: { color: `${brandColor}22` },
+      },
+      {
+        name: '总成本',
+        type: 'line',
+        data: costValues,
+        smooth: true,
+        showSymbol: false,
+        lineStyle: { color: mutedColor, width: 1, type: 'dashed' },
+        itemStyle: { color: mutedColor },
+      },
+    ],
+  })
+  // 涨绿跌红辅助：最后一个市值 vs 最后一个成本 的盈亏着色（无 perf metric，依赖 legend）
+  void upColor
+  void downColor
+}
+
+function disposeSnapChart(portfolioId: number) {
+  const chart = snapCharts.get(portfolioId)
+  if (chart) {
+    chart.dispose()
+    snapCharts.delete(portfolioId)
+  }
+  snapElMap.delete(portfolioId)
+}
+
+// 每次该 portfolio 的 snapshots 更新（load 完成 / 手动 take 完成）→ 重画
+watch(
+  () => {
+    const all: Record<number, unknown> = {}
+    for (const [pid] of snapElMap) {
+      all[pid] = snapStore.getSnapshots(pid)
+    }
+    return all
+  },
+  () => {
+    for (const [pid] of snapElMap) {
+      void nextTick(() => renderSnapChart(pid))
+    }
+  },
+  { deep: true }
+)
+
+async function takeSnapshotNow(p: Portfolio) {
+  const view = await snapStore.take(p.id)
+  if (view) {
+    ElMessage.success(`已落 snapshot（${view.snapshot_date}）`)
+    // store.take 内部已 force load，watch 触发会重画
+  } else {
+    ElMessage.error(snapStore.error ?? '落 snapshot 失败')
+  }
+}
+
+// 离开页面时 dispose 所有 chart
+onUnmounted(() => {
+  for (const pid of [...snapCharts.keys()]) {
+    disposeSnapChart(pid)
+  }
+})
 
 async function submitPosition(p: Portfolio) {
   const form = posForms.value[p.id]
@@ -326,7 +467,26 @@ watch(expandedRows, (rows) => {
                     {{ fmtPct(posStore.getSummary(row.id)?.pl_pct ?? '0') }}
                   </div>
                 </div>
+                <div class="sum-cell sum-action">
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    :loading="snapStore.loading"
+                    data-test="snapshot-take"
+                    @click="takeSnapshotNow(row)"
+                  >
+                    立即落点
+                  </el-button>
+                </div>
               </div>
+
+              <!-- 收益率曲线 (G7.7)：每个 portfolio 独立 chart instance -->
+              <div
+                :ref="(el) => setSnapEl(row.id, el as Element | null)"
+                class="snapshot-chart"
+                data-test="snapshot-chart"
+              ></div>
 
               <!-- Add position form -->
               <div class="position-add">
@@ -657,7 +817,7 @@ watch(expandedRows, (rows) => {
 
 .position-summary {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, 1fr) auto;
   gap: var(--space-3);
   padding: var(--space-3);
   background: var(--bg-tertiary);
@@ -667,6 +827,16 @@ watch(expandedRows, (rows) => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.sum-action {
+  justify-content: center;
+}
+.snapshot-chart {
+  width: 100%;
+  height: 220px;
+  margin: var(--space-3) 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
 }
 .sum-label {
   font-size: var(--font-xs);
