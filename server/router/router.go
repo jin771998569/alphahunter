@@ -158,6 +158,14 @@ func InitRouter() *gin.Engine {
 				authed.PATCH("/portfolios/:id", pfH.PatchPortfolio)
 				authed.DELETE("/portfolios/:id", pfH.DeletePortfolio)
 			}
+			if global.AH_POSITION_SVC != nil {
+				posH := v1.NewPositionHandler(global.AH_POSITION_SVC)
+				// /portfolios/:id/positions 嵌套路由
+				authed.GET("/portfolios/:id/positions", posH.GetPositions)
+				authed.POST("/portfolios/:id/positions", posH.PostPosition)
+				authed.DELETE("/portfolios/:id/positions/:pos_id", posH.DeletePosition)
+				authed.GET("/portfolios/:id/summary", posH.GetPortfolioSummary)
+			}
 		}
 	}
 

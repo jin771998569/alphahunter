@@ -125,4 +125,9 @@ var (
 	// (Phase G7.3). Built in initialize/portfolio_manager.go.
 	// nil when db isn't available.
 	AH_PORTFOLIO_SVC *service.PortfolioService
+
+	// AH_POSITION_SVC is the per-portfolio position service
+	// (Phase G7.4). Built in initialize/position_manager.go.
+	// Depends on db; nil otherwise.
+	AH_POSITION_SVC *service.PositionService
 )

@@ -102,6 +102,9 @@ func main() {
 	// Portfolio service (Phase G7.3). Same pattern: Auth-required
 	// group, db-only dependency.
 	initialize.InitPortfolioManager()
+	// Position service (Phase G7.4). Joins quote_realtime for live
+	// P&L; depends only on db.
+	initialize.InitPositionManager()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone. The catalog lives in

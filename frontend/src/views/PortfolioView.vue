@@ -1,26 +1,54 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { usePortfolioStore } from '@/stores/portfolio'
+import { usePositionStore } from '@/stores/position'
 import type { Portfolio } from '@/api/portfolio'
 
-const store = usePortfolioStore()
+const pfStore = usePortfolioStore()
+const posStore = usePositionStore()
 const showCreate = ref(false)
 const createForm = ref({ name: '', initial_cash: '100000' })
 const editingId = ref<number | null>(null)
 const editForm = ref({ name: '', initial_cash: '' })
 
+// 持仓表单（每个 portfolio 独立一个）
+const posForms = ref<Record<number, { ts_code: string; shares: string; avg_cost: string }>>({})
+
+// 哪些 portfolio 行被展开
+const expandedRows = ref<Portfolio[]>([])
+
 onMounted(() => {
-  void store.load()
+  void pfStore.load()
 })
 
-const items = computed<Portfolio[]>(() => store.items)
+const items = computed<Portfolio[]>(() => pfStore.items)
 
 function fmtCash(cash: string): string {
   const n = Number(cash)
   if (!Number.isFinite(n)) return cash
   return `¥ ${n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+function fmtSigned(n: string, digits = 2): string {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return n
+  const sign = v >= 0 ? '+' : ''
+  return `${sign}${v.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
+}
+
+function fmtPct(n: string, digits = 2): string {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return '—'
+  const sign = v >= 0 ? '+' : ''
+  return `${sign}${v.toFixed(digits)}%`
+}
+
+function dirClass(n: string): 'up' | 'down' | 'flat' {
+  const v = Number(n)
+  if (!Number.isFinite(v) || v === 0) return 'flat'
+  return v >= 0 ? 'up' : 'down'
 }
 
 async function submitCreate() {
@@ -34,7 +62,7 @@ async function submitCreate() {
     return
   }
   try {
-    await store.create({ name, initial_cash: createForm.value.initial_cash })
+    await pfStore.create({ name, initial_cash: createForm.value.initial_cash })
     showCreate.value = false
     createForm.value = { name: '', initial_cash: '100000' }
     ElMessage.success('组合已创建')
@@ -42,11 +70,14 @@ async function submitCreate() {
     void e
   }
 }
+// template @click consumer — referenced from <el-button @click="submitCreate"> below
+void submitCreate
 
 function startEdit(p: Portfolio) {
   editingId.value = p.id
   editForm.value = { name: p.name, initial_cash: p.initial_cash }
 }
+void startEdit
 
 async function submitEdit() {
   if (editingId.value == null) return
@@ -60,17 +91,19 @@ async function submitEdit() {
     return
   }
   try {
-    await store.update(editingId.value, { name, initial_cash: editForm.value.initial_cash })
+    await pfStore.update(editingId.value, { name, initial_cash: editForm.value.initial_cash })
     editingId.value = null
     ElMessage.success('已更新')
   } catch (e) {
     void e
   }
 }
+void submitEdit
 
 function cancelEdit() {
   editingId.value = null
 }
+void cancelEdit
 
 async function removePortfolio(p: Portfolio) {
   try {
@@ -80,15 +113,89 @@ async function removePortfolio(p: Portfolio) {
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
   } catch {
-    return // user cancelled
+    return
   }
   try {
-    await store.remove(p.id)
+    await pfStore.remove(p.id)
+    posStore.reset(p.id)
     ElMessage.success('已删除')
   } catch (e) {
     void e
   }
 }
+void removePortfolio
+
+// 展开行变化时拉持仓
+// el-table expand-change 事件签名是 union of (row, expandedRows[]) | (row, expanded: boolean)。
+// 我们想拿 expandedRows，但 TS strict 要求 handler 同时满足两个签名 — 用 any 弱化。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function onExpandChange(_row: any, _expanded: any) {
+  // 用 el-table 暴露的内部 expandedRows 数组（getCurrentExpandedRows）
+  // 这里走迂回：每次展开都从 el-table 实例拿
+  const tbl = document.querySelector('.el-table') as any
+  const rows = tbl?.__vueParentComponent?.ctx?.store?.states?.expandRows?.value ?? []
+  expandedRows.value = rows as Portfolio[]
+  for (const p of expandedRows.value) {
+    if (!posForms.value[p.id]) {
+      posForms.value[p.id] = { ts_code: '', shares: '', avg_cost: '' }
+    }
+    void posStore.load(p.id)
+  }
+}
+
+async function submitPosition(p: Portfolio) {
+  const form = posForms.value[p.id]
+  if (!form) return
+  const tsCode = form.ts_code.trim()
+  const shares = Number(form.shares)
+  const avgCost = form.avg_cost.trim()
+  if (!tsCode) {
+    ElMessage.warning('请输入股票代码')
+    return
+  }
+  if (!Number.isInteger(shares) || shares <= 0) {
+    ElMessage.warning('股数必须为正整数')
+    return
+  }
+  if (!/^\d+(\.\d{1,4})?$/.test(avgCost)) {
+    ElMessage.warning('成本格式不对（最多 4 位小数）')
+    return
+  }
+  try {
+    await posStore.add(p.id, { ts_code: tsCode, shares, avg_cost: avgCost })
+    form.ts_code = ''
+    form.shares = ''
+    form.avg_cost = ''
+    ElMessage.success('持仓已更新')
+  } catch (e) {
+    void e
+  }
+}
+
+async function removePosition(portfolioId: number, posId: number) {
+  try {
+    await ElMessageBox.confirm('确认删除该持仓？', '删除持仓', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  try {
+    await posStore.remove(portfolioId, posId)
+    ElMessage.success('已删除')
+  } catch (e) {
+    void e
+  }
+}
+
+// 监听 expandedRows 确保新展开的行也加载
+watch(expandedRows, (rows) => {
+  for (const p of rows) {
+    if (posStore.getPositions(p.id).length === 0 && !posStore.loading) {
+      void posStore.load(p.id)
+    }
+  }
+})
 </script>
 
 <template>
@@ -96,62 +203,186 @@ async function removePortfolio(p: Portfolio) {
     <header class="topbar">
       <div>
         <h1 class="page-title">投资组合</h1>
-        <p class="muted">多组合管理 · 初始资金 · 持仓在 G7.4 加入</p>
+        <p class="muted">多组合管理 · 初始资金 · 持仓 P&L（点行展开管理）</p>
       </div>
       <el-button type="primary" data-test="portfolio-create" @click="showCreate = true">
         + 新建组合
       </el-button>
     </header>
 
-    <div v-if="store.error" class="err-banner">
-      加载失败：{{ store.error }}
+    <div v-if="pfStore.error" class="err-banner">
+      加载失败：{{ pfStore.error }}
     </div>
 
-    <div v-if="!items.length && !store.loading" class="panel empty-panel">
+    <div v-if="!items.length && !pfStore.loading" class="panel empty-panel">
       <div class="empty-icon">📊</div>
       <div class="empty-title">还没有组合</div>
-      <p class="empty-desc">
-        点右上「新建组合」开始。G7.4 会加入持仓跟踪 + 浮动盈亏计算。
-      </p>
+      <p class="empty-desc">点右上「新建组合」开始。展开行可加 / 删持仓 + 看 P&L。</p>
     </div>
 
     <section v-else class="panel">
-      <el-table :data="items" stripe>
+      <el-table
+        :data="items"
+        stripe
+        row-key="id"
+        @expand-change="onExpandChange"
+      >
+        <el-table-column type="expand">
+          <template #default="{ row: rawRow }">
+            <!-- TS narrows rawRow to DefaultRow; cast to Portfolio (data: items = Portfolio[]).
+                 Use `row` alias throughout the expand slot. -->
+            <div v-for="row in [rawRow as Portfolio]" :key="row.id" class="position-area">
+              <!-- Summary header -->
+              <div v-if="posStore.getSummary(row.id)" class="position-summary">
+                <div class="sum-cell">
+                  <div class="sum-label">持仓数</div>
+                  <div class="sum-value">{{ posStore.getSummary(row.id)?.position_count ?? 0 }}</div>
+                </div>
+                <div class="sum-cell">
+                  <div class="sum-label">总成本</div>
+                  <div class="sum-value mono">{{ fmtCash(posStore.getSummary(row.id)?.total_cost_basis ?? '0') }}</div>
+                </div>
+                <div class="sum-cell">
+                  <div class="sum-label">当前市值</div>
+                  <div class="sum-value mono">{{ fmtCash(posStore.getSummary(row.id)?.total_market_value ?? '0') }}</div>
+                </div>
+                <div class="sum-cell">
+                  <div class="sum-label">浮动盈亏</div>
+                  <div
+                    class="sum-value mono"
+                    :class="dirClass(posStore.getSummary(row.id)?.total_unrealized_pl ?? '0')"
+                  >
+                    {{ fmtSigned(posStore.getSummary(row.id)?.total_unrealized_pl ?? '0') }}
+                  </div>
+                </div>
+                <div class="sum-cell">
+                  <div class="sum-label">收益率</div>
+                  <div
+                    class="sum-value mono"
+                    :class="dirClass(posStore.getSummary(row.id)?.pl_pct ?? '0')"
+                  >
+                    {{ fmtPct(posStore.getSummary(row.id)?.pl_pct ?? '0') }}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Add position form -->
+              <div class="position-add">
+                <el-input
+                  v-model="posForms[row.id].ts_code"
+                  placeholder="ts_code (e.g. 600519.SH)"
+                  size="small"
+                  style="width: 180px"
+                  data-test="pos-ts-code"
+                />
+                <el-input
+                  v-model="posForms[row.id].shares"
+                  placeholder="股数 (整数)"
+                  size="small"
+                  style="width: 140px"
+                />
+                <el-input
+                  v-model="posForms[row.id].avg_cost"
+                  placeholder="avg_cost (元)"
+                  size="small"
+                  style="width: 140px"
+                  data-test="pos-avg-cost"
+                />
+                <el-button
+                  type="primary"
+                  size="small"
+                  :loading="posStore.loading"
+                  data-test="pos-submit"
+                  @click="submitPosition(row)"
+                >
+                  加仓 / 调仓
+                </el-button>
+                <span class="hint-text">同 (portfolio, ts_code) 会覆盖</span>
+              </div>
+
+              <!-- Position list -->
+              <el-table :data="posStore.getPositions(row.id)" size="small" class="pos-table">
+                <el-table-column prop="ts_code" label="代码" width="120" />
+                <el-table-column prop="shares" label="股数" width="100" align="right" />
+                <el-table-column label="成本" width="120" align="right">
+                  <template #default="{ row: p }">
+                    <span class="mono">{{ fmtCash(p.avg_cost) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="现价" width="120" align="right">
+                  <template #default="{ row: p }">
+                    <span class="mono">{{ p.current_price === '0' || p.current_price === '0.0000' ? '—' : fmtCash(p.current_price) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="市值" width="140" align="right">
+                  <template #default="{ row: p }">
+                    <span class="mono">{{ fmtCash(p.market_value) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="浮动盈亏" width="140" align="right">
+                  <template #default="{ row: p }">
+                    <span class="mono" :class="dirClass(p.unrealized_pl)">
+                      {{ fmtSigned(p.unrealized_pl) }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="收益率" width="120" align="right">
+                  <template #default="{ row: p }">
+                    <span class="mono" :class="dirClass(p.pl_pct)">
+                      {{ fmtPct(p.pl_pct) }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="100" align="right">
+                  <template #default="{ row: p }">
+                    <el-button size="small" type="danger" link @click="removePosition(row.id, p.id)">
+                      删除
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <div v-if="!posStore.getPositions(row.id).length" class="empty-pos">
+                暂无持仓。用上方表单加一笔。
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column label="组合名" min-width="160">
-          <template #default="{ row }: { row: Portfolio }">
-            <template v-if="editingId === row.id">
+          <template #default="{ row: r }">
+            <template v-if="editingId === r.id">
               <el-input v-model="editForm.name" size="small" />
             </template>
             <template v-else>
-              <span class="portfolio-name">{{ row.name }}</span>
+              <span class="portfolio-name">{{ (r as Portfolio).name }}</span>
             </template>
           </template>
         </el-table-column>
         <el-table-column label="初始资金" min-width="160">
-          <template #default="{ row }: { row: Portfolio }">
-            <template v-if="editingId === row.id">
+          <template #default="{ row: r }">
+            <template v-if="editingId === r.id">
               <el-input v-model="editForm.initial_cash" size="small" />
             </template>
             <template v-else>
-              <span class="mono">{{ fmtCash(row.initial_cash) }}</span>
+              <span class="mono">{{ fmtCash((r as Portfolio).initial_cash) }}</span>
             </template>
           </template>
         </el-table-column>
         <el-table-column label="创建时间" min-width="180">
-          <template #default="{ row }: { row: Portfolio }">
-            <span class="muted">{{ row.created_at?.replace('T', ' ').slice(0, 19) }}</span>
+          <template #default="{ row: r }">
+            <span class="muted">{{ (r as Portfolio).created_at?.replace('T', ' ').slice(0, 19) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="200" align="right">
-          <template #default="{ row }: { row: Portfolio }">
-            <template v-if="editingId === row.id">
+          <template #default="{ row: r }">
+            <template v-if="editingId === r.id">
               <el-button size="small" type="primary" @click="submitEdit">保存</el-button>
               <el-button size="small" @click="cancelEdit">取消</el-button>
             </template>
             <template v-else>
-              <el-button size="small" @click="startEdit(row)">编辑</el-button>
-              <el-button size="small" type="danger" @click="removePortfolio(row)">删除</el-button>
+              <el-button size="small" @click="startEdit(r as Portfolio)">编辑</el-button>
+              <el-button size="small" type="danger" @click="removePortfolio(r as Portfolio)">删除</el-button>
             </template>
           </template>
         </el-table-column>
@@ -170,7 +401,7 @@ async function removePortfolio(p: Portfolio) {
       </el-form>
       <template #footer>
         <el-button @click="showCreate = false">取消</el-button>
-        <el-button type="primary" :loading="store.loading" @click="submitCreate">创建</el-button>
+        <el-button type="primary" :loading="pfStore.loading" @click="submitCreate">创建</el-button>
       </template>
     </el-dialog>
   </div>
@@ -250,5 +481,67 @@ async function removePortfolio(p: Portfolio) {
   line-height: 1.8;
   max-width: 480px;
   margin: 0 auto;
+}
+
+.position-area {
+  padding: var(--space-3) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.position-summary {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+}
+.sum-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sum-label {
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+}
+.sum-value {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.sum-value.up {
+  color: var(--up);
+}
+.sum-value.down {
+  color: var(--down);
+}
+
+.position-add {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.hint-text {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+}
+
+.pos-table {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-sm);
+}
+
+.empty-pos {
+  padding: var(--space-4);
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: var(--font-sm);
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
 }
 </style>
