@@ -45,6 +45,13 @@ type JWT struct {
 	Issuer      string `mapstructure:"issuer"`
 }
 
+// Auth block — Phase G7.8: optional default-admin seed for fresh DBs.
+type Auth struct {
+	SeedDefaultAdmin bool   `mapstructure:"seed_default_admin"`
+	SeedUsername     string `mapstructure:"seed_username"`
+	SeedPassword     string `mapstructure:"seed_password"`
+}
+
 // DataSource block — tushare token etc.
 type DataSource struct {
 	TushareToken string `mapstructure:"tushare_token"`
@@ -206,6 +213,7 @@ type Config struct {
 	DB            DB            `mapstructure:"db"`
 	Redis         Redis         `mapstructure:"redis"`
 	JWT           JWT           `mapstructure:"jwt"`
+	Auth          Auth          `mapstructure:"auth"`
 	DataSource    DataSource    `mapstructure:"data_source"`
 	LLM           LLM           `mapstructure:"llm"`
 	Scheduler     Scheduler     `mapstructure:"scheduler"`

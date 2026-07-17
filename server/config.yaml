@@ -44,6 +44,16 @@ jwt:
   expires_time: 86400     # 秒，24h
   issuer: "alphahunter"
 
+# Auth (Phase G7.1+)
+# G7.8：首次启动时（user 表为空）seed 一个默认 admin，方便本地 / 演示部署
+# **生产环境务必关掉或换强密码**（被入侵 = 任意账户接管）
+auth:
+  # 是否在 user 表空时 seed 默认 admin
+  seed_default_admin: true
+  # 默认 admin 凭证（仅当 user 表为空时生效）
+  seed_username: "admin"
+  seed_password: "admin123"
+
 # 数据源 token（tushare 等）
 data_source:
   tushare_token: ""
