@@ -120,4 +120,9 @@ var (
 	// (Phase G7.2). Built in initialize/watchlist_manager.go.
 	// nil when db isn't available.
 	AH_WATCHLIST_SVC *service.WatchlistService
+
+	// AH_PORTFOLIO_SVC is the per-user portfolio service
+	// (Phase G7.3). Built in initialize/portfolio_manager.go.
+	// nil when db isn't available.
+	AH_PORTFOLIO_SVC *service.PortfolioService
 )

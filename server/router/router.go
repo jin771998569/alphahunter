@@ -150,6 +150,14 @@ func InitRouter() *gin.Engine {
 				authed.PATCH("/watchlist/:id", wlH.PatchWatchlist)
 				authed.DELETE("/watchlist/:id", wlH.DeleteWatchlist)
 			}
+			if global.AH_PORTFOLIO_SVC != nil {
+				pfH := v1.NewPortfolioHandler(global.AH_PORTFOLIO_SVC)
+				authed.GET("/portfolios", pfH.GetPortfolios)
+				authed.POST("/portfolios", pfH.PostPortfolio)
+				authed.GET("/portfolios/:id", pfH.GetPortfolio)
+				authed.PATCH("/portfolios/:id", pfH.PatchPortfolio)
+				authed.DELETE("/portfolios/:id", pfH.DeletePortfolio)
+			}
 		}
 	}
 

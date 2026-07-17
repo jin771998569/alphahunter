@@ -99,6 +99,9 @@ func main() {
 	// registered inside the Auth-required group so 401 fires first
 	// when no token is present.
 	initialize.InitWatchlistManager()
+	// Portfolio service (Phase G7.3). Same pattern: Auth-required
+	// group, db-only dependency.
+	initialize.InitPortfolioManager()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone. The catalog lives in
