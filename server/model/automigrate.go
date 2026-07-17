@@ -42,6 +42,7 @@ func MigrateAll(db *gorm.DB) error {
 		// User domain (G7)
 		&User{}, &Watchlist{},
 		&Portfolio{}, &Position{}, &PositionTransaction{},
+		&PortfolioSnapshot{},
 		// Scheduler job log (G3)
 		&JobLog{},
 	)

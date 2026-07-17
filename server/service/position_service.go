@@ -231,21 +231,46 @@ type PortfolioSummary struct {
 	Positions      []PositionView  `json:"positions"`
 }
 
-// Summary 取 portfolio summary。
+// Summary 取 portfolio summary（带 ownership 校验）。
 func (s *PositionService) Summary(ctx context.Context, userID, portfolioID int64) (*PortfolioSummary, error) {
-	positions, err := s.List(ctx, userID, portfolioID)
+	owns, err := s.portfolioBelongsToUser(ctx, userID, portfolioID)
 	if err != nil {
 		return nil, err
 	}
+	if !owns {
+		return nil, ErrNotFound
+	}
+	return s.summaryInternal(ctx, portfolioID)
+}
+
+// SummaryInternal 同 Summary 但跳过 ownership 校验（service 内部 /
+// daily job 用，调用方需自行保证 portfolioID 合法）。
+func (s *PositionService) SummaryInternal(ctx context.Context, portfolioID int64) (*PortfolioSummary, error) {
+	return s.summaryInternal(ctx, portfolioID)
+}
+
+// summaryInternal 私有：只读 + 聚合，不做 user 归属校验。
+func (s *PositionService) summaryInternal(ctx context.Context, portfolioID int64) (*PortfolioSummary, error) {
+	var rows []model.Position
+	if err := s.db.WithContext(ctx).
+		Where("portfolio_id = ?", portfolioID).
+		Order("ts_code asc").
+		Find(&rows).Error; err != nil {
+		return nil, Wrap(fmt.Sprintf("summary:list:%v", err), ErrInternal)
+	}
+	views := make([]PositionView, 0, len(rows))
+	for _, p := range rows {
+		views = append(views, s.buildView(ctx, p))
+	}
 	sum := &PortfolioSummary{
 		PortfolioID:    portfolioID,
-		PositionCount:  len(positions),
+		PositionCount:  len(views),
 		TotalCostBasis: decimal.Zero,
 		TotalMarketVal: decimal.Zero,
 		TotalUnrealPL:  decimal.Zero,
-		Positions:      positions,
+		Positions:      views,
 	}
-	for _, p := range positions {
+	for _, p := range views {
 		sum.TotalCostBasis = sum.TotalCostBasis.Add(p.CostBasis)
 		sum.TotalMarketVal = sum.TotalMarketVal.Add(p.MarketValue)
 		sum.TotalUnrealPL = sum.TotalUnrealPL.Add(p.UnrealizedPL)

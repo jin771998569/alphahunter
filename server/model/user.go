@@ -96,6 +96,44 @@ type PositionTransaction struct {
 
 func (PositionTransaction) TableName() string { return "position_transaction" }
 
+// PortfolioSnapshot mirrors the `portfolio_snapshot` table (G7.7).
+//
+// One row per (portfolio, snapshot_date) — daily point-in-time
+// aggregate of a portfolio's market value, cost basis, and unrealized
+// P&L. Driven by the daily snapshot job (jobs.SnapshotDaily) which
+// fans out per portfolio after the trading day settles (16:30 Asia/
+// Shanghai, after kline_sync).
+//
+// Why a separate table instead of replaying transaction history:
+//  - yield curve on PortfolioView needs cheap "value on date D" lookups
+//    (SELECT * FROM portfolio_snapshot WHERE portfolio_id=? AND
+//     snapshot_date BETWEEN ? AND ? ORDER BY snapshot_date)
+//  - replaying transactions against an in-memory position model is
+//    O(N transactions) per chart render; reading 250 points from
+//    snapshot is O(1)
+//  - the user can open the chart long after the positions have been
+//    mutated (sold off, restocked) and still see historical value
+//
+// Composite unique (portfolio_id, snapshot_date) makes the daily job
+// idempotent — re-running for the same day ON CONFLICT DO UPDATE
+// overwrites the row with fresh data (e.g. late quote sync).
+//
+// No FK to portfolio: matches G7's user-domain convention (G7.5
+// comment) where cascades live in the service layer.
+type PortfolioSnapshot struct {
+	ID                int64           `gorm:"column:id;primaryKey;autoIncrement"                                                  json:"id"`
+	PortfolioID       int64           `gorm:"column:portfolio_id;not null;uniqueIndex:uk_ps_port_date,priority:1"              json:"portfolio_id"`
+	SnapshotDate      time.Time       `gorm:"column:snapshot_date;not null;uniqueIndex:uk_ps_port_date,priority:2"              json:"snapshot_date"` // date-only (00:00:00 UTC)
+	PositionCount     int             `gorm:"column:position_count;not null;default:0"                                           json:"position_count"`
+	TotalCostBasis    decimal.Decimal `gorm:"column:total_cost_basis;type:decimal(20,4);not null;default:0"                    json:"total_cost_basis"`
+	TotalMarketValue  decimal.Decimal `gorm:"column:total_market_value;type:decimal(20,4);not null;default:0"                  json:"total_market_value"`
+	TotalUnrealizedPL decimal.Decimal `gorm:"column:total_unrealized_pl;type:decimal(20,4);not null;default:0"                 json:"total_unrealized_pl"`
+	PLPct             decimal.Decimal `gorm:"column:pl_pct;type:decimal(10,4);not null;default:0"                              json:"pl_pct"`
+	CreatedAt         time.Time       `gorm:"column:created_at;autoCreateTime"                                                  json:"created_at"`
+}
+
+func (PortfolioSnapshot) TableName() string { return "portfolio_snapshot" }
+
 // JobLog mirrors the `job_log` table (7 columns).
 //
 // One row per scheduled-job execution. `status` is one of

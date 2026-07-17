@@ -132,6 +132,16 @@ scheduler:
     - name: "forecast_batch"
       spec: "0 0 17 * * 1-5"
       enabled: false
+    # ---- Portfolio snapshot (G7.7) ----
+    # Daily point-in-time roll-up of every portfolio's market value /
+    # cost basis / unrealized P&L. Drives the PortfolioView yield curve
+    # (O(1) time-series reads). Schedule: workday 16:45 — 15 min after
+    # kline_sync (16:30) so today's daily kline is fresh, but still
+    # within trading-day-end so a late run doesn't accidentally land
+    # in tomorrow's bucket.
+    - name: "snapshot_daily"
+      spec: "0 45 16 * * 1-5"
+      enabled: false
 
 # 新闻聚合（Phase G10.6）
 news:

@@ -197,6 +197,19 @@ func buildJobFunc(
 		return jobs.RunWithLogging(db, name,
 			jobs.ForecastBatch(forecastSvc, global.AH_LOG), jobsLock, jobsLockTTL), true
 
+	case "snapshot_daily":
+		// Phase G7.7 — daily portfolio value roll-up so the
+		// PortfolioView yield curve has O(1) reads. Default-disabled
+		// (set enabled=true in config.yaml once you have at least one
+		// user with a portfolio). Returns ok=false when snapshotSvc
+		// is nil so empty deployments don't accumulate warn-logs.
+		if global.AH_SNAPSHOT_SVC == nil {
+			global.AH_LOG.Warn("snapshot_daily: snapshotSvc nil, skipping registration")
+			return nil, false
+		}
+		return jobs.RunWithLogging(db, name,
+			jobs.SnapshotDaily(global.AH_SNAPSHOT_SVC, global.AH_LOG), jobsLock, jobsLockTTL), true
+
 	default:
 		return nil, false
 	}

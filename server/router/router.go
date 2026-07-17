@@ -172,6 +172,12 @@ func InitRouter() *gin.Engine {
 				authed.POST("/portfolios/:id/transactions", transH.PostTransaction)
 				authed.GET("/portfolios/:id/transactions", transH.GetTransactions)
 			}
+			if global.AH_SNAPSHOT_SVC != nil {
+				snapH := v1.NewSnapshotHandler(global.AH_SNAPSHOT_SVC)
+				// G7.7：portfolio snapshot（daily value roll-up + 收益率曲线）
+				authed.GET("/portfolios/:id/snapshots", snapH.GetSnapshots)
+				authed.POST("/portfolios/:id/snapshots", snapH.PostSnapshot)
+			}
 		}
 	}
 

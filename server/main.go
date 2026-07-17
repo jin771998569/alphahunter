@@ -108,6 +108,10 @@ func main() {
 	// Transaction service (Phase G7.6). Buy/sell transaction log +
 	// realized P&L playback. Depends only on db.
 	initialize.InitTransactionManager()
+	// Snapshot service (Phase G7.7). Daily portfolio value roll-up
+	// (cost basis / market value / unrealized P&L). Depends on db +
+	// PositionService (reuses Summary aggregation).
+	initialize.InitSnapshotManager()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone. The catalog lives in

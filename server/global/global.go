@@ -136,4 +136,11 @@ var (
 	// Records immutable buy/sell rows + updates position (shares / avg_cost)
 	// + computes per-sell realized P&L via history playback.
 	AH_TRANSACTION_SVC *service.TransactionService
+
+	// AH_SNAPSHOT_SVC is the portfolio snapshot service (Phase G7.7).
+	// Built in initialize/snapshot_manager.go. Records daily point-in-time
+	// portfolio value (cost basis / market value / unrealized P&L) so the
+	// PortfolioView yield curve can be served as O(1) time-series reads
+	// instead of replaying transaction history on every chart render.
+	AH_SNAPSHOT_SVC *service.SnapshotService
 )
