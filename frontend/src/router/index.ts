@@ -84,6 +84,15 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '关于' },
   },
   {
+    // Phase G14.1: scheduler admin UI — CRUD on the
+    // scheduler_jobs table. Auto-refresh + manual Run / Edit /
+    // Delete. Backing API: /api/v1/system/scheduler/jobs[/:name].
+    path: '/scheduler',
+    name: 'scheduler',
+    component: () => import('@/views/SchedulerView.vue'),
+    meta: { title: '调度管理' },
+  },
+  {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
     component: () => import('@/views/NotFoundView.vue'),

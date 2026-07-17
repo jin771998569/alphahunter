@@ -18,6 +18,7 @@ const navItems = [
   { path: '/portfolio', label: '组合', icon: '◧' },
   { path: '/backtest', label: '回测', icon: '▦' },
   { path: '/agent', label: '策略问股', icon: '◊' },
+  { path: '/scheduler', label: '调度', icon: '⏱' },
   { path: '/about', label: '关于', icon: '○' },
 ]
 
