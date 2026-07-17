@@ -73,6 +73,29 @@ type Position struct {
 
 func (Position) TableName() string { return "position" }
 
+// PositionTransaction mirrors the `position_transaction` table.
+//
+// G7.6：每笔 buy / sell 交易一条记录（immutable log）。
+// buy  → shares += qty, avg_cost 用 volume-weighted average 重算
+// sell → shares -= qty, realized_pl += (sell_price - avg_cost) * qty
+//        avg_cost 不变（cost basis 保持，方便后续跨 sell 段算）
+// composite index (portfolio_id, ts_code, trans_date) for
+// "give me transactions for (portfolio, stock) chronologically" query。
+type PositionTransaction struct {
+	ID          int64     `gorm:"column:id;primaryKey;autoIncrement"                                                       json:"id"`
+	PortfolioID int64     `gorm:"column:portfolio_id;not null;index:idx_pt_port_code_date,priority:1"                   json:"portfolio_id"`
+	TSCode      string    `gorm:"column:ts_code;size:16;not null;index:idx_pt_port_code_date,priority:2"                 json:"ts_code"`
+	Action      string    `gorm:"column:action;size:8;not null"                                                          json:"action"` // "buy" or "sell"
+	Shares      int       `gorm:"column:shares;not null"                                                                   json:"shares"`
+	Price       decimal.Decimal `gorm:"column:price;type:decimal(12,4);not null"                                           json:"price"`
+	Fee         decimal.Decimal `gorm:"column:fee;type:decimal(12,4);not null;default:0"                                  json:"fee"`
+	TransDate   time.Time `gorm:"column:trans_date;not null;index:idx_pt_port_code_date,priority:3"                     json:"trans_date"`
+	Note        *string   `gorm:"column:note;size:255"                                                                     json:"note,omitempty"`
+	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime"                                                       json:"created_at"`
+}
+
+func (PositionTransaction) TableName() string { return "position_transaction" }
+
 // JobLog mirrors the `job_log` table (7 columns).
 //
 // One row per scheduled-job execution. `status` is one of

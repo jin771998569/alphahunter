@@ -166,6 +166,12 @@ func InitRouter() *gin.Engine {
 				authed.DELETE("/portfolios/:id/positions/:pos_id", posH.DeletePosition)
 				authed.GET("/portfolios/:id/summary", posH.GetPortfolioSummary)
 			}
+			if global.AH_TRANSACTION_SVC != nil {
+				transH := v1.NewTransactionHandler(global.AH_TRANSACTION_SVC)
+				// G7.6：buy/sell transaction log（per portfolio）
+				authed.POST("/portfolios/:id/transactions", transH.PostTransaction)
+				authed.GET("/portfolios/:id/transactions", transH.GetTransactions)
+			}
 		}
 	}
 

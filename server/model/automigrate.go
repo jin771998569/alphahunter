@@ -41,7 +41,7 @@ func MigrateAll(db *gorm.DB) error {
 		&BacktestRun{}, &BacktestTrade{},
 		// User domain (G7)
 		&User{}, &Watchlist{},
-		&Portfolio{}, &Position{},
+		&Portfolio{}, &Position{}, &PositionTransaction{},
 		// Scheduler job log (G3)
 		&JobLog{},
 	)

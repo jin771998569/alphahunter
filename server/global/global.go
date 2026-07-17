@@ -130,4 +130,10 @@ var (
 	// (Phase G7.4). Built in initialize/position_manager.go.
 	// Depends on db; nil otherwise.
 	AH_POSITION_SVC *service.PositionService
+
+	// AH_TRANSACTION_SVC is the buy/sell transaction log service
+	// (Phase G7.6). Built in initialize/transaction_manager.go.
+	// Records immutable buy/sell rows + updates position (shares / avg_cost)
+	// + computes per-sell realized P&L via history playback.
+	AH_TRANSACTION_SVC *service.TransactionService
 )

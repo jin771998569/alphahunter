@@ -105,6 +105,9 @@ func main() {
 	// Position service (Phase G7.4). Joins quote_realtime for live
 	// P&L; depends only on db.
 	initialize.InitPositionManager()
+	// Transaction service (Phase G7.6). Buy/sell transaction log +
+	// realized P&L playback. Depends only on db.
+	initialize.InitTransactionManager()
 	// GORM AutoMigrate (Phase G8.0 + G10.x additions). Idempotent —
 	// safe to run on every boot; creates tables / columns that don't
 	// exist, leaves existing ones alone. The catalog lives in

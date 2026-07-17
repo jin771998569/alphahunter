@@ -4,10 +4,12 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { usePortfolioStore } from '@/stores/portfolio'
 import { usePositionStore } from '@/stores/position'
+import { useTransactionStore } from '@/stores/transaction'
 import type { Portfolio } from '@/api/portfolio'
 
 const pfStore = usePortfolioStore()
 const posStore = usePositionStore()
+const transStore = useTransactionStore()
 const showCreate = ref(false)
 const createForm = ref({ name: '', initial_cash: '100000' })
 const editingId = ref<number | null>(null)
@@ -15,6 +17,15 @@ const editForm = ref({ name: '', initial_cash: '' })
 
 // 持仓表单（每个 portfolio 独立一个）
 const posForms = ref<Record<number, { ts_code: string; shares: string; avg_cost: string }>>({})
+
+// 交易表单（每个 portfolio 独立一个）
+const txForms = ref<Record<number, {
+  action: 'buy' | 'sell'
+  ts_code: string
+  shares: string
+  price: string
+  fee: string
+}>>({})
 
 // 哪些 portfolio 行被展开
 const expandedRows = ref<Portfolio[]>([])
@@ -139,7 +150,11 @@ function onExpandChange(_row: any, _expanded: any) {
     if (!posForms.value[p.id]) {
       posForms.value[p.id] = { ts_code: '', shares: '', avg_cost: '' }
     }
+    if (!txForms.value[p.id]) {
+      txForms.value[p.id] = { action: 'buy', ts_code: '', shares: '', price: '', fee: '0' }
+    }
     void posStore.load(p.id)
+    void transStore.load(p.id)
   }
 }
 
@@ -183,6 +198,53 @@ async function removePosition(portfolioId: number, posId: number) {
   try {
     await posStore.remove(portfolioId, posId)
     ElMessage.success('已删除')
+  } catch (e) {
+    void e
+  }
+}
+
+async function submitTransaction(p: Portfolio) {
+  const form = txForms.value[p.id]
+  if (!form) return
+  const tsCode = form.ts_code.trim()
+  const shares = Number(form.shares)
+  const price = form.price.trim()
+  if (!tsCode) {
+    ElMessage.warning('请输入股票代码')
+    return
+  }
+  if (!Number.isInteger(shares) || shares <= 0) {
+    ElMessage.warning('股数必须为正整数')
+    return
+  }
+  if (!/^\d+(\.\d{1,4})?$/.test(price)) {
+    ElMessage.warning('成交价格式不对（最多 4 位小数）')
+    return
+  }
+  const fee = form.fee.trim() || '0'
+  if (!/^\d+(\.\d{1,4})?$/.test(fee)) {
+    ElMessage.warning('手续费格式不对')
+    return
+  }
+  try {
+    const res = await transStore.record(p.id, {
+      ts_code: tsCode,
+      action: form.action,
+      shares,
+      price,
+      fee,
+    })
+    // 持仓数据变了（shares / avg_cost 改动），刷一下
+    void posStore.load(p.id, true)
+    form.ts_code = ''
+    form.shares = ''
+    form.price = ''
+    form.fee = '0'
+    const actionLabel = form.action === 'buy' ? '买入' : '卖出'
+    const realized = res.realized_pl !== '0' && res.realized_pl !== '0.0000'
+      ? `，已实现 ${fmtSigned(res.realized_pl)}`
+      : ''
+    ElMessage.success(`${actionLabel}已记录（new_shares=${res.new_shares}）${realized}`)
   } catch (e) {
     void e
   }
@@ -343,6 +405,109 @@ watch(expandedRows, (rows) => {
               </el-table>
               <div v-if="!posStore.getPositions(row.id).length" class="empty-pos">
                 暂无持仓。用上方表单加一笔。
+              </div>
+
+              <!-- 交易记录（G7.6）：buy / sell 流水 + realized P&L -->
+              <div class="tx-section">
+                <div class="tx-head">
+                  <span class="tx-title">交易记录</span>
+                  <div class="tx-toggle">
+                    <el-radio-group v-model="txForms[row.id].action" size="small">
+                      <el-radio-button value="buy">买入</el-radio-button>
+                      <el-radio-button value="sell">卖出</el-radio-button>
+                    </el-radio-group>
+                  </div>
+                  <el-input
+                    v-model="txForms[row.id].ts_code"
+                    placeholder="ts_code"
+                    size="small"
+                    style="width: 160px"
+                  />
+                  <el-input
+                    v-model="txForms[row.id].shares"
+                    placeholder="股数 (整数)"
+                    size="small"
+                    style="width: 120px"
+                  />
+                  <el-input
+                    v-model="txForms[row.id].price"
+                    placeholder="成交价"
+                    size="small"
+                    style="width: 120px"
+                  />
+                  <el-input
+                    v-model="txForms[row.id].fee"
+                    placeholder="手续费 (可选)"
+                    size="small"
+                    style="width: 130px"
+                  />
+                  <el-button
+                    type="primary"
+                    size="small"
+                    :loading="transStore.loading"
+                    @click="submitTransaction(row)"
+                  >
+                    记录
+                  </el-button>
+                  <span class="tx-hint">avg_cost / realized 自动计算</span>
+                </div>
+
+                <el-table
+                  v-if="transStore.getTransactions(row.id).length"
+                  :data="transStore.getTransactions(row.id)"
+                  size="small"
+                  class="tx-table"
+                >
+                  <el-table-column label="时间" min-width="150">
+                    <template #default="{ row: t }">
+                      <span class="mono">{{ t.trans_date?.replace('T', ' ').slice(0, 19) }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="动作" width="70">
+                    <template #default="{ row: t }">
+                      <el-tag
+                        :type="t.action === 'buy' ? 'danger' : 'success'"
+                        size="small"
+                      >
+                        {{ t.action === 'buy' ? '买' : '卖' }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="ts_code" label="代码" width="120" />
+                  <el-table-column label="股数" width="80" align="right">
+                    <template #default="{ row: t }">
+                      <span class="mono">{{ t.shares }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="成交价" width="100" align="right">
+                    <template #default="{ row: t }">
+                      <span class="mono">{{ fmtCash(t.price) }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="手续费" width="100" align="right">
+                    <template #default="{ row: t }">
+                      <span class="mono">{{ t.fee === '0' || !t.fee ? '—' : fmtCash(t.fee) }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="已实现盈亏" min-width="140" align="right">
+                    <template #default="{ row: t }">
+                      <span
+                        v-if="t.action === 'sell'"
+                        class="mono"
+                        :class="dirClass(t.realized_pl)"
+                      >
+                        {{ fmtSigned(t.realized_pl) }}
+                      </span>
+                      <span v-else class="muted">—</span>
+                    </template>
+                  </el-table-column>
+                </el-table>
+                <div
+                  v-else
+                  class="empty-pos"
+                >
+                  暂无交易记录。先用上方表单买第一笔。
+                </div>
               </div>
             </div>
           </template>
@@ -542,6 +707,39 @@ watch(expandedRows, (rows) => {
   color: var(--text-tertiary);
   font-size: var(--font-sm);
   background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+}
+
+.tx-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--border-secondary);
+}
+.tx-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.tx-title {
+  font-weight: 600;
+  font-size: var(--font-md);
+  color: var(--text-primary);
+  margin-right: var(--space-2);
+}
+.tx-toggle {
+  margin-right: var(--space-2);
+}
+.tx-hint {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+}
+.tx-table {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
   border-radius: var(--radius-sm);
 }
 </style>
