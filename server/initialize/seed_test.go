@@ -1,0 +1,205 @@
+package initialize
+
+import (
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+
+	"alphahunter/config"
+	"alphahunter/global"
+	"alphahunter/model"
+)
+
+// init wires a no-op logger so seed.go's global.AH_LOG calls
+// don't nil-deref. We use init() instead of TestMain so we don't
+// collide with the TestMain in gorm_test.go (same package).
+// Both gorm_test and seed_test see the no-op logger before any
+// test runs.
+//
+// Re-assign unconditionally so that if another init or test
+// file clobbered it, we still have a valid logger for our tests.
+func init() {
+	global.AH_LOG = zap.NewNop()
+}
+
+// setupSeedTestDB builds a fresh in-memory SQLite with the
+// scheduler_jobs table migrated. Each test gets its own DSN
+// so rows don't leak between cases.
+func setupSeedTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	dsn := "file:seed_test_" + t.Name() + "?mode=memory&cache=private"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&model.SchedulerJob{}); err != nil {
+		t.Fatalf("automigrate: %v", err)
+	}
+	return db
+}
+
+// TestPromoteCronSpec — table-driven, covers the two spec
+// shapes yaml can carry + the edge cases.
+//
+// Definition of "field count": number of whitespace-separated
+// tokens. 5 fields = 4 spaces, 6 fields = 5 spaces. The function
+// uses strings.Count(" ") as the gate (>= 5 means "already 6
+// fields, leave alone"; < 5 means "5 fields, prepend '0 '").
+func TestPromoteCronSpec(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("load tz: %v", err)
+	}
+	cases := []struct {
+		in, want string
+		remark   string
+	}{
+		// 5-field (4 spaces) -> prepend "0 "
+		{"0 9 * * 1-5", "0 0 9 * * 1-5", "5-field 'min hour dom mon dow'"},
+		{"30 16 * * *", "0 30 16 * * *", "5-field 'min hour dom mon dow' 30min"},
+		// 6-field (5 spaces) -> leave alone
+		{"0 0 9 * * 1-5", "0 0 9 * * 1-5", "6-field already, sec=0"},
+		{"30 0 9 * * 1-5", "30 0 9 * * 1-5", "6-field already, sec=30"},
+		{"* * 9-15 * * 1-5", "* * 9-15 * * 1-5", "6-field classic quote_sync"},
+		// whitespace-tolerant
+		{"  0 0 9 * * 1-5  ", "0 0 9 * * 1-5", "trimmed 6-field"},
+		// empty
+		{"", "", "empty -> empty"},
+	}
+	for _, c := range cases {
+		got := PromoteCronSpec(c.in, loc)
+		if got != c.want {
+			t.Errorf("PromoteCronSpec(%q) = %q, want %q (%s)",
+				c.in, got, c.want, c.remark)
+		}
+	}
+}
+
+// TestSeedSchedulerJobsIfEmpty_EmptyDBSeedsAll — case 1 from
+// the spec: empty DB + 3 yaml jobs → after seed, DB has 3 rows
+// (with 5→6-field promotion applied).
+func TestSeedSchedulerJobsIfEmpty_EmptyDBSeedsAll(t *testing.T) {
+	db := setupSeedTestDB(t)
+	loc := time.UTC
+
+	yaml := []config.SchedulerJob{
+		{Name: "stock_list_sync", Spec: "0 0 0 * * 0", Enabled: true},
+		{Name: "kline_sync", Spec: "0 30 16 * * *", Enabled: true},
+		{Name: "quote_sync", Spec: "* * 9-15 * * 1-5", Enabled: true},
+	}
+
+	if err := seedSchedulerJobsIfEmpty(db, yaml, loc); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	var rows []model.SchedulerJob
+	if err := db.Order("name asc").Find(&rows).Error; err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(rows))
+	}
+
+	// All yaml entries are already 6-field (5 spaces), so they
+	// pass through PromoteCronSpec unchanged. Verifies the
+	// seed path doesn't accidentally re-shape them.
+	want := map[string]string{
+		"stock_list_sync": "0 0 0 * * 0",
+		"kline_sync":      "0 30 16 * * *",
+		"quote_sync":      "* * 9-15 * * 1-5",
+	}
+	for _, r := range rows {
+		w, ok := want[r.Name]
+		if !ok {
+			t.Errorf("unexpected row: %q", r.Name)
+			continue
+		}
+		if r.Spec != w {
+			t.Errorf("%s spec = %q, want %q", r.Name, r.Spec, w)
+		}
+		// Description should be tagged as seeded.
+		if r.Description == "" {
+			t.Errorf("%s description empty (should be seeded)", r.Name)
+		}
+	}
+}
+
+// TestSeedSchedulerJobsIfEmpty_NonEmptyDBSkips — case 2: DB
+// already has rows → seed must be a no-op so user-edited specs
+// aren't blown away on restart.
+func TestSeedSchedulerJobsIfEmpty_NonEmptyDBSkips(t *testing.T) {
+	db := setupSeedTestDB(t)
+	loc := time.UTC
+
+	// Pre-seed one row.
+	if err := db.Create(&model.SchedulerJob{
+		Name:    "user_edited",
+		Spec:    "0 0 12 * * 1-5",
+		Enabled: true,
+	}).Error; err != nil {
+		t.Fatalf("pre-seed: %v", err)
+	}
+
+	yaml := []config.SchedulerJob{
+		{Name: "stock_list_sync", Spec: "0 0 0 * * 0", Enabled: true},
+		{Name: "kline_sync", Spec: "0 30 16 * * *", Enabled: true},
+	}
+
+	if err := seedSchedulerJobsIfEmpty(db, yaml, loc); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	var rows []model.SchedulerJob
+	if err := db.Find(&rows).Error; err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row (seed should skip), got %d", len(rows))
+	}
+	if rows[0].Name != "user_edited" {
+		t.Errorf("expected user_edited to survive, got %q", rows[0].Name)
+	}
+	if rows[0].Spec != "0 0 12 * * 1-5" {
+		t.Errorf("spec changed! got %q, want 0 0 12 * * 1-5", rows[0].Spec)
+	}
+}
+
+// TestSeedSchedulerJobsIfEmpty_PromotesFiveField — case 3: a
+// genuine 5-field spec in yaml (4 spaces) → after seed, the DB
+// row is 6-field (with "0 " prepended). This is the regression
+// test for the case where a user writes a 5-field spec in yaml
+// like "0 9 * * 1-5" (every weekday at 9am) and the seed path
+// must promote it to "0 0 9 * * 1-5" before saving.
+func TestSeedSchedulerJobsIfEmpty_PromotesFiveField(t *testing.T) {
+	db := setupSeedTestDB(t)
+	loc := time.UTC
+
+	yaml := []config.SchedulerJob{
+		{Name: "weekday_morning", Spec: "0 9 * * 1-5", Enabled: true},
+	}
+	if err := seedSchedulerJobsIfEmpty(db, yaml, loc); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	var row model.SchedulerJob
+	if err := db.Where("name = ?", "weekday_morning").First(&row).Error; err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	want := "0 0 9 * * 1-5"
+	if row.Spec != want {
+		t.Errorf("spec = %q, want %q (5-field must be promoted)", row.Spec, want)
+	}
+}
+
+// TestSeedSchedulerJobsIfEmpty_NilDB — the function must be a
+// no-op when db is nil (defensive — init code passes db
+// unconditionally, but tests may construct without).
+func TestSeedSchedulerJobsIfEmpty_NilDB(t *testing.T) {
+	if err := seedSchedulerJobsIfEmpty(nil, []config.SchedulerJob{
+		{Name: "x", Spec: "0 0 * * * *", Enabled: true},
+	}, time.UTC); err != nil {
+		t.Errorf("expected nil err on nil db, got %v", err)
+	}
+}

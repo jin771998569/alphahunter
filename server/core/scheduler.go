@@ -165,3 +165,43 @@ func (s *Scheduler) JobNames() []string {
 	sort.Strings(out)
 	return out
 }
+
+// Unregister removes a job from the cron and the in-memory map.
+// No-op if the name is unknown. Used when the DB-driven config
+// service (G14.1) wants to flip a job's enabled flag or change its
+// spec — it removes the old entry and re-registers fresh.
+func (s *Scheduler) Unregister(name string) {
+	rj, ok := s.jobs[name]
+	if !ok {
+		return
+	}
+	s.cron.Remove(rj.id)
+	delete(s.jobs, name)
+	s.log.Info("job unregistered", zap.String("name", name))
+}
+
+// HasJob reports whether a job is currently registered with the
+// underlying cron. Cheap O(1) map lookup.
+func (s *Scheduler) HasJob(name string) bool {
+	_, ok := s.jobs[name]
+	return ok
+}
+
+// Entry returns the robfig cron.Entry for a registered job, or nil
+// if the name is unknown. Used by the G14.1 SchedulerConfigService
+// to read next/prev fire times without re-parsing the spec.
+func (s *Scheduler) Entry(name string) *cron.Entry {
+	rj, ok := s.jobs[name]
+	if !ok {
+		return nil
+	}
+	e := s.cron.Entry(rj.id)
+	return &e
+}
+
+// RegisterFn is a thin pass-through alias for Register. Kept for
+// readability at the call site in initialize/scheduler_manager.go
+// (the DB-driven wiring) where the name-to-fn mapping lives.
+func (s *Scheduler) RegisterFn(name, spec string, fn func()) error {
+	return s.Register(name, spec, fn)
+}

@@ -149,6 +149,18 @@ func main() {
 		}
 	}
 
+	// ---- scheduler admin service (Phase G14.1) ----
+	// Wires the DB-driven CRUD service that powers the admin UI.
+	// Build it whenever db is up so the admin UI works even when
+	// config.scheduler.enabled=false (changes will be persisted to
+	// the DB; they just won't reach the live cron until the next
+	// boot when scheduler is re-enabled). When sched is nil the
+	// service skips the live re-registration step (applyToLiveScheduler
+	// is a no-op).
+	global.AH_SCHED_CFG_SVC = initialize.InitSchedulerConfigService(
+		sched, global.AH_DB, mgr, analysisSvc, global.AH_NOTIFY_MGR, global.AH_FORECAST_SVC,
+	)
+
 	// ---- start HTTP server ----
 	addr := fmt.Sprintf("%s:%d", global.AH_CONFIG.Server.Host, global.AH_CONFIG.Server.Port)
 	srv := &http.Server{

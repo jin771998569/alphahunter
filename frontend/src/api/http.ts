@@ -115,3 +115,12 @@ export async function patch<T>(
   const resp = await http.patch<T>(url, data, config)
   return resp.data
 }
+
+export async function put<T>(
+  url: string,
+  data?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  const resp = await http.put<T>(url, data, config)
+  return resp.data
+}

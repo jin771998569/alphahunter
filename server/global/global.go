@@ -105,6 +105,13 @@ var (
 	// disabled in config. Set in main.go after InitScheduler.
 	AH_SCHED *core.Scheduler
 
+	// AH_SCHED_CFG_SVC is the DB-driven admin-UI service (Phase
+	// G14.1). Wraps the scheduler_jobs table with CRUD that
+	// re-registers the live cron on every mutation. Built in
+	// initialize/scheduler_manager.go; nil when db is unavailable
+	// (then the admin routes are not registered).
+	AH_SCHED_CFG_SVC *service.SchedulerConfigService
+
 	// AH_WS_HUB is the in-memory WebSocket pub/sub hub for live market
 	// data (Phase G13.2). nil when config.ws.enabled=false. The Run
 	// goroutine is started by main.go in commit 2 of G13.2.
