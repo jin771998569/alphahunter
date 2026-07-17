@@ -65,13 +65,20 @@ http.interceptors.response.use(
         }
       }
     }
-    const msg =
-      error?.response?.data?.detail ||
-      error?.response?.data?.message ||
-      error?.response?.data?.error ||
-      error?.message ||
-      '请求失败'
-    ElMessage.error(msg)
+    const status = error?.response?.status
+    // 404 在我们的语义里常是"暂无数据"（financial_indicator 等还没同步的
+    // 表；后端用 ErrNotFound → 404 表达"该 ts_code 没记录"），不算用户错。
+    // 组件自己处理"暂无数据" UI（参考 FinancialView 的 notFound 分支），
+    // 拦截器不弹 ElMessage，避免 double-noise。
+    if (status !== 404) {
+      const msg =
+        error?.response?.data?.detail ||
+        error?.response?.data?.message ||
+        error?.response?.data?.error ||
+        error?.message ||
+        '请求失败'
+      ElMessage.error(msg)
+    }
     return Promise.reject(error)
   },
 )

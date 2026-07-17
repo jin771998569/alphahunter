@@ -13,10 +13,12 @@ const snapshot = ref<FinancialSnapshot | null>(null)
 const history = ref<FinancialHistoryItem[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
+const notFound = ref(false)
 
 async function load() {
   loading.value = true
   error.value = null
+  notFound.value = false
   try {
     const [snap, hist] = await Promise.all([
       fetchFinancial(tsCode.value),
@@ -25,7 +27,14 @@ async function load() {
     snapshot.value = snap
     history.value = hist.items
   } catch (e) {
-    error.value = (e as Error).message
+    const err = e as Error & { response?: { status?: number } }
+    if (err?.response?.status === 404) {
+      // financial_indicator 表是空的（financial_sync job 还没实现 / 未跑），
+      // 不算"加载失败"——是"暂无数据"。静默展示，避免 ElMessage 噪音。
+      notFound.value = true
+    } else {
+      error.value = err.message
+    }
   } finally {
     loading.value = false
   }
@@ -108,6 +117,16 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
       class="err-banner"
     >
       加载失败：{{ error }}
+    </div>
+
+    <div
+      v-else-if="notFound"
+      class="empty-banner"
+    >
+      <strong>{{ tsCode }}</strong> 暂无基本面数据。
+      <br>
+      <span class="muted">财务同步 job（<code>financial_sync</code>）目前是 stub，
+        还没接 tushare / akshare。启用后会按季度首日 01:00 自动拉取。</span>
     </div>
 
     <!-- 最新报告期 -->
@@ -330,6 +349,28 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
   border-radius: var(--radius-md);
   padding: var(--space-3) var(--space-4);
   font-size: var(--font-sm);
+}
+
+.empty-banner {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  border: 1px dashed var(--border-primary);
+  border-radius: var(--radius-md);
+  padding: var(--space-4) var(--space-5);
+  font-size: var(--font-sm);
+  line-height: 1.6;
+}
+.empty-banner code {
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  padding: 1px 6px;
+  background: var(--bg-secondary);
+  border-radius: 3px;
+  color: var(--text-primary);
+}
+.empty-banner .muted {
+  color: var(--text-tertiary);
+  font-size: var(--font-xs);
 }
 
 .panel {
