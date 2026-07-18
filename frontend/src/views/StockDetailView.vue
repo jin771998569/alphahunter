@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
-import { fetchRealtime, fetchStockDetail, fetchKLine, type Quote, type StockDetail, type KLinePoint } from '@/api/market'
+import {
+  fetchKLine,
+  fetchRealtime,
+  fetchStockDetail,
+  fetchStocks,
+  type KLinePoint,
+  type Quote,
+  type StockDetail,
+} from '@/api/market'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 
@@ -14,6 +22,7 @@ interface MarketWSMessage {
 }
 
 const route = useRoute()
+const router = useRouter()
 const code = computed(() => (route.params.code as string) || '')
 
 const detail = ref<StockDetail | null>(null)
@@ -21,6 +30,7 @@ const quote = ref<Quote | null>(null)
 const klines = ref<KLinePoint[]>([])
 const loading = ref(false)
 const wsError = ref('')
+const loadWarnings = ref<string[]>([])
 const flashState = ref<'up' | 'down' | ''>('')
 
 const ws = useWebSocket(() => {
@@ -71,6 +81,7 @@ watch(code, async (next, prev) => {
   quote.value = null
   klines.value = []
   wsError.value = ''
+  loadWarnings.value = []
   await loadSnapshot()
   if (next && ws.connected.value) subscribe(next)
 })
@@ -97,17 +108,44 @@ watch(
 )
 
 async function loadSnapshot() {
-  if (!code.value) return
   loading.value = true
+  loadWarnings.value = []
   try {
-    const [stockDetail, quoteResp, klineResp] = await Promise.all([
+    if (!code.value) {
+      try {
+        const first = await fetchStocks({ is_active: 1, limit: 1, offset: 0 })
+        if (first.items[0]) {
+          await router.replace(`/stocks/${first.items[0].ts_code}`)
+        } else {
+          loadWarnings.value.push('暂无可用股票')
+        }
+      } catch {
+        loadWarnings.value.push('股票列表加载失败')
+      }
+      return
+    }
+
+    const [stockResult, quoteResult, klineResult] = await Promise.allSettled([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
-      fetchKLine(code.value, { freq: 'daily', limit: 120 }).catch(() => ({ points: [] })),
+      fetchKLine(code.value, { freq: 'daily', limit: 120 }),
     ])
-    detail.value = stockDetail
-    quote.value = quoteResp.quotes[0] ?? null
-    klines.value = klineResp.points ?? []
+
+    if (stockResult.status === 'fulfilled') {
+      detail.value = stockResult.value
+    } else {
+      loadWarnings.value.push('基础信息加载失败')
+    }
+    if (quoteResult.status === 'fulfilled') {
+      quote.value = quoteResult.value.quotes[0] ?? null
+    } else {
+      loadWarnings.value.push('实时行情加载失败')
+    }
+    if (klineResult.status === 'fulfilled') {
+      klines.value = klineResult.value.points
+    } else {
+      loadWarnings.value.push('K 线加载失败')
+    }
   } finally {
     loading.value = false
   }
@@ -219,6 +257,16 @@ function formatVol(value: unknown) {
       type="warning"
       :closable="false"
       :title="wsError"
+      show-icon
+    />
+
+    <el-alert
+      v-for="warning in loadWarnings"
+      :key="warning"
+      class="alert"
+      type="warning"
+      :closable="false"
+      :title="warning"
       show-icon
     />
 
