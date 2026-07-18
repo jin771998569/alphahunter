@@ -45,5 +45,9 @@ func MigrateAll(db *gorm.DB) error {
 		&PortfolioSnapshot{},
 		// Scheduler job log (G3)
 		&JobLog{},
+		// Scheduler config (G14.1) — DB-driven cron spec / enabled
+		// flag, edited via the admin /scheduler page. The yaml's
+		// scheduler.jobs[] is only the one-time seed for this table.
+		&SchedulerJob{},
 	)
 }
