@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,11 +204,105 @@ func TestKlineSync_PartialFailureContinues(t *testing.T) {
 	}
 
 	records, err := jobs.KlineSync(mock, db, log)()
-	if err != nil {
-		t.Fatalf("kline_sync should not error on partial fail: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "1/3 symbols failed") {
+		t.Fatalf("expected partial failure, got records=%d err=%v", records, err)
 	}
 	if records != 2 {
 		t.Errorf("expected 2 records, got %d", records)
+	}
+}
+
+func TestKlineSync_AllFailed(t *testing.T) {
+	db := newTestDB(t)
+	log := zap.NewNop()
+
+	codes := []string{"000001.SZ", "600000.SH"}
+	seedStockCatalog(t, db, codes)
+	mock := &klineMockSource{
+		fetchKline: func(_ context.Context, _ string, _, _ time.Time) ([]model.KlineDaily, error) {
+			return nil, source.ErrNoData
+		},
+	}
+
+	records, err := jobs.KlineSync(mock, db, log)()
+	if err == nil || !strings.Contains(err.Error(), "2/2 symbols failed") {
+		t.Fatalf("expected all-failed error, got records=%d err=%v", records, err)
+	}
+	if records != 0 {
+		t.Fatalf("records=%d, want 0", records)
+	}
+}
+
+func TestKlineSync_Lookback(t *testing.T) {
+	db := newTestDB(t)
+	log := zap.NewNop()
+	seedStockCatalog(t, db, []string{"000001.SZ"})
+
+	var gotStart, gotEnd time.Time
+	mock := &klineMockSource{
+		fetchKline: func(_ context.Context, _ string, start, end time.Time) ([]model.KlineDaily, error) {
+			gotStart, gotEnd = start, end
+			return nil, nil
+		},
+	}
+
+	if _, err := jobs.KlineSync(mock, db, log)(); err != nil {
+		t.Fatalf("kline_sync: %v", err)
+	}
+	if gotStart.IsZero() || gotEnd.IsZero() {
+		t.Fatal("FetchKlineDaily did not receive a date window")
+	}
+	if gotStart.AddDate(0, 0, 180).After(gotEnd) {
+		t.Fatalf("lookback=%v, want at least 180 calendar days", gotEnd.Sub(gotStart))
+	}
+}
+
+func TestKlineSync_PacesUpstreamCalls(t *testing.T) {
+	db := newTestDB(t)
+	log := zap.NewNop()
+	seedStockCatalog(t, db, []string{"000001.SZ", "600000.SH"})
+
+	var calls []time.Time
+	mock := &klineMockSource{
+		fetchKline: func(_ context.Context, _ string, _, _ time.Time) ([]model.KlineDaily, error) {
+			calls = append(calls, time.Now())
+			return nil, nil
+		},
+	}
+
+	if _, err := jobs.KlineSync(mock, db, log)(); err != nil {
+		t.Fatalf("kline_sync: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("calls=%d, want 2", len(calls))
+	}
+	if gap := calls[1].Sub(calls[0]); gap < 140*time.Millisecond {
+		t.Fatalf("upstream call gap=%v, want at least 140ms", gap)
+	}
+}
+
+func TestKlineSync_AllowsPacedFullCatalog(t *testing.T) {
+	db := newTestDB(t)
+	log := zap.NewNop()
+	seedStockCatalog(t, db, []string{"000001.SZ"})
+
+	var remaining time.Duration
+	mock := &klineMockSource{
+		fetchKline: func(ctx context.Context, _ string, _, _ time.Time) ([]model.KlineDaily, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("FetchKlineDaily context has no deadline")
+			}
+			remaining = time.Until(deadline)
+			return nil, nil
+		},
+	}
+
+	if _, err := jobs.KlineSync(mock, db, log)(); err != nil {
+		t.Fatalf("kline_sync: %v", err)
+	}
+	if remaining < 25*time.Minute {
+		t.Fatalf("context remaining=%v, want at least 25m", remaining)
 	}
 }
 
@@ -258,5 +353,39 @@ func TestKlineSync_JobLogWritten(t *testing.T) {
 	}
 	if logRow.RecordsAffected != 1 {
 		t.Errorf("expected records=1, got %d", logRow.RecordsAffected)
+	}
+}
+
+func TestKlineSync_PartialFailureJobLogRecordsRows(t *testing.T) {
+	db := newTestDB(t)
+	log := zap.NewNop()
+	seedStockCatalog(t, db, []string{"000001.SZ", "600000.SH"})
+
+	mock := &klineMockSource{
+		fetchKline: func(_ context.Context, tsCode string, _, _ time.Time) ([]model.KlineDaily, error) {
+			if tsCode == "600000.SH" {
+				return nil, source.ErrNoData
+			}
+			return []model.KlineDaily{{
+				TSCode: tsCode, TradeDate: time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC),
+			}}, nil
+		},
+	}
+
+	jobName := "test_kline_sync_partial_log"
+	jobs.RunWithLogging(db, jobName, jobs.KlineSync(mock, db, log), nil, 0)()
+
+	var logRow model.JobLog
+	if err := db.Where("job_name = ?", jobName).First(&logRow).Error; err != nil {
+		t.Fatalf("query job_log: %v", err)
+	}
+	if logRow.Status != "failed" {
+		t.Fatalf("status=%q, want failed", logRow.Status)
+	}
+	if logRow.RecordsAffected != 1 {
+		t.Fatalf("records=%d, want 1", logRow.RecordsAffected)
+	}
+	if !logRow.ErrorMessage.Valid || !strings.Contains(logRow.ErrorMessage.String, "1/2 symbols failed") {
+		t.Fatalf("error_message=%q, want partial failure summary", logRow.ErrorMessage.String)
 	}
 }

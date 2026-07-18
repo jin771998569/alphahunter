@@ -25,17 +25,17 @@ import (
 //
 // Flow:
 //  1. Read all ts_codes from the `stock` table.
-//  2. Batch-fetch 50 codes at a time over the last 30 days.
+//  2. Batch-fetch 50 codes at a time over the last 180 days.
 //  3. Upsert per-batch rows into kline_daily.
 //
-// On any batch failure we log and continue (so one bad code does not
-// poison the whole run); we still return total rows affected so
-// job_log sees the real number.
+// Per-symbol failures do not prevent successful rows from being
+// persisted, but the final error remains non-nil so job_log records a
+// truthful failed status alongside the partial row count.
 //
 // Returns total rows affected for job_log.
 func KlineSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int, error) {
 	return func() (int, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), klineSyncTimeout)
 		defer cancel()
 
 		// 1. Pull the catalog.
@@ -56,13 +56,16 @@ func KlineSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int, err
 			zap.Int("batch_size", klineBatchSize),
 		)
 
-		// 2. Window: last 30 calendar days. End = now (so we capture today's bar
+		// 2. Window: last 180 calendar days. End = now (so we capture today's bar
 		//    even before midnight).
 		end := time.Now()
 		start := end.AddDate(0, 0, -klineLookbackDays)
 
 		totalUpserted := 0
 		totalBatches := 0
+		totalFailed := 0
+		var firstErr error
+		pacer := &klineRequestPacer{}
 		for i := 0; i < len(codes); i += klineBatchSize {
 			endIdx := i + klineBatchSize
 			if endIdx > len(codes) {
@@ -71,18 +74,12 @@ func KlineSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int, err
 			batch := codes[i:endIdx]
 			totalBatches++
 
-			rows, fetchErr := fetchKlineForBatch(ctx, src, batch, start, end)
-			if fetchErr != nil {
-				// Best-effort: log and move on. The job's job_log will still
-				// reflect partial success.
-				log.Warn("kline_sync: batch fetch failed",
-					zap.Int("batch_idx", totalBatches),
-					zap.Int("batch_size", len(batch)),
-					zap.Error(fetchErr),
-				)
-				continue
+			fetchResult := fetchKlineForBatch(ctx, src, batch, start, end, pacer)
+			totalFailed += fetchResult.failed
+			if firstErr == nil && fetchResult.firstErr != nil {
+				firstErr = fetchResult.firstErr
 			}
-			if len(rows) == 0 {
+			if len(fetchResult.rows) == 0 {
 				continue
 			}
 
@@ -95,13 +92,17 @@ func KlineSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int, err
 					"open", "high", "low", "close", "pre_close",
 					"change_pct", "vol", "amount", "turnover_rate", "adj_factor",
 				}),
-			}).Create(rows)
+			}).Create(fetchResult.rows)
 			if res.Error != nil {
 				log.Warn("kline_sync: batch upsert failed",
 					zap.Int("batch_idx", totalBatches),
 					zap.Int("batch_size", len(batch)),
 					zap.Error(res.Error),
 				)
+				totalFailed += fetchResult.succeeded
+				if firstErr == nil {
+					firstErr = fmt.Errorf("persist batch %d: %w", totalBatches, res.Error)
+				}
 				continue
 			}
 			totalUpserted += int(res.RowsAffected)
@@ -110,42 +111,96 @@ func KlineSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int, err
 		log.Info("kline_sync: done",
 			zap.Int("batches", totalBatches),
 			zap.Int("rows_affected", totalUpserted),
+			zap.Int("symbols_failed", totalFailed),
 		)
+		if totalFailed > 0 {
+			return totalUpserted, fmt.Errorf(
+				"kline_sync: %d/%d symbols failed: %w",
+				totalFailed, len(codes), firstErr,
+			)
+		}
 		return totalUpserted, nil
 	}
+}
+
+type klineFetchResult struct {
+	rows      []model.KlineDaily
+	succeeded int
+	failed    int
+	firstErr  error
+}
+
+type klineRequestPacer struct {
+	lastCall time.Time
+}
+
+func (p *klineRequestPacer) wait(ctx context.Context) error {
+	if !p.lastCall.IsZero() {
+		remaining := klineRequestInterval - time.Since(p.lastCall)
+		if remaining > 0 {
+			timer := time.NewTimer(remaining)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	p.lastCall = time.Now()
+	return nil
 }
 
 // fetchKlineForBatch calls src.FetchKlineDaily for each code in the
 // batch sequentially. We don't fan out in parallel because the source
 // layer (akshare HTTP) is rate-limited; sequential keeps us polite.
 //
-// On a per-code error we log + skip so the batch as a whole stays
-// useful. Returns the flattened row slice.
+// On a per-code error we count + skip so the batch as a whole stays
+// useful. The caller persists successful rows and reports aggregate
+// failures after all batches have been attempted.
 func fetchKlineForBatch(
 	ctx context.Context,
 	src source.Source,
 	codes []string,
 	start, end time.Time,
-) ([]model.KlineDaily, error) {
+	pacer *klineRequestPacer,
+) klineFetchResult {
 	// If the source supports batch fetch in one call, we'd use that —
 	// our interface doesn't, so iterate.
-	all := make([]model.KlineDaily, 0, len(codes)*16)
-	for _, code := range codes {
+	result := klineFetchResult{
+		rows: make([]model.KlineDaily, 0, len(codes)*16),
+	}
+	for idx, code := range codes {
+		if err := pacer.wait(ctx); err != nil {
+			result.failed += len(codes) - idx
+			if result.firstErr == nil {
+				result.firstErr = err
+			}
+			break
+		}
 		rows, err := src.FetchKlineDaily(ctx, code, start, end)
 		if err != nil {
-			// Best-effort: skip the failing code.
+			result.failed++
+			if result.firstErr == nil {
+				result.firstErr = err
+			}
 			continue
 		}
-		all = append(all, rows...)
+		result.succeeded++
+		result.rows = append(result.rows, rows...)
 	}
-	return all, nil
+	return result
 }
 
 // klineBatchSize is the per-call batch size. 50 is a balance between
-// request count and source rate limits (~6 requests/sec for akshare).
+// write size and source rate limits (~6 requests/sec for akshare).
 const klineBatchSize = 50
 
-// klineLookbackDays is how many days back we pull on each run. 30
-// covers weekends / holidays and gives the service write-back path
-// something to find on DB-miss.
-const klineLookbackDays = 30
+// klineLookbackDays is how many calendar days back we pull on each run.
+const klineLookbackDays = 180
+
+// klineRequestInterval caps upstream calls at roughly 6.7 requests/sec.
+const klineRequestInterval = 150 * time.Millisecond
+
+// klineSyncTimeout leaves enough room to pace a full A-share catalog.
+const klineSyncTimeout = 30 * time.Minute
