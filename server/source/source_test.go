@@ -3,6 +3,7 @@ package source_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,16 +22,16 @@ import (
 type mockSource struct {
 	name string
 
-	HealthCheckFunc        func(ctx context.Context) error
-	FetchStockListFunc     func(ctx context.Context) ([]model.Stock, error)
-	FetchIndexListFunc     func(ctx context.Context) ([]model.IndexBasic, error)
-	FetchIndustryListFunc  func(ctx context.Context) ([]model.Industry, error)
-	FetchKlineDailyFunc    func(ctx context.Context, tsCode string, start, end time.Time) ([]model.KlineDaily, error)
-	FetchKline30MFunc      func(ctx context.Context, tsCode string, tradeDate time.Time) ([]model.Kline30M, error)
-	FetchQuoteRealtimeFunc func(ctx context.Context, tsCodes []string) ([]model.QuoteRealtime, error)
-	FetchFinancialBalanceFunc  func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialBalance, error)
-	FetchFinancialCashflowFunc func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialCashflow, error)
-	FetchFinancialIncomeFunc   func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIncome, error)
+	HealthCheckFunc             func(ctx context.Context) error
+	FetchStockListFunc          func(ctx context.Context) ([]model.Stock, error)
+	FetchIndexListFunc          func(ctx context.Context) ([]model.IndexBasic, error)
+	FetchIndustryListFunc       func(ctx context.Context) ([]model.Industry, error)
+	FetchKlineDailyFunc         func(ctx context.Context, tsCode string, start, end time.Time) ([]model.KlineDaily, error)
+	FetchKline30MFunc           func(ctx context.Context, tsCode string, tradeDate time.Time) ([]model.Kline30M, error)
+	FetchQuoteRealtimeFunc      func(ctx context.Context, tsCodes []string) ([]model.QuoteRealtime, error)
+	FetchFinancialBalanceFunc   func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialBalance, error)
+	FetchFinancialCashflowFunc  func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialCashflow, error)
+	FetchFinancialIncomeFunc    func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIncome, error)
 	FetchFinancialIndicatorFunc func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIndicator, error)
 }
 
@@ -166,7 +167,7 @@ func TestManager_PermanentErrorNoFallback(t *testing.T) {
 	}
 }
 
-func TestManager_AllTransientsFail(t *testing.T) {
+func TestManager_AllTransientsFailReturnsLastFallbackError(t *testing.T) {
 	primary := &mockSource{name: "primary-down"}
 	primary.FetchStockListFunc = func(ctx context.Context) ([]model.Stock, error) {
 		return nil, source.ErrRateLimited
@@ -181,8 +182,11 @@ func TestManager_AllTransientsFail(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error after all sources failed")
 	}
-	if !errors.Is(err, source.ErrRateLimited) {
-		t.Fatalf("expected wrapped ErrRateLimited, got %v", err)
+	if !errors.Is(err, source.ErrSourceUnavailable) {
+		t.Fatalf("expected wrapped fallback ErrSourceUnavailable, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "fallback-down") {
+		t.Fatalf("expected fallback source name in error, got %v", err)
 	}
 }
 

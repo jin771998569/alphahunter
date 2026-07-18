@@ -100,7 +100,7 @@ func (m *Manager) HealthReport(ctx context.Context) HealthReport {
 // Returns:
 //   - first successful result, OR
 //   - first permanent error (ErrNoData / ErrNotImplemented), OR
-//   - error wrapping the primary's last transient error if all fail.
+//   - error wrapping the last attempted source error if all fail.
 func trySources[T any](
 	ctx context.Context,
 	opName string,
@@ -127,8 +127,10 @@ func trySources[T any](
 		zap.String("source", primary.Name()),
 		zap.Error(err),
 	)
+	lastSource := primary.Name()
+	lastErr := err
 	for i, fb := range fallbacks {
-		res, err := op(ctx, fb)
+		res, err = op(ctx, fb)
 		if err == nil {
 			log.Info("source op succeeded via fallback",
 				zap.String("op", opName),
@@ -146,8 +148,11 @@ func trySources[T any](
 			)
 			return zero, err
 		}
+		lastSource = fb.Name()
+		lastErr = err
 	}
-	return zero, fmt.Errorf("source op %s exhausted all sources, last err from primary: %w", opName, err)
+	return zero, fmt.Errorf("source op %s exhausted all sources, last err from %s: %w",
+		opName, lastSource, lastErr)
 }
 
 // ---- public Fetch* methods (mirror the Source interface) ----
