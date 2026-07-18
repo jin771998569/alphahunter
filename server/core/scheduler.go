@@ -53,8 +53,11 @@ func NewScheduler(tz *time.Location, log *zap.Logger) *Scheduler {
 	}
 	return &Scheduler{
 		cron: cron.New(
-			cron.WithSeconds(),      // 6-field spec (sec min hour dom mon dow)
+			cron.WithSeconds(), // 6-field spec (sec min hour dom mon dow)
 			cron.WithLocation(tz),
+			cron.WithChain(cron.SkipIfStillRunning(
+				cron.VerbosePrintfLogger(zap.NewStdLog(log)),
+			)),
 		),
 		log:  log,
 		jobs: make(map[string]registeredJob),
@@ -64,9 +67,10 @@ func NewScheduler(tz *time.Location, log *zap.Logger) *Scheduler {
 // Register adds a named job. spec is a 6-field cron expression.
 // Re-registering the same name overwrites the previous entry.
 //
-// fn runs synchronously inside the cron goroutine; if it blocks for
-// long, the next tick may overlap. Each call is wrapped at the call
-// site with jobs.RunWithLogging so failures are recorded.
+// fn runs synchronously inside the cron goroutine. The scheduler's
+// global chain skips a tick when the previous invocation is still
+// running. Each call is wrapped at the call site with
+// jobs.RunWithLogging so failures are recorded.
 func (s *Scheduler) Register(name, spec string, fn func()) error {
 	id, err := s.cron.AddFunc(spec, fn)
 	if err != nil {

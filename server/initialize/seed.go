@@ -13,6 +13,11 @@ import (
 	"alphahunter/model"
 )
 
+const (
+	legacyQuoteEverySecondSpec = "* * 9-15 * * 1-5"
+	quoteEveryMinuteSpec       = "0 * 9-15 * * 1-5"
+)
+
 // seedSchedulerJobsIfEmpty copies the yaml's scheduler.jobs[] into
 // scheduler_jobs the first time the app boots against an empty DB.
 // Subsequent boots no-op (so user-edited specs in the admin UI
@@ -30,6 +35,14 @@ import (
 func seedSchedulerJobsIfEmpty(db *gorm.DB, yamlJobs []config.SchedulerJob, tz *time.Location) error {
 	if db == nil {
 		return nil
+	}
+	// G16 repairs the exact quote_sync value previously seeded as a
+	// six-field every-second expression. Run this migration even when
+	// the table is non-empty so existing installations are corrected.
+	if err := db.Model(&model.SchedulerJob{}).
+		Where("name = ? AND spec = ?", "quote_sync", legacyQuoteEverySecondSpec).
+		Update("spec", quoteEveryMinuteSpec).Error; err != nil {
+		return err
 	}
 	var count int64
 	if err := db.Model(&model.SchedulerJob{}).Count(&count).Error; err != nil {
@@ -89,6 +102,9 @@ func PromoteCronSpec(spec string, _ *time.Location) string {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return ""
+	}
+	if spec == legacyQuoteEverySecondSpec {
+		return quoteEveryMinuteSpec
 	}
 	// Already 6 fields: leave alone.
 	if strings.Count(spec, " ") >= 5 {

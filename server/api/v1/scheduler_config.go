@@ -12,8 +12,8 @@ import (
 
 // Scheduler-config CRUD handlers (Phase G14.1).
 //
-// Routes (mounted in router.go, only when global.AH_SCHED_CFG_SVC
-// is non-nil):
+// Routes are always mounted in router.go. When
+// global.AH_SCHED_CFG_SVC is nil, handlers return 503:
 //
 //	GET    /api/v1/system/scheduler/jobs        — list all jobs
 //	POST   /api/v1/system/scheduler/jobs        — create a new job

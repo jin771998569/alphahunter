@@ -71,18 +71,17 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/stock/count", v1.StockCountHandler)
 		apiV1.GET("/system/scheduler", v1.SchedulerHandler)
 		apiV1.POST("/system/scheduler/run", v1.RunJobHandler)
-		// Scheduler admin CRUD (Phase G14.1). Only mounted when
-		// the config service is wired (i.e. db is up). The route
-		// paths live under /system/scheduler/jobs so they don't
+		// Scheduler admin CRUD (Phase G14.1). Always mounted so
+		// handlers can return a diagnostic 503 when DB-backed service
+		// wiring is unavailable. The route paths live under
+		// /system/scheduler/jobs so they don't
 		// collide with the existing /system/scheduler snapshot or
 		// /system/scheduler/run manual trigger.
-		if global.AH_SCHED_CFG_SVC != nil {
-			apiV1.GET("/system/scheduler/jobs", v1.ListSchedulerJobsHandler)
-			apiV1.POST("/system/scheduler/jobs", v1.CreateSchedulerJobHandler)
-			apiV1.GET("/system/scheduler/jobs/:name", v1.GetSchedulerJobHandler)
-			apiV1.PUT("/system/scheduler/jobs/:name", v1.UpdateSchedulerJobHandler)
-			apiV1.DELETE("/system/scheduler/jobs/:name", v1.DeleteSchedulerJobHandler)
-		}
+		apiV1.GET("/system/scheduler/jobs", v1.ListSchedulerJobsHandler)
+		apiV1.POST("/system/scheduler/jobs", v1.CreateSchedulerJobHandler)
+		apiV1.GET("/system/scheduler/jobs/:name", v1.GetSchedulerJobHandler)
+		apiV1.PUT("/system/scheduler/jobs/:name", v1.UpdateSchedulerJobHandler)
+		apiV1.DELETE("/system/scheduler/jobs/:name", v1.DeleteSchedulerJobHandler)
 
 		// Market data (Phase G4.2). All DB-first via service.MarketService;
 		// the daily kline endpoint falls through to source.Manager on

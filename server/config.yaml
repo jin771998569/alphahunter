@@ -112,12 +112,12 @@ scheduler:
       # 交易时段每分钟拉一次实时行情
       # 周一至周五 09:00-15:59（覆盖完整交易时段；非交易时段会调用但 source 会返空）
       # robfig/cron 配 WithSeconds()，spec 是 6 字段 (sec min hour dom mon dow)
-      spec: "* * 9-15 * * 1-5"
+      spec: "0 * 9-15 * * 1-5"
       enabled: true
     # 临时保留：兜底全市场每分钟一次（用于测试或非交易时段观察）
     # 实际触发频率取决于 cron 表达式：注释掉启用 quote_v2 后再开
     # - name: "quote_sync"
-    #   spec: "* * * * * *"
+    #   spec: "0 * * * * *"
     #   enabled: false
     - name: "index_list_sync"
       # 每周一 00:30 拉指数列表（沪深 300 / 中证 500 / 等）

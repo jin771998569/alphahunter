@@ -38,7 +38,7 @@ var (
 	// AH_REDIS is the go-redis client (cache).
 	AH_REDIS *redis.Client
 
-// AH_SOURCE_MGR is the data-source Manager, wired at boot after
+	// AH_SOURCE_MGR is the data-source Manager, wired at boot after
 	// config + log + db are up. Used by jobs/ and api/ to fetch data
 	// without knowing which provider actually served them.
 	AH_SOURCE_MGR *source.Manager
@@ -109,7 +109,7 @@ var (
 	// G14.1). Wraps the scheduler_jobs table with CRUD that
 	// re-registers the live cron on every mutation. Built in
 	// initialize/scheduler_manager.go; nil when db is unavailable
-	// (then the admin routes are not registered).
+	// (then the admin routes return 503).
 	AH_SCHED_CFG_SVC *service.SchedulerConfigService
 
 	// AH_WS_HUB is the in-memory WebSocket pub/sub hub for live market

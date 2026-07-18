@@ -43,7 +43,7 @@ func TestScheduler_AllG4JobsRegistered(t *testing.T) {
 	}{
 		{"stock_list_sync", "0 0 0 * * 0"},
 		{"kline_sync", "0 30 16 * * *"},
-		{"quote_sync", "* * 9-15 * * 1-5"},
+		{"quote_sync", "0 * 9-15 * * 1-5"},
 		{"index_list_sync", "0 30 0 * * 1"},
 		{"industry_sync", "0 0 1 * * 1"},
 	}

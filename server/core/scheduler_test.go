@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,4 +144,45 @@ func TestScheduler_StopHonorsContext(t *testing.T) {
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel2()
 	_ = s.Stop(ctx2)
+}
+
+func TestScheduler_NoOverlap(t *testing.T) {
+	s := NewScheduler(time.UTC, zap.NewNop())
+	var running atomic.Int32
+	var overlaps atomic.Int32
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+
+	if err := s.Register("slow", "* * * * * *", func() {
+		if running.Add(1) > 1 {
+			overlaps.Add(1)
+		}
+		defer running.Add(-1)
+		started <- struct{}{}
+		<-release
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	s.Start()
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
+	})
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first scheduled run did not start")
+	}
+
+	// One complete second guarantees another cron tick while the first
+	// invocation is still blocked.
+	time.Sleep(1200 * time.Millisecond)
+	if got := overlaps.Load(); got != 0 {
+		t.Fatalf("overlapping runs=%d, want 0", got)
+	}
 }

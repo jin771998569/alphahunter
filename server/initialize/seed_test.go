@@ -63,7 +63,7 @@ func TestPromoteCronSpec(t *testing.T) {
 		// 6-field (5 spaces) -> leave alone
 		{"0 0 9 * * 1-5", "0 0 9 * * 1-5", "6-field already, sec=0"},
 		{"30 0 9 * * 1-5", "30 0 9 * * 1-5", "6-field already, sec=30"},
-		{"* * 9-15 * * 1-5", "* * 9-15 * * 1-5", "6-field classic quote_sync"},
+		{"* * 9-15 * * 1-5", "0 * 9-15 * * 1-5", "legacy quote_sync every-second spec"},
 		// whitespace-tolerant
 		{"  0 0 9 * * 1-5  ", "0 0 9 * * 1-5", "trimmed 6-field"},
 		// empty
@@ -75,6 +75,13 @@ func TestPromoteCronSpec(t *testing.T) {
 			t.Errorf("PromoteCronSpec(%q) = %q, want %q (%s)",
 				c.in, got, c.want, c.remark)
 		}
+	}
+}
+
+func TestPromoteCronSpec_NormalizesLegacyQuoteEverySecond(t *testing.T) {
+	got := PromoteCronSpec("* * 9-15 * * 1-5", time.UTC)
+	if got != "0 * 9-15 * * 1-5" {
+		t.Fatalf("got %q, want minute cadence", got)
 	}
 }
 
@@ -103,13 +110,12 @@ func TestSeedSchedulerJobsIfEmpty_EmptyDBSeedsAll(t *testing.T) {
 		t.Fatalf("expected 3 rows, got %d", len(rows))
 	}
 
-	// All yaml entries are already 6-field (5 spaces), so they
-	// pass through PromoteCronSpec unchanged. Verifies the
-	// seed path doesn't accidentally re-shape them.
+	// The exact legacy quote_sync value is normalized from every
+	// second to second=0; other six-field specs pass through.
 	want := map[string]string{
 		"stock_list_sync": "0 0 0 * * 0",
 		"kline_sync":      "0 30 16 * * *",
-		"quote_sync":      "* * 9-15 * * 1-5",
+		"quote_sync":      "0 * 9-15 * * 1-5",
 	}
 	for _, r := range rows {
 		w, ok := want[r.Name]
@@ -124,6 +130,29 @@ func TestSeedSchedulerJobsIfEmpty_EmptyDBSeedsAll(t *testing.T) {
 		if r.Description == "" {
 			t.Errorf("%s description empty (should be seeded)", r.Name)
 		}
+	}
+}
+
+func TestSeedSchedulerJobsIfEmpty_NormalizesPersistedLegacyQuoteSpec(t *testing.T) {
+	db := setupSeedTestDB(t)
+	if err := db.Create(&model.SchedulerJob{
+		Name:    "quote_sync",
+		Spec:    "* * 9-15 * * 1-5",
+		Enabled: true,
+	}).Error; err != nil {
+		t.Fatalf("seed legacy row: %v", err)
+	}
+
+	if err := seedSchedulerJobsIfEmpty(db, nil, time.UTC); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	var row model.SchedulerJob
+	if err := db.Where("name = ?", "quote_sync").First(&row).Error; err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if row.Spec != "0 * 9-15 * * 1-5" {
+		t.Fatalf("spec=%q, want persisted minute cadence", row.Spec)
 	}
 }
 

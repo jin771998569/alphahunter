@@ -23,7 +23,9 @@ import (
 //     scheduler.jobs[] is now only the **initial seed**: on first
 //     boot (empty DB) every enabled yaml job is copied to the DB
 //     (5-field specs get auto-promoted to 6-field by prepending
-//     "0 " so second=0 — see PromoteCronSpec).
+//     "0 " so second=0 — see PromoteCronSpec). The exact legacy
+//     quote_sync every-second value is migrated even in a populated
+//     table.
 //
 //  2. After seeding, every DB row is registered with the live
 //     cron. Edits via the API (service.SchedulerConfigService)
