@@ -2,13 +2,14 @@ package jobs
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	"alphahunter/global"
-	"alphahunter/source"
 	"alphahunter/service"
+	"alphahunter/source"
 	"alphahunter/source/notify"
 )
 
@@ -37,6 +38,7 @@ var knownJobNames = map[string]struct{}{
 	"quote_sync":      {},
 	"index_list_sync": {},
 	"industry_sync":   {},
+	"financial_sync":  {},
 	"daily_analysis":  {},
 	"forecast_batch":  {},
 	"snapshot_daily":  {},
@@ -61,6 +63,9 @@ func KnownJobName(name string) bool {
 // at init with a configured RedisJobLock + TTL; resolveJobFunc
 // then passes them through to RunWithLogging.
 func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL time.Duration) (JobFunc, bool) {
+	if deps.Mgr == nil {
+		return nil, false
+	}
 	primary := deps.Mgr.Primary()
 	if primary == nil {
 		// No data source — can't run any job. Caller (init layer)
@@ -87,6 +92,15 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 	case "industry_sync":
 		return RunWithLogging(deps.DB, name,
 			IndustrySync(primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "financial_sync":
+		cfg := global.AH_CONFIG.FinancialSync
+		return RunWithLogging(deps.DB, name,
+			FinancialSync(deps.Mgr, deps.DB, global.AH_LOG, FinancialSyncOptions{
+				MaxStocksPerRun:    cfg.MaxStocksPerRun,
+				RequestInterval:    cfg.RequestInterval,
+				CredentialsPresent: strings.TrimSpace(global.AH_CONFIG.DataSource.TushareToken) != "",
+			}), lock, lockTTL), true
 
 	case "daily_analysis":
 		if deps.AnalysisSvc == nil {
