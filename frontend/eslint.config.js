@@ -80,6 +80,8 @@ export default [
         'warn',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
       ],
+      // TS/Vue 脚本统一交给上面的类型感知规则，避免与 JS 基础规则重复报错
+      'no-unused-vars': 'off',
       // 现有代码大量用 console 调试
       'no-console': 'off',
       // 空函数 (catch 块常见)
