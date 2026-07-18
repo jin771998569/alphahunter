@@ -46,7 +46,7 @@ Deferred as a future fallback, not required for G16.
 5. Add conservative pacing between per-symbol history requests and prevent overlapping scheduled runs.
 6. Mark the K-line job failed when no symbols succeed, and return partial-success counts plus an aggregated error when only some symbols fail.
 7. Correct quote scheduling to minute cadence and retain quote snapshots in MySQL through `quote_sync`.
-8. Initialize scheduler services before router construction so scheduler CRUD and manual-run APIs are mounted.
+8. Mount scheduler CRUD routes unconditionally and resolve the scheduler service inside each handler, so boot ordering cannot make the APIs disappear.
 9. Align the Vue market API adapter with the Go response shapes and query names.
 10. Give `/stocks` a deterministic usable entry: select the first active catalog symbol, update the route, then load detail/K-line/quote data independently so one unavailable source does not blank the entire page.
 11. Run manual sync in dependency order and report exact row counts and coverage dates.
