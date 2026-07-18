@@ -39,10 +39,20 @@ export interface QuoteListResp {
   quotes: Quote[]
 }
 
+interface QuoteWireResponse {
+  items: Quote[]
+  total: number
+  skipped?: string[]
+}
+
 export async function fetchRealtime(codes: string[]): Promise<QuoteListResp> {
-  return get<QuoteListResp>('/v1/stocks/quote', {
+  const raw = await get<QuoteWireResponse>('/v1/stocks/quote', {
     params: { codes: codes.join(',') },
   })
+  return {
+    codes: raw.items.map((item) => item.ts_code),
+    quotes: raw.items,
+  }
 }
 
 /* ---------------- 指数 / 板块 ---------------- */
@@ -98,17 +108,16 @@ export interface StockItem {
 
 export interface StockListResp {
   total: number
-  page: number
-  page_size: number
+  limit: number
+  offset: number
   items: StockItem[]
 }
 
 export async function fetchStocks(params?: {
   market?: string
-  industry?: string
   is_active?: number
-  page?: number
-  page_size?: number
+  limit?: number
+  offset?: number
 }): Promise<StockListResp> {
   return get<StockListResp>('/v1/stocks', { params })
 }
@@ -145,9 +154,42 @@ export interface KLineListResp {
   points: KLinePoint[]
 }
 
+export interface KLineParams {
+  freq?: 'daily' | '30m'
+  start?: string
+  end?: string
+  adj?: string
+  limit?: number
+}
+
+interface KLineWireResponse {
+  ts_code: string
+  period: 'daily' | '30m'
+  items: KLinePoint[]
+}
+
 export async function fetchKLine(
   tsCode: string,
-  params: { freq?: 'daily' | '30m'; start?: string; end?: string; adj?: string; limit?: number }
+  params: KLineParams,
 ): Promise<KLineListResp> {
-  return get<KLineListResp>(`/v1/stocks/${encodeURIComponent(tsCode)}/kline`, { params })
+  const {
+    freq = 'daily',
+    start,
+    end,
+    adj = 'qfq',
+    limit,
+  } = params
+  const raw = await get<KLineWireResponse>(`/v1/stocks/${encodeURIComponent(tsCode)}/kline`, {
+    params: {
+      period: freq,
+      ...(start ? { start } : {}),
+      ...(end ? { end } : {}),
+    },
+  })
+  return {
+    ts_code: raw.ts_code,
+    freq: raw.period,
+    adj,
+    points: limit == null ? raw.items : raw.items.slice(-limit),
+  }
 }
