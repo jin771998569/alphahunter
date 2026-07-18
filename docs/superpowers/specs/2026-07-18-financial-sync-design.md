@@ -26,7 +26,9 @@ Restore the financial synchronization job with incremental, bounded Tushare
 backfill. Run it daily during normal disclosure months and let each execution
 process a limited slice of incomplete stocks. Successful rows remain persisted
 when other requests fail, while the aggregate run is marked failed whenever
-any requested dataset fails.
+an operational source error occurs. A typed `ErrNoData` response means the
+statement has not been disclosed yet and remains pending rather than failing
+the daily run.
 
 The supplied Tushare token is local runtime configuration. It must never appear
 in tracked files, commits, logs, test fixtures, or this document.
@@ -139,6 +141,8 @@ the current disclosure period.
 - Missing Tushare credentials fail the run before stock iteration with an
   actionable error recorded in `job_log`.
 - No active stocks or no missing records is a successful zero-row run.
+- `source.ErrNoData` leaves the dataset incomplete for a later daily retry and
+  does not fail the run.
 - A partial source failure preserves successful upserts and returns an
   aggregate error so `job_log.status` is `failed` with the true affected-row
   count.
