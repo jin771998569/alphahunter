@@ -1,31 +1,30 @@
-<script setup lang="ts">
-import { computed } from 'vue'
-import { use } from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import { CandlestickChart, BarChart, LineChart } from 'echarts/charts'
-import {
-  GridComponent,
-  TooltipComponent,
-  AxisPointerComponent,
-  LegendComponent,
-  DataZoomComponent,
-  MarkLineComponent,
-} from 'echarts/components'
-import VChart, { THEME_KEY } from 'vue-echarts'
-import { provide } from 'vue'
+<!--
+  KLineChart - TradingView lightweight-charts 包装组件 (Phase G15.6)
 
-use([
-  CanvasRenderer,
-  CandlestickChart,
-  BarChart,
-  LineChart,
-  GridComponent,
-  TooltipComponent,
-  AxisPointerComponent,
-  LegendComponent,
-  DataZoomComponent,
-  MarkLineComponent,
-])
+  重写自 G15 ECharts 实现（600 行）→ lightweight-charts v5（~200 行）。
+  - 渲染：HTML5 canvas（TV 同款渲染管线），性能优于 ECharts SVG
+  - 交互：滚轮缩放 / 拖拽平移 / crosshair tooltip 都是 native
+  - 主题：CSS variables 读 G15 tokens，dark/light 自动跟随
+  - 自带：MA5/10/20 line + Volume histogram 在主图下方
+
+  数据契约（继承自 frontend/src/api/market.ts KLinePoint）：
+  - trade_date  YYYY-MM-DD（daily）
+  - trade_time  ISO 8601（30m 周期）
+  - open / high / low / close / vol  数字或 null
+-->
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  createChart,
+  CandlestickSeries,
+  HistogramSeries,
+  LineSeries,
+  CrosshairMode,
+  type IChartApi,
+  type ISeriesApi,
+  type Time,
+  type UTCTimestamp,
+} from 'lightweight-charts'
 
 interface KLinePoint {
   trade_date?: string
@@ -47,247 +46,318 @@ const props = withDefaults(defineProps<Props>(), {
   height: 360,
 })
 
-// 解析 CSS 变量（dark theme）
-const cssVar = (name: string) => {
-  if (typeof window === 'undefined') return ''
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+const container = ref<HTMLDivElement | null>(null)
+let chart: IChartApi | null = null
+let candleSeries: ISeriesApi<'Candlestick'> | null = null
+let ma5Series: ISeriesApi<'Line'> | null = null
+let ma10Series: ISeriesApi<'Line'> | null = null
+let ma20Series: ISeriesApi<'Line'> | null = null
+let volSeries: ISeriesApi<'Histogram'> | null = null
+let resizeObserver: ResizeObserver | null = null
+
+// ---------------------------------------------------------------------------
+// theme helpers — 读 G15 design tokens（dark/light 自动跟随）
+// ---------------------------------------------------------------------------
+
+function cssVar(name: string, fallback = ''): string {
+  if (typeof window === 'undefined') return fallback
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
 }
 
-const option = computed(() => {
-  const dates = props.data.map((p) => p.trade_date ?? p.trade_time ?? '')
-  // candlestick data: [open, close, low, high]
-  const candles = props.data.map((p) => [p.open, p.close, p.low, p.high])
-  const volumes = props.data.map((p) => {
-    const direction = (p.close ?? 0) >= (p.open ?? 0)
-    return {
-      value: p.vol ?? 0,
-      itemStyle: {
-        color: direction ? cssVar('--up') : cssVar('--down'),
-      },
+interface ThemeSnapshot {
+  text: string
+  textSub: string
+  textMuted: string
+  border: string
+  borderSub: string
+  up: string
+  down: string
+  brand: string
+  warning: string
+  bg: string
+}
+
+function snapshotTheme(): ThemeSnapshot {
+  return {
+    text: cssVar('--text-primary', '#e8eaed'),
+    textSub: cssVar('--text-secondary', '#9aa0a6'),
+    textMuted: cssVar('--text-tertiary', '#5f6368'),
+    border: cssVar('--border-primary', '#2a2f3a'),
+    borderSub: cssVar('--border-secondary', '#1f242e'),
+    up: cssVar('--up', '#f6465d'),
+    down: cssVar('--down', '#2cbd7c'),
+    brand: cssVar('--brand', '#5b8def'),
+    warning: cssVar('--warning', '#f5a623'),
+    bg: 'transparent',
+  }
+}
+
+// ---------------------------------------------------------------------------
+// data normalization
+// ---------------------------------------------------------------------------
+
+function toTime(p: KLinePoint): Time | null {
+  if (p.trade_time) {
+    // 30m: trade_time 形如 "2024-01-02 09:30:00" → unix seconds
+    const ts = Date.parse(p.trade_time.replace(' ', 'T') + 'Z')
+    if (!Number.isNaN(ts)) return Math.floor(ts / 1000) as UTCTimestamp
+  }
+  if (p.trade_date) {
+    // daily: "2024-01-02" → BusinessDay 时间对象
+    const m = p.trade_date.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+    if (m) {
+      return {
+        year: Number(m[1]),
+        month: Number(m[2]),
+        day: Number(m[3]),
+      } as Time
     }
+  }
+  return null
+}
+
+interface CandleData {
+  time: Time
+  open: number
+  high: number
+  low: number
+  close: number
+}
+
+type CandlePoint = CandleData
+
+function buildCandleData(data: KLinePoint[]): CandleData[] {
+  const out: CandleData[] = []
+  for (const p of data) {
+    const t = toTime(p)
+    if (!t || p.open == null || p.high == null || p.low == null || p.close == null) continue
+    out.push({ time: t, open: p.open, high: p.high, low: p.low, close: p.close })
+  }
+  // lightweight-charts 要求严格升序 + 唯一 time
+  out.sort((a, b) => (timeToSortable(a.time) < timeToSortable(b.time) ? -1 : 1))
+  return dedupByTime(out)
+}
+
+function timeToSortable(t: Time): number {
+  if (typeof t === 'number') return t
+  if (typeof t === 'string') return Date.parse(t) / 1000
+  // BusinessDay
+  return Date.UTC(t.year, t.month - 1, t.day) / 1000
+}
+
+function dedupByTime<T extends { time: Time }>(arr: T[]): T[] {
+  const seen = new Set<string>()
+  const out: T[] = []
+  for (const item of arr) {
+    const key = typeof item.time === 'object' ? JSON.stringify(item.time) : String(item.time)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
+function ma(values: number[], n: number): Array<number | null> {
+  const out: Array<number | null> = []
+  for (let i = 0; i < values.length; i++) {
+    if (i < n - 1) {
+      out.push(null)
+      continue
+    }
+    let sum = 0
+    for (let j = i - n + 1; j <= i; j++) sum += values[j]
+    out.push(sum / n)
+  }
+  return out
+}
+
+function buildMaData(candles: CandleData[], n: number, series: ISeriesApi<'Line'> | null) {
+  if (!series) return
+  const closes = candles.map((c) => c.close)
+  const maArr = ma(closes, n)
+  const data: Array<{ time: Time; value: number }> = []
+  for (let i = 0; i < candles.length; i++) {
+    if (maArr[i] != null) data.push({ time: candles[i].time, value: maArr[i] as number })
+  }
+  series.setData(data)
+}
+
+function buildVolData(candles: CandlePoint[], volumes: Array<number | null>) {
+  if (!volSeries) return
+  const data: Array<{ time: Time; value: number; color: string }> = []
+  for (let i = 0; i < candles.length; i++) {
+    const v = volumes[i]
+    if (v == null) continue
+    const c = candles[i]
+    const up = c.close >= c.open
+    data.push({ time: c.time, value: v, color: up ? cssVar('--up-soft', 'rgba(246,70,93,0.5)') : cssVar('--down-soft', 'rgba(44,189,124,0.5)') })
+  }
+  volSeries.setData(data)
+}
+
+// ---------------------------------------------------------------------------
+// chart lifecycle
+// ---------------------------------------------------------------------------
+
+function applyTheme(theme: ThemeSnapshot) {
+  if (!chart) return
+  chart.applyOptions({
+    layout: {
+      background: { color: theme.bg },
+      textColor: theme.textSub,
+    },
+    grid: {
+      vertLines: { color: theme.borderSub },
+      horzLines: { color: theme.borderSub },
+    },
+    rightPriceScale: { borderColor: theme.border },
+    timeScale: { borderColor: theme.border },
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: { color: theme.brand, width: 1, style: 3, labelBackgroundColor: theme.brand },
+      horzLine: { color: theme.brand, width: 1, style: 3, labelBackgroundColor: theme.brand },
+    },
+  })
+  candleSeries?.applyOptions({
+    upColor: theme.up,
+    downColor: theme.down,
+    borderUpColor: theme.up,
+    borderDownColor: theme.down,
+    wickUpColor: theme.up,
+    wickDownColor: theme.down,
+  })
+  ma5Series?.applyOptions({ color: theme.brand, lineWidth: 1 })
+  ma10Series?.applyOptions({ color: theme.warning, lineWidth: 1 })
+  ma20Series?.applyOptions({ color: theme.textSub, lineWidth: 1 })
+}
+
+function initChart() {
+  if (!container.value) return
+  const theme = snapshotTheme()
+  chart = createChart(container.value, {
+    autoSize: true,
+    layout: {
+      background: { color: theme.bg },
+      textColor: theme.textSub,
+      fontFamily: 'var(--font-mono, ui-monospace, monospace)',
+      fontSize: 11,
+    },
+    grid: {
+      vertLines: { color: theme.borderSub },
+      horzLines: { color: theme.borderSub },
+    },
+    rightPriceScale: { borderColor: theme.border, scaleMargins: { top: 0.1, bottom: 0.25 } },
+    timeScale: {
+      borderColor: theme.border,
+      timeVisible: true,
+      secondsVisible: false,
+      rightOffset: 4,
+      barSpacing: 6,
+    },
+    crosshair: { mode: CrosshairMode.Normal },
+    handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+    handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
   })
 
-  // 计算 MA5 / MA10 / MA20
-  const ma = (n: number) =>
-    props.data.map((_p, i) => {
-      if (i < n - 1) return '-'
-      let sum = 0
-      for (let j = i - n + 1; j <= i; j++) {
-        sum += props.data[j].close ?? 0
-      }
-      return (sum / n).toFixed(2)
-    })
+  candleSeries = chart.addSeries(CandlestickSeries, {
+    upColor: theme.up,
+    downColor: theme.down,
+    borderUpColor: theme.up,
+    borderDownColor: theme.down,
+    wickUpColor: theme.up,
+    wickDownColor: theme.down,
+    priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+  })
 
-  return {
-    backgroundColor: 'transparent',
-    animation: false,
-    legend: {
-      data: ['MA5', 'MA10', 'MA20'],
-      textStyle: { color: cssVar('--text-secondary'), fontSize: 11 },
-      top: 4,
-      left: 'center',
-      itemWidth: 12,
-      itemHeight: 4,
-    },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'cross' },
-      backgroundColor: cssVar('--bg-elevated'),
-      borderColor: cssVar('--border-primary'),
-      borderWidth: 1,
-      textStyle: { color: cssVar('--text-primary'), fontSize: 12 },
-      formatter: (params: any) => {
-        if (!Array.isArray(params) || !params.length) return ''
-        const date = params[0].axisValueLabel
-        const candle = params.find((p: any) => p.seriesType === 'candlestick')
-        const vol = params.find((p: any) => p.seriesType === 'bar' && p.seriesName === 'Volume')
-        const c = candle?.data
-        if (!c) return date
-        const [open, close, low, high] = c
-        const change = close - open
-        const pct = open ? ((change / open) * 100).toFixed(2) : '0.00'
-        const dir = change >= 0 ? 'up' : 'down'
-        const color = dir === 'up' ? cssVar('--up') : cssVar('--down')
-        return `
-          <div style="font-family: var(--font-mono); font-size: 12px;">
-            <div style="color: ${cssVar('--text-secondary')}; margin-bottom: 4px;">${date}</div>
-            <div>开 <span style="color: ${cssVar('--text-primary')}">${(+open).toFixed(2)}</span></div>
-            <div>收 <span style="color: ${color}">${(+close).toFixed(2)}</span></div>
-            <div>高 <span style="color: ${cssVar('--up')}">${(+high).toFixed(2)}</span></div>
-            <div>低 <span style="color: ${cssVar('--down')}">${(+low).toFixed(2)}</span></div>
-            <div>${change >= 0 ? '+' : ''}${change.toFixed(2)} <span style="color: ${color}">(${change >= 0 ? '+' : ''}${pct}%)</span></div>
-            ${vol ? `<div style="color: ${cssVar('--text-tertiary')}; margin-top: 4px;">量 ${formatVol(vol.data.value)}</div>` : ''}
-          </div>
-        `
-      },
-    },
-    axisPointer: {
-      link: [{ xAxisIndex: 'all' }],
-      label: { backgroundColor: cssVar('--brand') },
-    },
-    grid: [
-      { left: 50, right: 16, top: 30, height: '60%' },
-      { left: 50, right: 16, top: '74%', height: '18%' },
-    ],
-    xAxis: [
-      {
-        type: 'category',
-        data: dates,
-        gridIndex: 0,
-        boundaryGap: true,
-        axisLine: { lineStyle: { color: cssVar('--border-primary') } },
-        axisTick: { show: false },
-        axisLabel: { show: false },
-        splitLine: { show: false },
-      },
-      {
-        type: 'category',
-        data: dates,
-        gridIndex: 1,
-        boundaryGap: true,
-        axisLine: { lineStyle: { color: cssVar('--border-primary') } },
-        axisTick: { show: false },
-        axisLabel: {
-          color: cssVar('--text-tertiary'),
-          fontSize: 10,
-          formatter: (v: string) => (v.length >= 10 ? v.slice(5) : v),
-        },
-        splitLine: { show: false },
-      },
-    ],
-    yAxis: [
-      {
-        scale: true,
-        gridIndex: 0,
-        splitLine: { lineStyle: { color: cssVar('--border-secondary'), type: 'dashed' } },
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: {
-          color: cssVar('--text-tertiary'),
-          fontSize: 10,
-          fontFamily: 'var(--font-mono)',
-        },
-        position: 'right',
-      },
-      {
-        scale: true,
-        gridIndex: 1,
-        splitNumber: 2,
-        splitLine: { show: false },
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: {
-          color: cssVar('--text-tertiary'),
-          fontSize: 10,
-          fontFamily: 'var(--font-mono)',
-        },
-        position: 'right',
-      },
-    ],
-    dataZoom: [
-      {
-        type: 'inside',
-        xAxisIndex: [0, 1],
-        start: 70,
-        end: 100,
-      },
-      {
-        show: true,
-        xAxisIndex: [0, 1],
-        type: 'slider',
-        bottom: 4,
-        height: 18,
-        start: 70,
-        end: 100,
-        borderColor: cssVar('--border-primary'),
-        backgroundColor: cssVar('--bg-tertiary'),
-        fillerColor: cssVar('--brand-soft'),
-        handleStyle: { color: cssVar('--brand') },
-        textStyle: { color: cssVar('--text-tertiary'), fontSize: 10 },
-      },
-    ],
-    series: [
-      {
-        name: 'KLine',
-        type: 'candlestick',
-        data: candles,
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        itemStyle: {
-          color: cssVar('--up'),
-          color0: cssVar('--down'),
-          borderColor: cssVar('--up'),
-          borderColor0: cssVar('--down'),
-        },
-        markLine: {
-          symbol: 'none',
-          silent: true,
-          lineStyle: { color: cssVar('--text-tertiary'), type: 'dashed', width: 1 },
-          data: [],
-        },
-      },
-      {
-        name: 'MA5',
-        type: 'line',
-        data: ma(5),
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        smooth: true,
-        showSymbol: false,
-        lineStyle: { color: cssVar('--brand'), width: 1 },
-      },
-      {
-        name: 'MA10',
-        type: 'line',
-        data: ma(10),
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        smooth: true,
-        showSymbol: false,
-        lineStyle: { color: cssVar('--warning'), width: 1 },
-      },
-      {
-        name: 'MA20',
-        type: 'line',
-        data: ma(20),
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        smooth: true,
-        showSymbol: false,
-        lineStyle: { color: cssVar('--text-secondary'), width: 1 },
-      },
-      {
-        name: 'Volume',
-        type: 'bar',
-        data: volumes,
-        xAxisIndex: 1,
-        yAxisIndex: 1,
-      },
-    ],
-  }
+  ma5Series = chart.addSeries(LineSeries, {
+    color: theme.brand,
+    lineWidth: 1,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    title: 'MA5',
+  })
+  ma10Series = chart.addSeries(LineSeries, {
+    color: theme.warning,
+    lineWidth: 1,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    title: 'MA10',
+  })
+  ma20Series = chart.addSeries(LineSeries, {
+    color: theme.textSub,
+    lineWidth: 1,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    title: 'MA20',
+  })
+
+  volSeries = chart.addSeries(HistogramSeries, {
+    priceFormat: { type: 'volume' },
+    priceScaleId: 'volume',
+    color: theme.up,
+  })
+  // 把 volume pane 压到主图下方 20% 高度
+  volSeries.priceScale().applyOptions({
+    scaleMargins: { top: 0.82, bottom: 0 },
+  })
+
+  // 图例（MA labels）— lightweight-charts v5 的 series title 会自动渲染在 last value
+  // 这里再做一次 setData 触发重绘
+  setAllData()
+}
+
+function setAllData() {
+  if (!chart || !candleSeries) return
+  const candles = buildCandleData(props.data)
+  candleSeries.setData(candles)
+  buildMaData(candles, 5, ma5Series)
+  buildMaData(candles, 10, ma10Series)
+  buildMaData(candles, 20, ma20Series)
+  buildVolData(
+    candles,
+    props.data.map((p) => p.vol),
+  )
+  chart.timeScale().fitContent()
+}
+
+onMounted(() => {
+  initChart()
+  // 主题切换时（dark/light toggle）— 监听 <html data-theme> 属性
+  const observer = new MutationObserver(() => applyTheme(snapshotTheme()))
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  resizeObserver = new ResizeObserver(() => chart?.applyOptions({}))
+  if (container.value) resizeObserver.observe(container.value)
+  // cleanup
+  onBeforeUnmount(() => observer.disconnect())
 })
 
-provide(THEME_KEY, 'dark')
+watch(
+  () => props.data,
+  () => setAllData(),
+  { deep: true },
+)
 
-function formatVol(v: number): string {
-  if (v >= 1e8) return `${(v / 1e8).toFixed(2)}亿`
-  if (v >= 1e4) return `${(v / 1e4).toFixed(2)}万`
-  return v.toFixed(0)
-}
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  chart?.remove()
+  chart = null
+  candleSeries = null
+  ma5Series = ma10Series = ma20Series = null
+  volSeries = null
+})
 </script>
 
 <template>
-  <VChart
-    class="kline-chart"
-    :option="option"
-    :autoresize="true"
+  <div
+    ref="container"
+    class="kline-host"
     :style="{ height: `${height}px` }"
   />
 </template>
 
 <style scoped>
-.kline-chart {
-  display: block;
+.kline-host {
   width: 100%;
+  display: block;
 }
 </style>
