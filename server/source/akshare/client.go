@@ -9,8 +9,9 @@
 //
 // Endpoints used (no official docs; reference is akshare's own
 // requests + reverse-engineered from network captures):
-//   stock list: https://82.push2.eastmoney.com/api/qt/clist/get
-//   indices list, kline, quote: implemented in later phases
+//
+//	stock list: https://82.push2.eastmoney.com/api/qt/clist/get
+//	indices list, kline, quote: implemented in later phases
 package akshare
 
 import (
@@ -35,6 +36,13 @@ var DefaultBaseURLs = []string{
 	"https://84.push2.eastmoney.com",
 }
 
+// DefaultHistoryBaseURLs is separate because Eastmoney serves K-line
+// history from push2his; the normal push2 hosts may accept the path but
+// close the connection without a response.
+var DefaultHistoryBaseURLs = []string{
+	"https://push2his.eastmoney.com",
+}
+
 // ClientConfig tunes the HTTP client.
 type ClientConfig struct {
 	Timeout   time.Duration // total per-request timeout
@@ -54,10 +62,11 @@ func DefaultClientConfig() ClientConfig {
 // codes to the typed errors in alphahunter/source so the Manager's
 // fallback chain can react.
 type Client struct {
-	http  *http.Client
-	bases []string
-	ua    string
-	log   *zap.Logger
+	http         *http.Client
+	bases        []string
+	historyBases []string
+	ua           string
+	log          *zap.Logger
 }
 
 // NewClient builds a Client. log may be nil (noop).
@@ -72,10 +81,11 @@ func NewClient(cfg ClientConfig, log *zap.Logger) *Client {
 		cfg.UserAgent = DefaultClientConfig().UserAgent
 	}
 	return &Client{
-		http:  &http.Client{Timeout: cfg.Timeout},
-		bases: DefaultBaseURLs,
-		ua:    cfg.UserAgent,
-		log:   log,
+		http:         &http.Client{Timeout: cfg.Timeout},
+		bases:        DefaultBaseURLs,
+		historyBases: DefaultHistoryBaseURLs,
+		ua:           cfg.UserAgent,
+		log:          log,
 	}
 }
 
@@ -87,8 +97,19 @@ func NewClient(cfg ClientConfig, log *zap.Logger) *Client {
 //   - source.ErrRateLimited on HTTP 429
 //   - source.ErrInvalidResponse on non-200 / 4xx other than 429
 func (c *Client) Get(ctx context.Context, path string) ([]byte, error) {
+	return c.getFromBases(ctx, c.bases, path)
+}
+
+// GetHistory issues a GET against Eastmoney's dedicated push2his
+// hosts. Keeping this separate prevents history paths from being sent
+// to the catalog/quote host rotation.
+func (c *Client) GetHistory(ctx context.Context, path string) ([]byte, error) {
+	return c.getFromBases(ctx, c.historyBases, path)
+}
+
+func (c *Client) getFromBases(ctx context.Context, bases []string, path string) ([]byte, error) {
 	var lastErr error
-	for i, base := range c.bases {
+	for i, base := range bases {
 		url := base + path
 		body, err := c.attempt(ctx, url)
 		if err == nil {
@@ -104,6 +125,9 @@ func (c *Client) Get(ctx context.Context, path string) ([]byte, error) {
 		if !source.IsTransient(err) {
 			return nil, err
 		}
+	}
+	if lastErr == nil {
+		return nil, source.Wrap("no-base-urls", source.ErrSourceUnavailable)
 	}
 	return nil, lastErr
 }

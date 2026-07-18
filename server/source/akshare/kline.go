@@ -54,6 +54,11 @@ import (
 // `klines` array — so the exact list is mostly a fingerprint.
 const klineFields1 = "f1,f2,f3,f4,f5,f6"
 
+// eastmoneyUT is the fixed client token used by AkShare's current
+// stock_zh_a_hist request. Eastmoney returns an empty connection for
+// some history requests that omit it.
+const eastmoneyUT = "7eea3edcaed734bea9cbfc24409ed989"
+
 // klineFields2 is what we ask eastmoney to include in each kline row.
 // Add/remove carefully: parseKlineRow indexes into the resulting CSV.
 const klineFields2 = "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
@@ -67,8 +72,8 @@ func klinePath(secid string, klt, fqt int, beg, end time.Time, lmt int) string {
 	// Eastmoney is finicky about empty params (treats "" as 0 → pulls
 	// way too much data). Only append when actually set.
 	q := fmt.Sprintf(
-		"/api/qt/stock/kline/get?secid=%s&fields1=%s&fields2=%s&klt=%d&fqt=%d",
-		secid, klineFields1, klineFields2, klt, fqt,
+		"/api/qt/stock/kline/get?secid=%s&ut=%s&fields1=%s&fields2=%s&klt=%d&fqt=%d",
+		secid, eastmoneyUT, klineFields1, klineFields2, klt, fqt,
 	)
 	if !beg.IsZero() {
 		q += "&beg=" + beg.Format("20060102")
@@ -84,8 +89,8 @@ func klinePath(secid string, klt, fqt int, beg, end time.Time, lmt int) string {
 
 // eastmoneyKlineResp is the JSON shape we care about.
 type eastmoneyKlineResp struct {
-	RC   int    `json:"rc"`
-	RT   int    `json:"rt"`
+	RC   int `json:"rc"`
+	RT   int `json:"rt"`
 	Data *struct {
 		Code   string   `json:"code"`
 		Name   string   `json:"name"`
@@ -123,7 +128,7 @@ func (s *Source) FetchKlineDaily(ctx context.Context, tsCode string, start, end 
 		lmt = 1500 // ~5y of daily bars max
 	}
 
-	body, err := s.client.Get(ctx, klinePath(secid, 101, 1, start, end, lmt))
+	body, err := s.client.GetHistory(ctx, klinePath(secid, 101, 1, start, end, lmt))
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +238,7 @@ func (s *Source) FetchKline30M(ctx context.Context, tsCode string, tradeDate tim
 		return nil, source.Wrap("FetchKline30M:bad-tscode", source.ErrBadRequest)
 	}
 
-	body, err := s.client.Get(ctx, klinePath(secid, 30, 0, tradeDate, tradeDate, 50))
+	body, err := s.client.GetHistory(ctx, klinePath(secid, 30, 0, tradeDate, tradeDate, 50))
 	if err != nil {
 		return nil, err
 	}

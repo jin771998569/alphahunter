@@ -3,6 +3,7 @@ package akshare
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,12 @@ import (
 
 	"alphahunter/source"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 // fakeKlineServer mocks the eastmoney push2his kline endpoint.
 //
@@ -78,10 +85,11 @@ func TestSource_FetchKlineDaily_Success(t *testing.T) {
 			]
 		}
 	}`
-	var seenSecid, seenKlt string
+	var seenSecid, seenKlt, seenUT string
 	srv := fakeKlineServer(t, 200, body, func(r *http.Request) {
 		seenSecid = r.URL.Query().Get("secid")
 		seenKlt = r.URL.Query().Get("klt")
+		seenUT = r.URL.Query().Get("ut")
 	})
 	defer srv.Close()
 
@@ -104,6 +112,9 @@ func TestSource_FetchKlineDaily_Success(t *testing.T) {
 	if seenKlt != "101" {
 		t.Errorf("expected klt=101 (daily), got %q", seenKlt)
 	}
+	if seenUT != "7eea3edcaed734bea9cbfc24409ed989" {
+		t.Errorf("expected current eastmoney ut, got %q", seenUT)
+	}
 
 	r0 := rows[0]
 	if r0.TSCode != "600000.SH" {
@@ -124,6 +135,28 @@ func TestSource_FetchKlineDaily_Success(t *testing.T) {
 	}
 	if !r0.TurnoverRate.Valid || r0.TurnoverRate.Decimal.String() != "0.85" {
 		t.Errorf("turnover_rate wrong: %+v", r0.TurnoverRate)
+	}
+}
+
+func TestSource_FetchKlineDaily_UsesHistoryHost(t *testing.T) {
+	body := `{"rc":0,"rt":6,"data":{"code":"600000","klines":["2024-01-02,8.50,8.55,8.45,8.52,123,1052,3.45,1.23,0.10,0.85"]}}`
+	var seenHost string
+	s := New(DefaultClientConfig(), zap.NewNop())
+	s.client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seenHost = req.URL.Host
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})
+
+	if _, err := s.FetchKlineDaily(context.Background(), "600000.SH", time.Time{}, time.Time{}); err != nil {
+		t.Fatalf("FetchKlineDaily: %v", err)
+	}
+	if seenHost != "push2his.eastmoney.com" {
+		t.Fatalf("history host=%q, want push2his.eastmoney.com", seenHost)
 	}
 }
 
@@ -290,9 +323,9 @@ func TestSource_FetchKline30M_BadTsCode(t *testing.T) {
 // shared sanity: ensure decimalFromString behavior is sane.
 func TestDecimalFromString(t *testing.T) {
 	cases := []struct {
-		in       string
-		valid    bool
-		approx   string // expected value (when valid)
+		in     string
+		valid  bool
+		approx string // expected value (when valid)
 	}{
 		{"", false, ""},
 		{"-", false, ""},

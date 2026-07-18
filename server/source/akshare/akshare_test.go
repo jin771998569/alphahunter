@@ -3,9 +3,13 @@ package akshare
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,8 +43,13 @@ func fakeEastmoney(t *testing.T, status int, body string) *httptest.Server {
 func pointClientAtTestServer(t *testing.T, s *Source, base string) func() {
 	t.Helper()
 	original := s.client.bases
+	originalHistory := s.client.historyBases
 	s.client.bases = []string{base}
-	return func() { s.client.bases = original }
+	s.client.historyBases = []string{base}
+	return func() {
+		s.client.bases = original
+		s.client.historyBases = originalHistory
+	}
 }
 
 // ---- Client tests ----
@@ -185,6 +194,98 @@ func TestSource_FetchStockList_Success(t *testing.T) {
 	}
 }
 
+func TestStockListPath_EncodesAshareUniverse(t *testing.T) {
+	u, err := url.Parse(stockListPath(1, 100))
+	if err != nil {
+		t.Fatalf("parse path: %v", err)
+	}
+	want := "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
+	if got := u.Query().Get("fs"); got != want {
+		t.Fatalf("fs=%q, want %q", got, want)
+	}
+}
+
+func TestSource_FetchStockList_ContinuesAfterCappedPage(t *testing.T) {
+	const total = 205
+	var (
+		mu    sync.Mutex
+		pages []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pageRaw := r.URL.Query().Get("pn")
+		page, err := strconv.Atoi(pageRaw)
+		if err != nil || page < 1 {
+			t.Errorf("invalid page %q", pageRaw)
+			http.Error(w, "bad page", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		pages = append(pages, pageRaw)
+		mu.Unlock()
+
+		start := (page - 1) * 100
+		end := start + 100
+		if end > total {
+			end = total
+		}
+		_, _ = fmt.Fprintf(w, `{"rc":0,"rt":6,"data":{"total":%d,"diff":[`, total)
+		for i := start; i < end; i++ {
+			if i > start {
+				_, _ = w.Write([]byte(","))
+			}
+			_, _ = fmt.Fprintf(w,
+				`{"f12":"%06d","f13":0,"f14":"测试%d","f3":1}`,
+				i, i,
+			)
+		}
+		_, _ = w.Write([]byte(`]}}`))
+	}))
+	defer srv.Close()
+
+	s := New(DefaultClientConfig(), zap.NewNop())
+	restore := pointClientAtTestServer(t, s, srv.URL)
+	defer restore()
+
+	stocks, err := s.FetchStockList(context.Background())
+	if err != nil {
+		t.Fatalf("FetchStockList: %v", err)
+	}
+	if len(stocks) != total {
+		t.Fatalf("stocks=%d, want %d", len(stocks), total)
+	}
+	mu.Lock()
+	gotPages := strings.Join(pages, ",")
+	mu.Unlock()
+	if gotPages != "1,2,3" {
+		t.Fatalf("pages=%s, want 1,2,3", gotPages)
+	}
+}
+
+func TestSource_FetchStockList_DeduplicatesOverlappingPages(t *testing.T) {
+	page := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page++
+		rows := `{"f12":"000001","f13":0,"f14":"平安银行","f3":1}`
+		if page == 1 {
+			rows += `,{"f12":"600000","f13":1,"f14":"浦发银行","f3":1}`
+		}
+		_, _ = fmt.Fprintf(w, `{"rc":0,"rt":6,"data":{"total":3,"diff":[%s]}}`, rows)
+	}))
+	defer srv.Close()
+
+	s := New(DefaultClientConfig(), zap.NewNop())
+	restore := pointClientAtTestServer(t, s, srv.URL)
+	defer restore()
+
+	stocks, err := s.FetchStockList(context.Background())
+	if err != nil {
+		t.Fatalf("FetchStockList: %v", err)
+	}
+	if len(stocks) != 2 {
+		t.Fatalf("stocks=%d, want 2 unique rows", len(stocks))
+	}
+}
+
 func TestSource_FetchStockList_BJMarket(t *testing.T) {
 	body := `{"rc":0,"rt":6,"data":{"total":1,"diff":[
 		{"f12": "830799", "f13": 2, "f14": "测试BJ股", "f3": 5.55}
@@ -208,6 +309,21 @@ func TestSource_FetchStockList_BJMarket(t *testing.T) {
 	}
 	if stocks[0].TSCode != "830799.BJ" {
 		t.Errorf("expected ts_code=830799.BJ, got %q", stocks[0].TSCode)
+	}
+}
+
+func TestMapStockRow_BJPrefixWhenMarketCodeIsZero(t *testing.T) {
+	stock, ok := mapStockRow(map[string]any{
+		"f12": "920001",
+		"f13": float64(0),
+		"f14": "北交测试",
+		"f3":  float64(10),
+	})
+	if !ok {
+		t.Fatal("expected row to map")
+	}
+	if stock.Market != "BJ" || stock.TSCode != "920001.BJ" {
+		t.Fatalf("stock=%+v, want 920001.BJ", stock)
 	}
 }
 
