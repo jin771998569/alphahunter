@@ -65,6 +65,11 @@ data_source:
   tushare_token: ""
   # akshare 无需 token；tushare 需要
 
+# 财务披露期增量同步：每次只处理有限股票并对上游请求做保守限速。
+financial_sync:
+  max_stocks_per_run: 300
+  request_interval: 350ms
+
 # LLM providers (Phase G10.0)
 # 默认 mock，零成本跑；想用真模型把对应 provider enabled=true 并填 api_key。
 llm:
@@ -129,9 +134,9 @@ scheduler:
       enabled: true
     # ---- 基本面（G5）----
     - name: "financial_sync"
-      # 季度首日 01:00（财报披露后第二天拉取）
-      spec: "0 0 1 1,4,7,10 *"
-      enabled: false  # G3.1 stub，默认关闭
+      # 财报披露月份每日 01:00 增量补齐（年报/Q1/半年报/Q3）
+      spec: "0 0 1 * 1-4,7-8,10 *"
+      enabled: true
     # ---- AI 分析（G10.3）----
     - name: "daily_analysis"
       # 工作日 18:00 — 盘后跑当日决策仪表盘并推送

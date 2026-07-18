@@ -156,6 +156,59 @@ func TestSeedSchedulerJobsIfEmpty_NormalizesPersistedLegacyQuoteSpec(t *testing.
 	}
 }
 
+func TestSeedSchedulerJobs_MigratesLegacyFinancialSpecs(t *testing.T) {
+	for _, legacy := range []string{
+		"0 0 1 1,4,7,10 *",
+		"0 0 0 1 1,4,7,10 *",
+	} {
+		t.Run(legacy, func(t *testing.T) {
+			db := setupSeedTestDB(t)
+			if err := db.Create(&model.SchedulerJob{
+				Name:    "financial_sync",
+				Spec:    legacy,
+				Enabled: true,
+			}).Error; err != nil {
+				t.Fatalf("seed legacy row: %v", err)
+			}
+
+			if err := seedSchedulerJobsIfEmpty(db, nil, time.UTC); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+
+			var row model.SchedulerJob
+			if err := db.Where("name = ?", "financial_sync").First(&row).Error; err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if row.Spec != "0 0 1 * 1-4,7-8,10 *" {
+				t.Fatalf("spec = %q", row.Spec)
+			}
+		})
+	}
+}
+
+func TestSeedSchedulerJobs_PreservesCustomFinancialSpec(t *testing.T) {
+	db := setupSeedTestDB(t)
+	if err := db.Create(&model.SchedulerJob{
+		Name:    "financial_sync",
+		Spec:    "0 30 2 * * 1",
+		Enabled: true,
+	}).Error; err != nil {
+		t.Fatalf("seed custom row: %v", err)
+	}
+
+	if err := seedSchedulerJobsIfEmpty(db, nil, time.UTC); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	var row model.SchedulerJob
+	if err := db.Where("name = ?", "financial_sync").First(&row).Error; err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if row.Spec != "0 30 2 * * 1" {
+		t.Fatalf("custom spec overwritten: %q", row.Spec)
+	}
+}
+
 // TestSeedSchedulerJobsIfEmpty_NonEmptyDBSkips — case 2: DB
 // already has rows → seed must be a no-op so user-edited specs
 // aren't blown away on restart.

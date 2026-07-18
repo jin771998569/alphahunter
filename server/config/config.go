@@ -57,6 +57,12 @@ type DataSource struct {
 	TushareToken string `mapstructure:"tushare_token"`
 }
 
+// FinancialSync tunes the bounded financial-statement backfill job.
+type FinancialSync struct {
+	MaxStocksPerRun int           `mapstructure:"max_stocks_per_run"`
+	RequestInterval time.Duration `mapstructure:"request_interval"`
+}
+
 // LLM block — Phase G10.0. Registry of LLM providers + which one is
 // the default. Only Enabled providers are constructed; DefaultProvider
 // must reference an enabled one or the manager refuses to start.
@@ -215,6 +221,7 @@ type Config struct {
 	JWT           JWT           `mapstructure:"jwt"`
 	Auth          Auth          `mapstructure:"auth"`
 	DataSource    DataSource    `mapstructure:"data_source"`
+	FinancialSync FinancialSync `mapstructure:"financial_sync"`
 	LLM           LLM           `mapstructure:"llm"`
 	Scheduler     Scheduler     `mapstructure:"scheduler"`
 	News          News          `mapstructure:"news"`

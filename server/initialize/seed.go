@@ -16,7 +16,13 @@ import (
 const (
 	legacyQuoteEverySecondSpec = "* * 9-15 * * 1-5"
 	quoteEveryMinuteSpec       = "0 * 9-15 * * 1-5"
+	financialDisclosureSpec    = "0 0 1 * 1-4,7-8,10 *"
 )
+
+var legacyFinancialSpecs = []string{
+	"0 0 1 1,4,7,10 *",
+	"0 0 0 1 1,4,7,10 *",
+}
 
 // seedSchedulerJobsIfEmpty copies the yaml's scheduler.jobs[] into
 // scheduler_jobs the first time the app boots against an empty DB.
@@ -42,6 +48,14 @@ func seedSchedulerJobsIfEmpty(db *gorm.DB, yamlJobs []config.SchedulerJob, tz *t
 	if err := db.Model(&model.SchedulerJob{}).
 		Where("name = ? AND spec = ?", "quote_sync", legacyQuoteEverySecondSpec).
 		Update("spec", quoteEveryMinuteSpec).Error; err != nil {
+		return err
+	}
+	// G17 replaces the quarter-first-day financial task with a bounded
+	// daily disclosure-window backfill. Update only exact historical seed
+	// values so administrator-edited schedules remain authoritative.
+	if err := db.Model(&model.SchedulerJob{}).
+		Where("name = ? AND spec IN ?", "financial_sync", legacyFinancialSpecs).
+		Update("spec", financialDisclosureSpec).Error; err != nil {
 		return err
 	}
 	var count int64
