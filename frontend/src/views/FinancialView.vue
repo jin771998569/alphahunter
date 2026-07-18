@@ -29,8 +29,8 @@ async function load() {
   } catch (e) {
     const err = e as Error & { response?: { status?: number } }
     if (err?.response?.status === 404) {
-      // financial_indicator 表是空的（financial_sync job 还没实现 / 未跑），
-      // 不算"加载失败"——是"暂无数据"。静默展示，避免 ElMessage 噪音。
+      // 当前报告尚未披露或仍在 financial_sync 增量队列中时，
+      // 不算“加载失败”——静默展示暂无数据，避免 ElMessage 噪音。
       notFound.value = true
     } else {
       error.value = err.message
@@ -125,8 +125,9 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
     >
       <strong>{{ tsCode }}</strong> 暂无基本面数据。
       <br>
-      <span class="muted">财务同步 job（<code>financial_sync</code>）目前是 stub，
-        还没接 tushare / akshare。启用后会按季度首日 01:00 自动拉取。</span>
+      <span class="muted">
+        财务数据正在按披露期增量同步；尚未披露或仍在队列中的报告会在后续任务中自动补齐。
+      </span>
     </div>
 
     <!-- 最新报告期 -->
