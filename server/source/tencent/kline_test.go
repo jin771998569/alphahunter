@@ -16,6 +16,8 @@ import (
 
 const klineSample = `{"code":0,"msg":"","data":{"sz000001":{"qfqday":[["2026-07-16","10.850","10.770","10.930","10.720","800766.000"],["2026-07-17","10.750","10.780","10.880","10.720","1075499.000"]]}}}`
 
+const klineCorporateActionSample = `{"code":0,"msg":"","data":{"sz000001":{"qfqday":[["2026-06-12","11.000","11.240","11.250","10.880","2032355.000",{"nd":"2025","fh_sh":"3.6","djr":"2026-06-11","cqr":"2026-06-12","FHcontent":"10派3.6元"}]]}}}`
+
 func TestParseKlineDailyMapsRowsAndChangePct(t *testing.T) {
 	rows, err := parseKlineDaily([]byte(klineSample), "sz000001", "000001.SZ", time.Time{}, time.Time{})
 	if err != nil {
@@ -36,6 +38,17 @@ func TestParseKlineDailyMapsRowsAndChangePct(t *testing.T) {
 	if rows[0].ChangePct.Valid {
 		t.Fatalf("first row should not invent change_pct: %+v", rows[0].ChangePct)
 	}
+}
+
+func TestParseKlineDailyIgnoresCorporateActionMetadata(t *testing.T) {
+	rows, err := parseKlineDaily([]byte(klineCorporateActionSample), "sz000001", "000001.SZ", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].TradeDate.Format("2006-01-02") != "2026-06-12" {
+		t.Fatalf("rows=%+v", rows)
+	}
+	assertDecimalString(t, "close", rows[0].Close.Valid, rows[0].Close.Decimal.String(), "11.24")
 }
 
 func TestParseKlineDailyFiltersInclusiveDatesAfterComputingChange(t *testing.T) {

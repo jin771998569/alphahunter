@@ -22,7 +22,7 @@ type klineResponse struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`
 	Data map[string]struct {
-		QFQDay [][]string `json:"qfqday"`
+		QFQDay [][]json.RawMessage `json:"qfqday"`
 	} `json:"data"`
 }
 
@@ -81,15 +81,26 @@ func parseKlineDaily(body []byte, symbol, tsCode string, start, end time.Time) (
 		if len(fields) < 6 {
 			continue
 		}
-		tradeDate, err := time.Parse("2006-01-02", fields[0])
+		values := make([]string, 6)
+		valid := true
+		for i := range values {
+			if err := json.Unmarshal(fields[i], &values[i]); err != nil {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		tradeDate, err := time.Parse("2006-01-02", values[0])
 		if err != nil {
 			continue
 		}
-		open := decimalFromString(fields[1])
-		closePrice := decimalFromString(fields[2])
-		high := decimalFromString(fields[3])
-		low := decimalFromString(fields[4])
-		vol := decimalFromString(fields[5])
+		open := decimalFromString(values[1])
+		closePrice := decimalFromString(values[2])
+		high := decimalFromString(values[3])
+		low := decimalFromString(values[4])
+		vol := decimalFromString(values[5])
 		if !open.Valid || !closePrice.Valid || !high.Valid || !low.Valid || !vol.Valid {
 			continue
 		}
