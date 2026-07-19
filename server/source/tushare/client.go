@@ -9,12 +9,14 @@
 //     primary source for market data; tushare fills the financial gap).
 //
 // Tushare request shape:
-//   POST http://api.tushare.pro
-//   { "api_name": "balancesheet", "token": "...", "params": {...}, "fields": "..." }
+//
+//	POST http://api.tushare.pro
+//	{ "api_name": "balancesheet", "token": "...", "params": {...}, "fields": "..." }
 //
 // Tushare response shape:
-//   { "code": 0, "msg": null,
-//     "data": { "fields": [...], "items": [[...], ...] } }
+//
+//	{ "code": 0, "msg": null,
+//	  "data": { "fields": [...], "items": [[...], ...] } }
 package tushare
 
 import (
@@ -149,12 +151,22 @@ func (c *Client) Call(ctx context.Context, apiName string, params map[string]any
 		return nil, source.Wrap("decode", source.ErrInvalidResponse)
 	}
 	if apiResp.Code != 0 {
-		// Tushare's own error (e.g. invalid token, rate limit, no permission).
-		// The msg field usually tells you which.
-		return nil, source.Wrap(fmt.Sprintf("tushare[%d]: %s", apiResp.Code, apiResp.Msg), source.ErrInvalidResponse)
+		return nil, source.Wrap(
+			fmt.Sprintf("tushare[%d]: %s", apiResp.Code, apiResp.Msg),
+			classifyAPIError(apiResp.Code),
+		)
 	}
 
 	return &apiResp, nil
+}
+
+func classifyAPIError(code int) error {
+	switch code {
+	case 40203, 2002:
+		return source.ErrPermissionDenied
+	default:
+		return source.ErrInvalidResponse
+	}
 }
 
 // fieldIndex builds a name->position map from resp.Data.Fields so we

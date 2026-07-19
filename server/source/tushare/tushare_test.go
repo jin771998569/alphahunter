@@ -3,8 +3,10 @@ package tushare
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -127,8 +129,35 @@ func TestClient_NonZeroCode(t *testing.T) {
 	s := NewWithConfig(DefaultClientConfig("bad-token"), zap.NewNop())
 	s.client.baseURL = srv.URL
 	_, err := s.client.Call(context.Background(), "balancesheet", nil, "")
-	if err == nil {
-		t.Fatal("expected error on api code != 0")
+	if !errors.Is(err, source.ErrInvalidResponse) {
+		t.Fatalf("expected ErrInvalidResponse, got %v", err)
+	}
+	if !source.IsTransient(err) {
+		t.Fatalf("unmapped api error should remain transient, got %v", err)
+	}
+}
+
+func TestClient_PermissionDeniedCodes(t *testing.T) {
+	for _, code := range []int{40203, 2002} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			srv := newFakeServer(map[string]func(http.ResponseWriter, apiRequest){
+				"balancesheet": func(w http.ResponseWriter, _ apiRequest) {
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(errJSON(code, "no permission")))
+				},
+			})
+			defer srv.Close()
+
+			s := NewWithConfig(DefaultClientConfig("test-token"), zap.NewNop())
+			s.client.baseURL = srv.URL
+			_, err := s.client.Call(context.Background(), "balancesheet", nil, "")
+			if !errors.Is(err, source.ErrPermissionDenied) {
+				t.Fatalf("code %d: expected ErrPermissionDenied, got %v", code, err)
+			}
+			if source.IsTransient(err) {
+				t.Fatalf("code %d: permission denial must be permanent", code)
+			}
+		})
 	}
 }
 
