@@ -16,7 +16,7 @@
 - Modify: `server/source/errors.go`
 - Test: `server/source/source_test.go`
 
-- [ ] **Step 1: Write failing source and Manager tests**
+- [x] **Step 1: Write failing source and Manager tests**
 
 Extend `TestErrors_IsTransient` with:
 
@@ -55,7 +55,7 @@ func TestManager_PermissionDeniedNoFallback(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run the focused tests and verify RED**
+- [x] **Step 2: Run the focused tests and verify RED**
 
 Run:
 
@@ -66,7 +66,7 @@ go test ./source -run 'TestErrors_IsTransient|TestManager_PermissionDeniedNoFall
 
 Expected: compilation fails because `source.ErrPermissionDenied` is undefined.
 
-- [ ] **Step 3: Add the minimal permanent sentinel**
+- [x] **Step 3: Add the minimal permanent sentinel**
 
 Add this declaration to the shared error block in `server/source/errors.go` and document it in the permanent-error section:
 
@@ -79,7 +79,7 @@ ErrPermissionDenied = errors.New("permission denied")
 
 Do not add it to either `IsRetryable` or `IsTransient`.
 
-- [ ] **Step 4: Run focused tests and verify GREEN**
+- [x] **Step 4: Run focused tests and verify GREEN**
 
 Run:
 
@@ -90,7 +90,7 @@ go test ./source -run 'TestErrors_IsTransient|TestManager_PermissionDeniedNoFall
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit the source contract**
+- [x] **Step 5: Commit the source contract**
 
 ```bash
 git add server/source/errors.go server/source/source_test.go
@@ -103,7 +103,7 @@ git -c user.name='金亚峰' -c user.email='jinyafeng@zhoupdata.com' commit -m '
 - Modify: `server/source/tushare/client.go`
 - Test: `server/source/tushare/tushare_test.go`
 
-- [ ] **Step 1: Write failing response-classification tests**
+- [x] **Step 1: Write failing response-classification tests**
 
 Add a table-driven HTTP-level test:
 
@@ -144,7 +144,7 @@ if !source.IsTransient(err) {
 }
 ```
 
-- [ ] **Step 2: Run the focused tests and verify RED**
+- [x] **Step 2: Run the focused tests and verify RED**
 
 Run:
 
@@ -155,7 +155,7 @@ go test ./source/tushare -run 'TestClient_PermissionDeniedCodes|TestClient_NonZe
 
 Expected: permission-code cases fail because they still match `ErrInvalidResponse` rather than `ErrPermissionDenied`.
 
-- [ ] **Step 3: Add the minimal Tushare classifier**
+- [x] **Step 3: Add the minimal Tushare classifier**
 
 Add this helper in `server/source/tushare/client.go`:
 
@@ -181,7 +181,7 @@ if apiResp.Code != 0 {
 }
 ```
 
-- [ ] **Step 4: Run focused tests and verify GREEN**
+- [x] **Step 4: Run focused tests and verify GREEN**
 
 Run:
 
@@ -192,7 +192,7 @@ go test ./source/tushare -run 'TestClient_PermissionDeniedCodes|TestClient_NonZe
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit the provider classification**
+- [x] **Step 5: Commit the provider classification**
 
 ```bash
 git add server/source/tushare/client.go server/source/tushare/tushare_test.go
@@ -205,7 +205,7 @@ git -c user.name='金亚峰' -c user.email='jinyafeng@zhoupdata.com' commit -m '
 - Modify: `server/jobs/financial_sync.go`
 - Test: `server/jobs/financial_sync_test.go`
 
-- [ ] **Step 1: Write the failing job regression test**
+- [x] **Step 1: Write the failing job regression test**
 
 Add:
 
@@ -240,7 +240,7 @@ func TestFinancialSync_PermissionDeniedStopsImmediately(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run the job test and verify RED**
+- [x] **Step 2: Run the job test and verify RED**
 
 Run:
 
@@ -251,7 +251,7 @@ go test ./jobs -run TestFinancialSync_PermissionDeniedStopsImmediately -count=1
 
 Expected: FAIL because all four datasets and both stocks are still requested.
 
-- [ ] **Step 3: Give permission failures priority in the work loop**
+- [x] **Step 3: Give permission failures priority in the work loop**
 
 Replace `appendFailure` with:
 
@@ -328,7 +328,7 @@ if err != nil {
 }
 ```
 
-- [ ] **Step 4: Run focused job tests and verify GREEN without changing partial-failure behavior**
+- [x] **Step 4: Run focused job tests and verify GREEN without changing partial-failure behavior**
 
 Run:
 
@@ -339,7 +339,7 @@ go test ./jobs -run 'TestFinancialSync_(PermissionDeniedStopsImmediately|Partial
 
 Expected: PASS, including three persisted datasets for an ordinary source failure.
 
-- [ ] **Step 5: Commit the job behavior**
+- [x] **Step 5: Commit the job behavior**
 
 ```bash
 git add server/jobs/financial_sync.go server/jobs/financial_sync_test.go
@@ -351,7 +351,7 @@ git -c user.name='金亚峰' -c user.email='jinyafeng@zhoupdata.com' commit -m '
 **Files:**
 - Modify: `docs/superpowers/plans/2026-07-19-financial-permission-failfast.md` (mark completed steps)
 
-- [ ] **Step 1: Format changed Go files**
+- [x] **Step 1: Format changed Go files**
 
 Run:
 
@@ -359,7 +359,7 @@ Run:
 gofmt -w server/source/errors.go server/source/source_test.go server/source/tushare/client.go server/source/tushare/tushare_test.go server/jobs/financial_sync.go server/jobs/financial_sync_test.go
 ```
 
-- [ ] **Step 2: Run the complete test suite**
+- [x] **Step 2: Run the complete test suite**
 
 Run:
 
@@ -370,7 +370,7 @@ go test ./... -count=1
 
 Expected: all packages PASS.
 
-- [ ] **Step 3: Run static and build verification**
+- [x] **Step 3: Run static and build verification**
 
 Run:
 
@@ -382,7 +382,7 @@ go build ./...
 
 Expected: both commands exit 0 with no diagnostics.
 
-- [ ] **Step 4: Verify repository hygiene and requirements**
+- [x] **Step 4: Verify repository hygiene and requirements**
 
 Run:
 
@@ -393,7 +393,7 @@ git status --short
 
 Expected: no whitespace errors; only the plan checkbox update may remain uncommitted.
 
-- [ ] **Step 5: Commit the completed plan record**
+- [x] **Step 5: Commit the completed plan record**
 
 ```bash
 git add docs/superpowers/plans/2026-07-19-financial-permission-failfast.md
