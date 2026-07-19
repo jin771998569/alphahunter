@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -99,8 +100,24 @@ func (m *Manager) HealthReport(ctx context.Context) HealthReport {
 //
 // Returns:
 //   - first successful result, OR
-//   - first permanent error (ErrNoData / ErrNotImplemented), OR
+//   - first non-transient error (for example ErrNoData), OR
 //   - error wrapping the last attempted source error if all fail.
+func logTransientFallback(log *zap.Logger, opName string, src Source, idx int, err error) {
+	fields := []zap.Field{
+		zap.String("op", opName),
+		zap.String("source", src.Name()),
+		zap.Error(err),
+	}
+	if idx >= 0 {
+		fields = append(fields, zap.Int("idx", idx))
+	}
+	if errors.Is(err, ErrNotImplemented) {
+		log.Debug("source op not supported, trying fallback", fields...)
+		return
+	}
+	log.Warn("source op failed (transient), trying fallback", fields...)
+}
+
 func trySources[T any](
 	ctx context.Context,
 	opName string,
@@ -122,11 +139,7 @@ func trySources[T any](
 		)
 		return zero, err
 	}
-	log.Warn("source op failed (transient), trying fallbacks",
-		zap.String("op", opName),
-		zap.String("source", primary.Name()),
-		zap.Error(err),
-	)
+	logTransientFallback(log, opName, primary, -1, err)
 	lastSource := primary.Name()
 	lastErr := err
 	for i, fb := range fallbacks {
@@ -148,6 +161,7 @@ func trySources[T any](
 			)
 			return zero, err
 		}
+		logTransientFallback(log, opName, fb, i, err)
 		lastSource = fb.Name()
 		lastErr = err
 	}

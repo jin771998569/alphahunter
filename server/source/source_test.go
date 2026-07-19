@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"alphahunter/model"
 	"alphahunter/source"
@@ -142,6 +144,56 @@ func TestManager_TransientFallback(t *testing.T) {
 	}
 	if got[0].TSCode != "600000.SH" {
 		t.Fatalf("fallback result not returned: %+v", got)
+	}
+}
+
+func TestManager_NotImplementedFallbacksLogDebugWithoutWarn(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(core)
+
+	primary := &mockSource{name: "tencent"}
+	primary.FetchFinancialBalanceFunc = func(context.Context, string, time.Time) ([]model.FinancialBalance, error) {
+		return nil, source.Wrap("FetchFinancialBalance", source.ErrNotImplemented)
+	}
+	firstFallback := &mockSource{name: "akshare"}
+	firstFallback.FetchFinancialBalanceFunc = func(context.Context, string, time.Time) ([]model.FinancialBalance, error) {
+		return nil, source.Wrap("FetchFinancialBalance", source.ErrNotImplemented)
+	}
+	finalFallback := &mockSource{name: "tushare"}
+	finalFallback.FetchFinancialBalanceFunc = func(context.Context, string, time.Time) ([]model.FinancialBalance, error) {
+		return []model.FinancialBalance{{TSCode: "000001.SZ"}}, nil
+	}
+
+	mgr := source.NewManager(primary, []source.Source{firstFallback, finalFallback}, logger)
+	rows, err := mgr.FetchFinancialBalance(context.Background(), "000001.SZ", time.Date(2026, 6, 30, 0, 0, 0, 0, time.UTC))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	if got := logs.FilterLevelExact(zapcore.WarnLevel).Len(); got != 0 {
+		t.Fatalf("warn logs=%d, want 0: %v", got, logs.FilterLevelExact(zapcore.WarnLevel).All())
+	}
+	if got := logs.FilterLevelExact(zapcore.DebugLevel).Len(); got != 2 {
+		t.Fatalf("debug logs=%d, want 2: %v", got, logs.FilterLevelExact(zapcore.DebugLevel).All())
+	}
+}
+
+func TestManager_TransientProviderFailureStillLogsWarn(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	primary := &mockSource{name: "tencent"}
+	primary.FetchStockListFunc = func(context.Context) ([]model.Stock, error) {
+		return nil, source.ErrSourceUnavailable
+	}
+	fallback := &mockSource{name: "akshare"}
+	fallback.FetchStockListFunc = func(context.Context) ([]model.Stock, error) {
+		return []model.Stock{{TSCode: "000001.SZ"}}, nil
+	}
+
+	mgr := source.NewManager(primary, []source.Source{fallback}, zap.New(core))
+	if _, err := mgr.FetchStockList(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.FilterLevelExact(zapcore.WarnLevel).Len(); got != 1 {
+		t.Fatalf("warn logs=%d, want 1: %v", got, logs.FilterLevelExact(zapcore.WarnLevel).All())
 	}
 }
 

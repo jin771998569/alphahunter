@@ -11,16 +11,20 @@ import (
 // decisions (e.g. only retry on ErrRateLimited).
 //
 // Permanent vs transient:
-//   TRANSIENT (IsTransient=true, fallback is worth trying):
-//     ErrSourceUnavailable — network failure or 5xx
-//     ErrRateLimited       — HTTP 429
-//     ErrInvalidResponse   — 200 OK but body couldn't be parsed (might be
-//                            a transient upstream hiccup or schema change;
-//                            fallback source might parse fine)
-//   PERMANENT (IsTransient=false, fallback won't help):
-//     ErrBadRequest        — HTTP 4xx (other than 429); wrong URL / bad params
-//     ErrNoData            — request succeeded but no rows; retrying yields the same
-//     ErrNotImplemented    — method not supported by this source
+//
+//	TRANSIENT (IsTransient=true, fallback is worth trying):
+//	  ErrSourceUnavailable — network failure or 5xx
+//	  ErrRateLimited       — HTTP 429
+//	  ErrInvalidResponse   — 200 OK but body couldn't be parsed (might be
+//	                         a transient upstream hiccup or schema change;
+//	                         fallback source might parse fine)
+//	PERMANENT (IsTransient=false, fallback won't help):
+//	  ErrBadRequest        — HTTP 4xx (other than 429); wrong URL / bad params
+//	  ErrNoData            — request succeeded but no rows; retrying yields the same
+//
+//	CAPABILITY ROUTING (IsTransient=true, IsRetryable=false):
+//	  ErrNotImplemented    — method not supported by this source; Manager should
+//	                         try the next provider without retrying this one
 var (
 	// ErrSourceUnavailable — upstream is down or network failed.
 	// Retry with backoff is reasonable.
@@ -43,8 +47,8 @@ var (
 	// is wrong (URL, params); another source won't fix that, so permanent.
 	ErrBadRequest = errors.New("bad request")
 
-	// ErrNotImplemented — method not supported by this source (e.g. tushare
-	// free tier lacks indicator endpoint). Callers should fall back.
+	// ErrNotImplemented — method not supported by this source. Manager should
+	// fall back, but retrying the same provider is not useful.
 	ErrNotImplemented = errors.New("not implemented")
 )
 
