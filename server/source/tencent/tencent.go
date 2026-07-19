@@ -46,11 +46,6 @@ func (s *Source) FetchIndustryList(context.Context) ([]model.Industry, error) {
 	return nil, source.Wrap("FetchIndustryList", source.ErrNotImplemented)
 }
 
-// FetchKlineDaily is implemented in kline.go in the next TDD task.
-func (s *Source) FetchKlineDaily(context.Context, string, time.Time, time.Time) ([]model.KlineDaily, error) {
-	return nil, source.Wrap("FetchKlineDaily", source.ErrNotImplemented)
-}
-
 func (s *Source) FetchKline30M(context.Context, string, time.Time) ([]model.Kline30M, error) {
 	return nil, source.Wrap("FetchKline30M", source.ErrNotImplemented)
 }
