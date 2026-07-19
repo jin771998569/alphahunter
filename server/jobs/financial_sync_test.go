@@ -290,6 +290,35 @@ func TestFinancialSync_PartialFailurePersistsSuccesses(t *testing.T) {
 	})
 }
 
+func TestFinancialSync_PermissionDeniedStopsImmediately(t *testing.T) {
+	db := newTestDB(t)
+	seedFinancialStocks(t, db, "000001.SZ", "000002.SZ")
+	mock := successfulFinancialSource()
+	mock.balance = func(context.Context, string, time.Time) ([]model.FinancialBalance, error) {
+		return nil, source.Wrap("tushare[40203]: no permission", source.ErrPermissionDenied)
+	}
+
+	records, err := runFinancialJob(t, mock, db)
+	if !errors.Is(err, source.ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied, got %v", err)
+	}
+	if records != 0 {
+		t.Fatalf("records = %d, want 0", records)
+	}
+	if len(mock.calls) != 1 {
+		t.Fatalf("calls = %v, want only the first balance request", mock.calls)
+	}
+	if want := "000001.SZ/2026-06-30/balance"; mock.calls[0] != want {
+		t.Fatalf("first call = %q, want %q", mock.calls[0], want)
+	}
+	assertTableCounts(t, db, map[string]int64{
+		"financial_balance":   0,
+		"financial_cashflow":  0,
+		"financial_income":    0,
+		"financial_indicator": 0,
+	})
+}
+
 func TestFinancialSync_PartialFailureWritesFailedJobLog(t *testing.T) {
 	db := newTestDB(t)
 	seedFinancialStocks(t, db, "000001.SZ")

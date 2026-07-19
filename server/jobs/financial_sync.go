@@ -276,12 +276,17 @@ func fetchFinancialWork(
 		}
 	}
 
-	appendFailure := func(code string, period time.Time, dataset string, err error) {
+	recordFailure := func(code string, period time.Time, dataset string, err error) error {
 		if errors.Is(err, source.ErrNoData) {
-			return
+			return nil
 		}
-		errs = append(errs, fmt.Errorf("%s %s %s: %w",
-			code, period.Format("2006-01-02"), dataset, err))
+		wrapped := fmt.Errorf("%s %s %s: %w",
+			code, period.Format("2006-01-02"), dataset, err)
+		if errors.Is(err, source.ErrPermissionDenied) {
+			return wrapped
+		}
+		errs = append(errs, wrapped)
+		return nil
 	}
 
 	for _, item := range work {
@@ -297,9 +302,13 @@ func fetchFinancialWork(
 			}
 			rows, err := src.FetchFinancialBalance(ctx, item.code, item.period)
 			if err != nil {
-				appendFailure(item.code, item.period, "balance", err)
+				if fatalErr := recordFailure(item.code, item.period, "balance", err); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
 			} else if n, upsertErr := upsertFinancialBalance(ctx, db, rows); upsertErr != nil {
-				appendFailure(item.code, item.period, "balance upsert", upsertErr)
+				if fatalErr := recordFailure(item.code, item.period, "balance upsert", upsertErr); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
 			} else {
 				rowsAffected += n
 			}
@@ -312,9 +321,13 @@ func fetchFinancialWork(
 			}
 			rows, err := src.FetchFinancialCashflow(ctx, item.code, item.period)
 			if err != nil {
-				appendFailure(item.code, item.period, "cashflow", err)
+				if fatalErr := recordFailure(item.code, item.period, "cashflow", err); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
 			} else if n, upsertErr := upsertFinancialCashflow(ctx, db, rows); upsertErr != nil {
-				appendFailure(item.code, item.period, "cashflow upsert", upsertErr)
+				if fatalErr := recordFailure(item.code, item.period, "cashflow upsert", upsertErr); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
 			} else {
 				rowsAffected += n
 			}
@@ -327,9 +340,13 @@ func fetchFinancialWork(
 			}
 			rows, err := src.FetchFinancialIncome(ctx, item.code, item.period)
 			if err != nil {
-				appendFailure(item.code, item.period, "income", err)
+				if fatalErr := recordFailure(item.code, item.period, "income", err); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
 			} else if n, upsertErr := upsertFinancialIncome(ctx, db, rows); upsertErr != nil {
-				appendFailure(item.code, item.period, "income upsert", upsertErr)
+				if fatalErr := recordFailure(item.code, item.period, "income upsert", upsertErr); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
 			} else {
 				rowsAffected += n
 			}
@@ -342,9 +359,13 @@ func fetchFinancialWork(
 			}
 			rows, err := src.FetchFinancialIndicator(ctx, item.code, item.period)
 			if err != nil {
-				appendFailure(item.code, item.period, "indicator", err)
+				if fatalErr := recordFailure(item.code, item.period, "indicator", err); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
 			} else if n, upsertErr := upsertFinancialIndicator(ctx, db, rows); upsertErr != nil {
-				appendFailure(item.code, item.period, "indicator upsert", upsertErr)
+				if fatalErr := recordFailure(item.code, item.period, "indicator upsert", upsertErr); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
 			} else {
 				rowsAffected += n
 			}
