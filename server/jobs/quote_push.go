@@ -30,7 +30,8 @@ type QuotePushConfig struct {
 	FetchTimeout time.Duration
 	// TradingHoursOnly, when true, skips the fetch outside A-share
 	// trading hours (Mon-Fri 09:30-11:30 + 13:00-15:00 Asia/Shanghai).
-	// Default false — fetch every tick regardless of wall clock.
+	// The zero value remains false for explicit callers; committed app
+	// config defaults this to true to protect public market endpoints.
 	TradingHoursOnly bool
 	// Logger receives one info/warn line per tick. nil → zap.NewNop.
 	Logger *zap.Logger

@@ -228,8 +228,9 @@ ws:
   # 单次 FetchQuoteRealtime 超时；默认 10s。
   fetch_timeout: 10s
   # 仅在 A 股交易时段（Mon-Fri 09:30-11:30 + 13:00-15:00 Asia/Shanghai）拉取；
-  # 非交易时段 ticker 跳过但连接保留。默认 false（24/7 拉，便于 dev / 测试）。
-  trading_hours_only: false
+  # 非交易时段 ticker 跳过但连接保留。默认 true，避免周末/夜间持续请求公共行情源；
+  # 如需离线联调，可在 gitignored 的 config.local.yaml 中显式覆盖为 false。
+  trading_hours_only: true
 
   # G14.1：message bus 类型
   # - "inmemory"（默认）：进程内 pub/sub，跟 G13.2 行为一致

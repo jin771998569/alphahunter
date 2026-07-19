@@ -6,10 +6,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/viper"
+
 	"alphahunter/core/wshub"
 	"alphahunter/model"
 	"alphahunter/source"
 )
+
+func TestCommittedConfigUsesTradingHoursOnly(t *testing.T) {
+	v := viper.New()
+	v.SetConfigFile("config.yaml")
+	if err := v.ReadInConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if !v.GetBool("ws.trading_hours_only") {
+		t.Fatal("ws.trading_hours_only must default to true")
+	}
+}
 
 type quotePushTestSource struct {
 	mu        sync.Mutex
