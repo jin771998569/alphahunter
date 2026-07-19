@@ -219,6 +219,28 @@ func TestManager_PermanentErrorNoFallback(t *testing.T) {
 	}
 }
 
+func TestManager_PermissionDeniedNoFallback(t *testing.T) {
+	primary := &mockSource{name: "tushare"}
+	primary.FetchFinancialBalanceFunc = func(context.Context, string, time.Time) ([]model.FinancialBalance, error) {
+		return nil, source.Wrap("tushare[40203]: no permission", source.ErrPermissionDenied)
+	}
+	fallbackCalled := false
+	fallback := &mockSource{name: "fallback-should-not-be-called"}
+	fallback.FetchFinancialBalanceFunc = func(context.Context, string, time.Time) ([]model.FinancialBalance, error) {
+		fallbackCalled = true
+		return nil, nil
+	}
+
+	mgr := source.NewManager(primary, []source.Source{fallback}, zap.NewNop())
+	_, err := mgr.FetchFinancialBalance(context.Background(), "000001.SZ", time.Date(2026, 6, 30, 0, 0, 0, 0, time.UTC))
+	if !errors.Is(err, source.ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied, got %v", err)
+	}
+	if fallbackCalled {
+		t.Fatal("fallback should not be tried on permission denial")
+	}
+}
+
 func TestManager_AllTransientsFailReturnsLastFallbackError(t *testing.T) {
 	primary := &mockSource{name: "primary-down"}
 	primary.FetchStockListFunc = func(ctx context.Context) ([]model.Stock, error) {
@@ -272,6 +294,12 @@ func TestErrors_IsTransient(t *testing.T) {
 	}
 	if source.IsTransient(source.ErrNoData) {
 		t.Fatal("ErrNoData should NOT be transient")
+	}
+	if source.IsTransient(source.ErrPermissionDenied) {
+		t.Fatal("ErrPermissionDenied should NOT be transient")
+	}
+	if source.IsRetryable(source.ErrPermissionDenied) {
+		t.Fatal("ErrPermissionDenied should NOT be retryable")
 	}
 }
 

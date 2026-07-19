@@ -21,6 +21,7 @@ import (
 //	PERMANENT (IsTransient=false, fallback won't help):
 //	  ErrBadRequest        — HTTP 4xx (other than 429); wrong URL / bad params
 //	  ErrNoData            — request succeeded but no rows; retrying yields the same
+//	  ErrPermissionDenied  — account cannot access the requested interface
 //
 //	CAPABILITY ROUTING (IsTransient=true, IsRetryable=false):
 //	  ErrNotImplemented    — method not supported by this source; Manager should
@@ -46,6 +47,11 @@ var (
 	// ErrBadRequest — HTTP 4xx (excluding 429). Means the request itself
 	// is wrong (URL, params); another source won't fix that, so permanent.
 	ErrBadRequest = errors.New("bad request")
+
+	// ErrPermissionDenied — credentials are valid enough to reach the provider,
+	// but the account cannot access the requested interface. Retrying or trying
+	// another request through the same account will not fix the configuration.
+	ErrPermissionDenied = errors.New("permission denied")
 
 	// ErrNotImplemented — method not supported by this source. Manager should
 	// fall back, but retrying the same provider is not useful.
@@ -75,8 +81,8 @@ func IsRetryable(err error) bool {
 //
 // ErrNotImplemented is included: another source might implement the
 // method even if this one doesn't. Permanent per-call errors that are
-// NOT transient: ErrBadRequest (wrong URL/params) and ErrNoData
-// (request succeeded but no rows — another source won't change that).
+// NOT transient: ErrBadRequest (wrong URL/params), ErrNoData (request
+// succeeded but no rows), and ErrPermissionDenied (account configuration).
 func IsTransient(err error) bool {
 	return errors.Is(err, ErrSourceUnavailable) ||
 		errors.Is(err, ErrRateLimited) ||
