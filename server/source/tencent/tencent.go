@@ -55,11 +55,6 @@ func (s *Source) FetchKline30M(context.Context, string, time.Time) ([]model.Klin
 	return nil, source.Wrap("FetchKline30M", source.ErrNotImplemented)
 }
 
-// FetchQuoteRealtime is implemented in quote.go in the next TDD task.
-func (s *Source) FetchQuoteRealtime(context.Context, []string) ([]model.QuoteRealtime, error) {
-	return nil, source.Wrap("FetchQuoteRealtime", source.ErrNotImplemented)
-}
-
 func (s *Source) FetchFinancialBalance(context.Context, string, time.Time) ([]model.FinancialBalance, error) {
 	return nil, source.Wrap("FetchFinancialBalance", source.ErrNotImplemented)
 }
