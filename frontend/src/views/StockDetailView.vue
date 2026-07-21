@@ -15,6 +15,7 @@ import { fetchChipDistribution, type ChipDistribution } from '@/api/chip'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
+import ChipMetricsPanel from '@/components/ChipMetricsPanel.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -355,6 +356,10 @@ function formatProfitRatio(value: unknown): string {
       <ChipDistributionChart
         :data="chipData"
         :height="240"
+      />
+      <ChipMetricsPanel
+        v-if="chipData"
+        :data="chipData"
       />
     </section>
 

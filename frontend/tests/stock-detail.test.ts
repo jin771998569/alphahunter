@@ -52,6 +52,17 @@ vi.mock('@/components/ChipDistributionChart.vue', () => ({
   },
 }))
 
+// G16.5: ChipMetricsPanel is pure-Vue (no ECharts) so it could run
+// in jsdom, but the existing tests keep it stubbed for symmetry
+// with ChipDistributionChart — the panel is tested in its own file
+// (chip-utils.test.ts) via the pure helpers.
+vi.mock('@/components/ChipMetricsPanel.vue', () => ({
+  default: {
+    props: ['data'],
+    template: '<div data-test="chip-metrics" />',
+  },
+}))
+
 import {
   fetchKLine,
   fetchRealtime,
