@@ -11,8 +11,10 @@ import {
   type Quote,
   type StockDetail,
 } from '@/api/market'
+import { fetchChipDistribution, type ChipDistribution } from '@/api/chip'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
+import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -32,6 +34,12 @@ const loading = ref(false)
 const wsError = ref('')
 const loadWarnings = ref<string[]>([])
 const flashState = ref<'up' | 'down' | ''>('')
+
+// G16.4: chip distribution panel state. Loaded in parallel with
+// the rest of the snapshot so a slow / failing chip call doesn't
+// block the page from rendering. If null, the chart shows its
+// built-in "暂无筹码数据" empty state.
+const chipData = ref<ChipDistribution | null>(null)
 
 const ws = useWebSocket(() => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -125,10 +133,11 @@ async function loadSnapshot() {
       return
     }
 
-    const [stockResult, quoteResult, klineResult] = await Promise.allSettled([
+    const [stockResult, quoteResult, klineResult, chipResult] = await Promise.allSettled([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
       fetchKLine(code.value, { freq: 'daily', limit: 120 }),
+      fetchChipDistribution(code.value),
     ])
 
     if (stockResult.status === 'fulfilled') {
@@ -145,6 +154,15 @@ async function loadSnapshot() {
       klines.value = klineResult.value.points
     } else {
       loadWarnings.value.push('K 线加载失败')
+    }
+    // G16.4: chip failure is non-fatal — a 404 (no kline data) or
+    // 5xx just leaves chipData null so the chart shows its empty
+    // state. We don't push to loadWarnings because "no chip data"
+    // is a normal state for a just-listed code, not a UX problem.
+    if (chipResult.status === 'fulfilled') {
+      chipData.value = chipResult.value
+    } else {
+      chipData.value = null
     }
   } finally {
     loading.value = false
@@ -182,6 +200,16 @@ function formatVol(value: unknown) {
   if (n >= 1e8) return `${(n / 1e8).toFixed(2)}亿`
   if (n >= 1e4) return `${(n / 1e4).toFixed(2)}万`
   return n.toFixed(0)
+}
+
+/**
+ * Format a 0..1 profit ratio as a percentage string with sign. Used
+ * by the chip distribution summary row.
+ */
+function formatProfitRatio(value: unknown): string {
+  const n = toNumber(value)
+  if (n == null) return '—'
+  return `${(n * 100).toFixed(1)}%`
 }
 </script>
 
@@ -284,6 +312,50 @@ function formatVol(value: unknown) {
           :height="360"
         />
       </div>
+    </section>
+
+    <!-- 筹码分布 (G16.4) — 头部两张小卡片 + 直方图 -->
+    <section class="panel chip-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          筹码分布 · 近 {{ chipData?.days ?? 120 }} 日
+        </h2>
+        <span
+          v-if="chipData?.cached"
+          class="muted"
+          data-testid="chip-cached"
+        >缓存</span>
+        <span
+          v-else-if="chipData"
+          class="muted"
+          data-testid="chip-fresh"
+        >实时</span>
+      </div>
+      <div
+        v-if="chipData"
+        class="chip-summary"
+      >
+        <div class="chip-metric">
+          <div class="chip-metric-label">
+            平均成本
+          </div>
+          <div class="chip-metric-value mono">
+            {{ formatNumber(chipData.avg_cost) }}
+          </div>
+        </div>
+        <div class="chip-metric">
+          <div class="chip-metric-label">
+            获利比例
+          </div>
+          <div class="chip-metric-value mono">
+            {{ formatProfitRatio(chipData.profit_ratio) }}
+          </div>
+        </div>
+      </div>
+      <ChipDistributionChart
+        :data="chipData"
+        :height="240"
+      />
     </section>
 
     <!-- Level-1 数据网格 -->
