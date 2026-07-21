@@ -892,6 +892,168 @@ ES module 加载（async），HTML 解析到 `<script type="module">` 后**先**
 
 **参考**：G16 数据同步修复，提交 `30be4c5`、`013c9be`、`f3d2283`。
 
+## G16 行情同步：上游分页、历史域名、限速和作业状态必须成套处理
+
+**陷阱**：
+
+- Eastmoney 股票列表接口即使传入更大的 `pz`，单页仍可能最多返回 100 条；应以 `data.total` 为分页终点，并对分页结果按证券代码去重。未达到 `total` 前出现空页应视为上游异常，不能静默结束。
+- 日 K 历史数据需走 `push2his.eastmoney.com`，并携带当前可用的 `ut`、`klt=101` 与 `fqt=1`；列表域名或过期令牌可能只返回空数据而没有明显 HTTP 错误。
+- 全市场 K 线同步必须在每个股票请求启动前至少间隔 150ms，并为整次作业保留 30 分钟超时，避免短时间打爆上游或被限流。
+- 部分股票失败时，已成功的数据仍应落库，但作业必须返回聚合错误；这样 `job_log` 才会标记为失败并保留失败证券明细，不能用“有部分成功”掩盖数据缺口。
+- 调度器启用 `cron.WithSeconds()` 后使用 6 段 cron 表达式。分钟级任务首段必须写 `0`；首段写 `*` 会变成每秒执行，并可能形成重叠同步。
+
+**触发条件**：新增或调整股票列表、历史行情、实时行情同步，或修改调度器 cron 配置时。
+
+**影响范围**：`stock_list_sync`、`kline_sync`、`quote_sync`、调度任务持久化配置及 `job_log` 的成功/失败语义。
+
+**绕开 / 根治**：
+
+1. 股票列表按上游实际页容量翻页，以 `total` 校验完整性，合并后按代码去重。
+2. 历史行情固定使用专用历史域名和已验证参数；上游空响应要返回可观测错误。
+3. K 线作业采用 150ms 启动间隔、30 分钟超时和失败明细聚合，保留已成功批次。
+4. 所有市场同步任务启用 `SkipIfStillRunning`，避免手动触发与定时触发重叠。
+5. 对持久化的旧 quote cron 自动迁移为 `0 * * * * *`，并在新增 6 段表达式时检查秒字段。
+
+**排查路径**：先查看最新 `job_log` 的状态、错误消息和处理数量，再核对 `stock`、`kline_daily`、`quote_realtime` 的总量、证券覆盖数与最新时间；不要只以 HTTP 200 或页面显示“WS 已连接”判断同步成功。
+
+**参考**：G16 数据同步修复，提交 `30be4c5`、`013c9be`、`f3d2283`。
+
+---
+
+## G16 筹码：百分比与小数的单位边界要在 service 层一处集中
+
+**陷阱**：`KlineDaily.TurnoverRate` 存的是百分比（如 5.5 表示 5.5%），
+而 `indicator.ChipBar.Turnover` 期望的是小数（如 0.055）。如果混用
+单位，要么换手率被放大 100 倍（"5.5" 衰减成 `1 - 5.5 = -4.5` 意味着
+历史筹码翻倍爆掉），要么几乎不衰减（0.055 当百分比 = 0.00055）。
+
+**触发条件**：
+
+- 新增读 `KlineDaily.TurnoverRate` 的 service / handler
+- 写新的 indicator 计算（任何用换手率衰减的算法）
+- 改 `service.ChipBarInput` 的 `turn / 100` 那一行
+
+**影响范围**：
+
+- 任何用换手率做加权 / 衰减的指标（G16 筹码分布，未来 G16.x 主力资金流 / 量价背离等都可能踩）
+
+**绕开（最小侵入）**：
+
+- 所有把 `KlineDaily.TurnoverRate` 转成小数的工作都走 `service.ChipBarInput` 一处；不要在 handler / job / 其它 service 里再写一遍 `* 0.01`
+- 在 indicator 包内统一假设输入是小数（跟 `KlineDaily.Close / High / Low` 的 decimal 无关）；这是 indicator 的隐式 contract
+
+**根治（未来 refactor）**：
+
+- 把 `TurnoverRate` 改成 `*float64`（null = unknown）而不是 `decimal.NullDecimal`；或在 model 层加一个方法 `func (k *KlineDaily) TurnoverFraction() *float64` 把单位转换封进 model
+- 在 GORM tag 写注释：`**stored as percentage (0..100), convert to fraction at the service boundary**`
+
+**参考**：G16.1 `service/chip_service.go` 的 `ChipBarInput`，提交 `ec829dd`。
+
+---
+
+## G16 筹码：indicator 包零外部依赖是设计原则，不是巧合
+
+**陷阱**：如果为了"省事"让 `indicator/chip.go` 直接 import `model.KlineDaily`
+或 `decimal.NullDecimal`，会立刻炸掉三层：
+1. 单元测试必须拉真 DB（GORM + decimal 都是强 DB 依赖）
+2. 跨 DB 类型差异（MySQL `decimal(8,4)` vs SQLite NUMERIC，indicator 不该关心）
+3. benchmark 必须走真实数据结构，sanity check 噪声大
+
+**触发条件**：
+
+- 改 `indicator/chip.go` 签名从 `[]ChipBar` 变 `[]model.KlineDaily`
+- 在 indicator 包内 `import "alphahunter/model"` 或 `alphahunter/source`
+- 在 indicator 单测里 `setupTestDB` 启动 GORM
+
+**影响范围**：
+
+- 整个 `server/indicator/` 包
+- 任何未来纯算法包（如果破窗先例）
+
+**绕开**：在 service 层做 `model → indicator value type` 转换（参考 `service.ChipBarInput`）。indicator 包**只**依赖 stdlib + 它自己内部的子包（`indicator/signal.go` / `pattern.go` 可互相 import）。
+
+**根治**：
+
+- 在 indicator 包的 doc comment 里钉一句"no I/O, no GORM, no globals"（已有部分）
+- 未来加新算法包沿用同样约束：先定义纯值类型（如 `KlineBar` / `FeatureVec`），service 层做转换
+- code review 时拦：indicator 包 import path 里出现 `alphahunter/model` / `alphahunter/source` / `gorm.io` / `sql` / `shopspring` 都拒
+
+**参考**：G11 indicator 包 + G16.0 chip 包 doc comment，提交 `dbe0a99`。
+
+---
+
+## G16 筹码：多副本并发下 `CalculateAndUpsert` 存在写竞态
+
+**陷阱**：`service.upsert` 走"先 SELECT 是否存在 → 不存在 Create / 存在 Save"
+两段式，**不是 atomic**。G14.2 multi-replica 部署下，两个 pod 同一时间
+跑 `chip_distribution_sync`（即使 G14.2 分布式锁兜底，锁 TTL 兜底失效
+或 cron 触发跟手动触发重叠），可能都走到 SELECT → 都 NotFound → 都
+Create → 同一 `(ts_code, as_of)` 出现两行。
+
+**触发条件**：
+
+- 部署 G13.9.2 multi-replica backend
+- 同一交易日多个 pod 同时跑 chip distribution sync（或 cron + 手动触发重叠）
+- DB 是 MySQL 但缺 unique index（`chip_distribution_results` 当前只有非唯一 composite `idx_cdr_code_asof`）
+
+**影响范围**：
+
+- `chip_distribution_results` 表可能多写一行，duplicate (ts_code, as_of)
+- `GetLatest` 用 `ORDER BY as_of desc, id desc LIMIT 1` 两条都可能命中（id 不同），不可预测
+- `chip_distribution_sync` job_log records_affected 虚高
+
+**绕开（暂不根治）**：
+
+- G14.2 分布式锁在锁有效期内是唯一保护；TTL 兜底时间够长（默认 1h）覆盖 chip 跑完（10 min 远小于 1h）
+- `SkipIfStillRunning` 配置在 manual 触发路径已启用
+- 自前**别**手动同时触发 `chip_distribution_sync` + 等 cron 触发
+
+**根治（G16.7 计划）**：
+
+- 给 `chip_distribution_results` 加 `UNIQUE (ts_code, as_of)` 索引（GORM tag 改 `uniqueIndex:uk_cdr_code_asof,priority:3`）
+- service.upsert 改 `clause.OnConflict{Columns: [...], DoUpdates: ...}` 走 DB atomic upsert
+- 测试：SQLite 加 `CREATE UNIQUE INDEX`（已有 `setup_test.go` 模式可参考），MySQL `db.AutoMigrate` 自动建
+
+**参考**：G16.1 `service/chip_service.go` `upsert` 注释 + 提交 `ec829dd`；G16.3 `jobs/chip_distribution_sync.go` 锁语义，提交 `a1cf971`。
+
+---
+
+## G16 调度：`ResolveJobFunc` 顶部 `deps.Mgr == nil` 早 return 是隐藏 trap
+
+**陷阱**：`jobs.ResolveJobFunc` 顶部 `if deps.Mgr == nil { return nil, false }` 早 return。这意味着任何**不直接用 source manager 的 service-only job**
+（`forecast_batch` / `snapshot_daily` / `daily_analysis` / `chip_distribution_sync`）
+在 `deps.Mgr` 为 nil 时都被挡，不会被注册到 cron。
+
+生产环境 `main.go` 总在 `InitSourceManager` 之后调 `InitSchedulerConfigService`，所以**现状不会触发**。但如果未来出现：
+- 测试场景里只 wire service 不 wire mgr
+- 运维手动 disable 全部 data_source（`config.data_source.enabled = false`）
+- 新增"零依赖"service-only job（无 source / 无 notify / 无 analysis）
+
+这些路径下所有"service-only" job 会**静默不注册**，没有日志告警。
+
+**触发条件**：
+
+- 写新 job 时跟着 switch case 抄"deps.Mgr nil → skip"的模式，**没意识到这是个隐藏前置条件**
+- `Initialize` 调用顺序改了，`AH_SOURCE_MGR` 在 `AH_*_SVC` 之前没建好
+
+**影响范围**：
+
+- `forecast_batch` / `snapshot_daily` / `daily_analysis` / `chip_distribution_sync` 四个 service-only job
+- 任何未来同样模式的 job
+
+**绕开（测试用）**：
+
+- 写新 job 的 `ResolveJobFunc` 测试时，必须构造 `deps.Mgr` 哪怕是 nil（`ResolveJobFunc` 会早 return）。如果只想测"service 不为 nil 时 resolver 返 ok"，要在测试里 mock source.Manager（用 `source.NewManager(&mockSource{...}, nil, nil)`）
+
+**根治（架构层 refactor，留 follow-up）**：
+
+- 把 `if deps.Mgr == nil` 移到 switch case 内部（按需检查）；`stock_list_sync` / `kline_sync` / `quote_sync` / `index_list_sync` / `industry_sync` / `financial_sync` 六个真用 mgr 的 case 各加一次，其他 case 删
+- 或在 `DispatchDeps` 注释里钉一句："all jobs that don't read source.Manager must still document that nil-Mgr behavior in the resolver is a no-op skip, not a panic"
+
+**参考**：G16.3 `jobs/chip_distribution_sync_test.go` 的 `TestDispatch_ChipSyncResolvesWhenSvcWired` 注释 + 提交 `a1cf971`；`jobs/dispatch.go:67-71` 顶部 guard。
+
+---
+
 ## [占位] 更多 gotcha 待 append
 
 新发现直接加在下方，按"陷阱 / 触发条件 / 影响范围 / 修法 / 参考"五段写。
