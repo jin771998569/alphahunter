@@ -83,6 +83,11 @@ func main() {
 	initialize.InitTechAnalysisService()
 	// Backtest service (Phase G12.3). Depends on DB + MarketService.
 	initialize.InitBacktestService()
+	// Chip distribution service (Phase G16.2). Depends only on db;
+	// no source / LLM dependency. The G16.3 nightly job will write
+	// cached snapshots here; the G16.2 API endpoint reads them
+	// back via GetLatest (with on-demand CalculateAndUpsert fallback).
+	initialize.InitChipService()
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()

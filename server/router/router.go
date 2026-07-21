@@ -140,6 +140,12 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/forecast/rank", v1.GetForecastRankHandler)
 		apiV1.GET("/forecast/:code", v1.GetForecastHandler)
 
+		// Chip distribution (Phase G16.2). Reads global.AH_CHIP_SVC.
+		// Read-through cache: the G16.3 nightly job populates the
+		// persisted snapshots; on a miss the handler computes on
+		// demand and writes back so the next request is a hit.
+		apiV1.GET("/chip/:ts_code", v1.GetChipDistributionHandler)
+
 		// Auth (Phase G7.1). Public routes (signup / login) live
 		// outside the auth group; /me requires Auth middleware.
 		// Registered before the auth-required group so the order is

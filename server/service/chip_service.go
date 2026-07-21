@@ -233,6 +233,38 @@ func (s *ChipService) GetLatest(ctx context.Context, tsCode string) (*model.Chip
 	return &row, nil
 }
 
+// GetOrCalculate is the cache-aware read path used by the G16.2
+// API endpoint. Tries GetLatest first; on a miss, falls through to
+// CalculateAndUpsert and writes a fresh row. The `cached` return
+// is true when the value came from the cache, false when it was
+// computed on demand — the handler propagates this to the client
+// so the UI can mark freshly-computed rows differently.
+//
+// Stale detection (row.as_of < latest kline trade_date) is
+// deliberately NOT done here: the G16.3 nightly job refreshes the
+// cache every trading day after close, so staleness is bounded to
+// one session. On-demand recompute on a stale cache would burn
+// DB and CPU on every request; revisit if the nightly job is ever
+// disabled.
+func (s *ChipService) GetOrCalculate(ctx context.Context, req ChipRequest) (*model.ChipDistributionResult, bool, error) {
+	norm, err := req.normalize()
+	if err != nil {
+		return nil, false, err
+	}
+	row, err := s.GetLatest(ctx, norm.TSCode)
+	if err == nil {
+		return row, true, nil
+	}
+	if !IsNotFound(err) {
+		return nil, false, err
+	}
+	row, err = s.CalculateAndUpsert(ctx, norm)
+	if err != nil {
+		return nil, false, err
+	}
+	return row, false, nil
+}
+
 // fetchKlines pulls the most recent `days` daily bars for tsCode in
 // chronological order (oldest first), which is the order the chip
 // algorithm expects (it iterates bars in time order to apply the
