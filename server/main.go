@@ -163,7 +163,7 @@ func main() {
 	// service skips the live re-registration step (applyToLiveScheduler
 	// is a no-op).
 	global.AH_SCHED_CFG_SVC = initialize.InitSchedulerConfigService(
-		sched, global.AH_DB, mgr, analysisSvc, global.AH_NOTIFY_MGR, global.AH_FORECAST_SVC,
+		sched, global.AH_DB, mgr, analysisSvc, global.AH_NOTIFY_MGR, global.AH_FORECAST_SVC, global.AH_CHIP_SVC,
 	)
 
 	// ---- start HTTP server ----
