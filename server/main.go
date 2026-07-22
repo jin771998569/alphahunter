@@ -112,6 +112,17 @@ func main() {
 			zap.String("phase", "G18.2"),
 		)
 	}
+	// G19.0 AI 选股 persistence + LLM-call layer. Needs
+	// both DB and LLM manager — passes nil for the latter
+	// if the LLM manager didn't wire (e.g. operator turned
+	// off all providers in config.yaml). Handler 503s
+	// cleanly in that case (see api/v1/ai_pick.go).
+	if global.AH_DB != nil {
+		global.AH_AI_PICK_SVC = service.NewAIPickService(global.AH_DB, global.AH_LLM_MGR, global.AH_LOG)
+		global.AH_LOG.Info("G19 services wired",
+			zap.String("phase", "G19.0"),
+		)
+	}
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()

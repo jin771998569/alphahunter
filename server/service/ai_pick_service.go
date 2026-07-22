@@ -130,9 +130,20 @@ func (s *AIPickService) GeneratePick(ctx context.Context, in PickInput) (model.A
 
 	confidence, _ := decimal.NewFromString(fmt.Sprintf("%.4f", parsed.Confidence))
 
+	// Normalize PickDate to UTC 00:00 so all stored values share
+	// the same representation regardless of which timezone the
+	// handler used. The DB column is type:date (GORM serializes
+	// as 'YYYY-MM-DD'), but the in-memory time.Time carries
+	// a timezone suffix that matters for the GORM WHERE clause
+	// when comparing. Without this normalization, a pick made
+	// from a CST handler (`+08:00`) wouldn't match a query from
+	// a UTC handler (`Z`) because SQLite stores datetime as
+	// text and compares lexicographically.
+	normalized := time.Date(in.AsOf.Year(), in.AsOf.Month(), in.AsOf.Day(), 0, 0, 0, 0, time.UTC)
+
 	row := model.AIPick{
 		TSCode:           in.TSCode,
-		PickDate:         in.AsOf,
+		PickDate:         normalized,
 		Action:           action,
 		Confidence:       confidence,
 		Reason:           strings.TrimSpace(parsed.Reason),
@@ -157,6 +168,12 @@ func (s *AIPickService) GeneratePick(ctx context.Context, in PickInput) (model.A
 
 // GetLatestByCode returns the most recent pick for tsCode, or
 // ErrNotFound if none. Used by the StockDetail view (G19.5).
+//
+// Uses pick_time (not pick_date) for the "latest" subquery —
+// pick_time has microsecond precision and is stored as
+// datetime, not date, so the loc=Local timezone issue doesn't
+// apply (the absolute timestamp is the same regardless of how
+// the driver reconstructs it from the wire format).
 func (s *AIPickService) GetLatestByCode(ctx context.Context, tsCode string) (model.AIPick, error) {
 	tsCode = trimUpper(tsCode)
 	if tsCode == "" {
@@ -179,6 +196,10 @@ func (s *AIPickService) GetLatestByCode(ctx context.Context, tsCode string) (mod
 
 // GetByCode returns picks for tsCode within the last `days` days,
 // oldest first. days is clamped to [1, 365] (G17.4 mirror).
+//
+// Like GetByDate, the cutoff is passed as a 'YYYY-MM-DD' string
+// to dodge the DSN loc=Local vs UTC mismatch (see GetByDate
+// for the full rationale).
 func (s *AIPickService) GetByCode(ctx context.Context, tsCode string, days int) ([]model.AIPick, error) {
 	tsCode = trimUpper(tsCode)
 	if tsCode == "" {
@@ -189,7 +210,7 @@ func (s *AIPickService) GetByCode(ctx context.Context, tsCode string, days int) 
 	} else if days > 365 {
 		days = 365
 	}
-	cutoff := time.Now().AddDate(0, 0, -days)
+	cutoff := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
 	var rows []model.AIPick
 	if err := s.db.WithContext(ctx).
 		Where("ts_code = ? AND pick_date >= ?", tsCode, cutoff).
@@ -202,13 +223,26 @@ func (s *AIPickService) GetByCode(ctx context.Context, tsCode string, days int) 
 
 // GetByDate returns all picks generated for asOf, oldest tsCode
 // first. Used by the daily picks dashboard (G19.5 AIPickView).
+//
+// Range query (>= asOf AND < asOf+1d) instead of equality
+// because the DB column is type:date — GORM/Go-SQLite-driver
+// stores time.Time values as 'YYYY-MM-DD HH:MM:SS+TZ' text
+// (so a string-equality compare against 'YYYY-MM-DD' fails
+// on SQLite), and the DSN's loc=Local attaches a +08:00
+// suffix to time.Time round-trips on MySQL (so a direct
+// time.Time equality compare fails on a row written from
+// one timezone and queried from another). A range query
+// sidesteps both: MySQL strips the time for DATE-vs-DATETIME
+// compare, SQLite does prefix-style text compare.
 func (s *AIPickService) GetByDate(ctx context.Context, asOf time.Time) ([]model.AIPick, error) {
 	if asOf.IsZero() {
 		return nil, ErrBadRequest
 	}
+	startOfDay := asOf.Format("2006-01-02")
+	endOfDay := asOf.AddDate(0, 0, 1).Format("2006-01-02")
 	var rows []model.AIPick
 	if err := s.db.WithContext(ctx).
-		Where("pick_date = ?", asOf).
+		Where("pick_date >= ? AND pick_date < ?", startOfDay, endOfDay).
 		Order("ts_code asc, pick_time asc").
 		Find(&rows).Error; err != nil {
 		return nil, Wrap(fmt.Sprintf("AIPickService.GetByDate: %v", err), ErrInternal)
