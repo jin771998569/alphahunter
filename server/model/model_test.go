@@ -72,6 +72,10 @@ func TestModelSmoke(t *testing.T) {
 		// G17.0: top list (龙虎榜) + limit-up pool (涨停板)
 		{"top_list", &model.TopList{}},
 		{"zt_pool", &model.ZtPool{}},
+		// G18.0: market depth (十档) + large order (大单) + cancel signal (撤单代理)
+		{"depth_snapshot", &model.DepthSnapshot{}},
+		{"large_order", &model.LargeOrder{}},
+		{"cancel_signal", &model.CancelSignal{}},
 	}
 
 	for _, c := range cases {
