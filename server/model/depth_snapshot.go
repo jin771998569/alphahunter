@@ -26,12 +26,20 @@ import (
 // part of the index itself — adding them would bloat the index for
 // no real selectivity gain (each code has at most 20 rows per
 // snapshot_time).
+//
+// G16.7 upgraded this to a UNIQUE composite index
+// `uk_ds_code_time_side_level` on all 4 columns so the
+// DepthService.InsertBatch `clause.OnConflict{DoNothing: true}`
+// path (added in the same commit) has a real constraint to
+// conflict against. Without the unique index, DoNothing is a
+// silent no-op and a 5s re-poll of the same tuple would create
+// duplicate rows.
 type DepthSnapshot struct {
 	ID           uint64            `gorm:"column:id;primaryKey;autoIncrement"                                                json:"id"`
-	TSCode       string            `gorm:"column:ts_code;size:16;not null;index:idx_ds_code_time,priority:1"                json:"ts_code"`
-	SnapshotTime time.Time         `gorm:"column:snapshot_time;not null;index:idx_ds_code_time,priority:2"             json:"snapshot_time"`
-	Side         string            `gorm:"column:side;size:4;not null"                                                      json:"side"` // "buy" / "sell"
-	Level        int               `gorm:"column:level;not null"                                                            json:"level"`
+	TSCode       string            `gorm:"column:ts_code;size:16;not null;uniqueIndex:uk_ds_code_time_side_level,priority:1"        json:"ts_code"`
+	SnapshotTime time.Time         `gorm:"column:snapshot_time;not null;uniqueIndex:uk_ds_code_time_side_level,priority:2" json:"snapshot_time"`
+	Side         string            `gorm:"column:side;size:4;not null;uniqueIndex:uk_ds_code_time_side_level,priority:3"   json:"side"` // "buy" / "sell"
+	Level        int               `gorm:"column:level;not null;uniqueIndex:uk_ds_code_time_side_level,priority:4"         json:"level"`
 	Price        decimal.Decimal   `gorm:"column:price;type:decimal(12,4);not null"                                          json:"price"`
 	Volume       decimal.Decimal   `gorm:"column:volume;type:decimal(20,4);not null;default:0"                               json:"volume"`
 	OrderCount   int               `gorm:"column:order_count;not null;default:0"                                            json:"order_count"`

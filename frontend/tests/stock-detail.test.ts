@@ -22,6 +22,18 @@ vi.mock('@/api/chip', () => ({
   fetchChipDistribution: vi.fn(),
 }))
 
+vi.mock('@/api/depth', () => ({
+  fetchDepthByCode: vi.fn(),
+}))
+
+vi.mock('@/api/large_order', () => ({
+  fetchLargeOrderByCode: vi.fn(),
+}))
+
+vi.mock('@/api/cancel_signal', () => ({
+  fetchCancelSignalByCode: vi.fn(),
+}))
+
 vi.mock('@/composables/useWebSocket', async () => {
   const { ref } = await import('vue')
   return {
@@ -79,6 +91,31 @@ vi.mock('@/components/ZtPoolByCodePanel.vue', () => ({
   default: {
     props: ['tsCode', 'days'],
     template: '<div data-test="zt-pool-panel-stub" :data-tscode="tsCode" />',
+  },
+}))
+
+// G18.5: 盘口 3 panels — stub them in the same shape as
+// TopListByCodePanel / ZtPoolByCodePanel above. The
+// per-panel test files (depth.test.ts, large-order.test.ts,
+// cancel-signal.test.ts) cover the API client details.
+vi.mock('@/components/DepthLadderChart.vue', () => ({
+  default: {
+    props: ['data', 'height'],
+    template: '<div data-test="depth-chart-stub" :data-hasdata="!!data" />',
+  },
+}))
+
+vi.mock('@/components/LargeOrderStream.vue', () => ({
+  default: {
+    props: ['data', 'days'],
+    template: '<div data-test="lo-stream-stub" :data-hasdata="!!data" />',
+  },
+}))
+
+vi.mock('@/components/CancelSignalBadge.vue', () => ({
+  default: {
+    props: ['data', 'minutes'],
+    template: '<div data-test="cancel-badge-stub" :data-hasdata="!!data" />',
   },
 }))
 
