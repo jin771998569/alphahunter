@@ -22,6 +22,10 @@ import (
 //   - FetchIndexList    (index.go)      — SH+SZ index catalog
 //   - FetchIndustryList (industry.go)   — 申万一级 industries
 //
+// Coverage in G17.1:
+//   - FetchTopList      (stock_lhb.go)   — 龙虎榜 daily snapshot
+//   - FetchZtPool       (stock_zt_pool.go) — 涨停板 daily snapshot
+//
 // FetchFinancial* (balance / cashflow / income / indicator) still
 // return source.ErrNotImplemented — they're Phase G5's concern and
 // akshare's free HTTP endpoints don't have all four; tushare will
@@ -84,4 +88,19 @@ func (s *Source) FetchFinancialIncome(ctx context.Context, tsCode string, period
 // FetchFinancialIndicator is not yet implemented in the Go akshare client.
 func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) (out []model.FinancialIndicator, err error) {
 	return nil, source.Wrap("FetchFinancialIndicator", source.ErrNotImplemented)
+}
+
+// ---- G17.1: 短线快讯 ----
+
+// FetchTopList is implemented in stock_lhb.go (G17.1). The method
+// declaration itself lives there to keep the endpoint + parser in
+// one file.
+
+// FetchZtPool is not yet implemented in the Go akshare client.
+// G17.2 will land the eastmoney clist + detail endpoint wiring
+// (first/last ZT time, ZtDays, ZtReason, limit queue fields).
+// Until then, callers see ErrNotImplemented and the dispatcher
+// falls back to any other source that implements the method.
+func (s *Source) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
+	return nil, source.Wrap("FetchZtPool", source.ErrNotImplemented)
 }

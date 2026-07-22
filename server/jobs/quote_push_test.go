@@ -68,6 +68,12 @@ func (s *quotePushTestSource) FetchFinancialIncome(context.Context, string, time
 func (s *quotePushTestSource) FetchFinancialIndicator(context.Context, string, time.Time) ([]model.FinancialIndicator, error) {
 	return nil, source.ErrNotImplemented
 }
+func (s *quotePushTestSource) FetchTopList(context.Context, time.Time) ([]model.TopList, error) {
+	return nil, source.ErrNotImplemented
+}
+func (s *quotePushTestSource) FetchZtPool(context.Context, time.Time) ([]model.ZtPool, error) {
+	return nil, source.ErrNotImplemented
+}
 
 func TestInAshareTradingHours(t *testing.T) {
 	cases := []struct {

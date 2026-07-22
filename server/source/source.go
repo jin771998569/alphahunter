@@ -73,4 +73,17 @@ type Source interface {
 
 	// FetchFinancialIndicator returns pre-computed ratios (roe / pe / etc.).
 	FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIndicator, error)
+
+	// ---- G17: 短线快讯 ----
+
+	// FetchTopList returns 龙虎榜 (top-list) records for tradeDate.
+	// One row per (ts_code, trade_date, net_buy_actor): a stock can
+	// appear multiple times if it hit the top list under multiple
+	// seats (机构 / 营业部 / 沪股通 / 深股通).
+	FetchTopList(ctx context.Context, tradeDate time.Time) ([]model.TopList, error)
+
+	// FetchZtPool returns 涨停板 (limit-up pool) snapshots for
+	// tradeDate. One row per (ts_code, trade_date), the closing state
+	// of the day — 开板回封 not preserved.
+	FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error)
 }

@@ -63,6 +63,12 @@ func (m *klineMockSource) FetchFinancialIncome(_ context.Context, _ string, _ ti
 func (m *klineMockSource) FetchFinancialIndicator(_ context.Context, _ string, _ time.Time) ([]model.FinancialIndicator, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *klineMockSource) FetchTopList(_ context.Context, _ time.Time) ([]model.TopList, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *klineMockSource) FetchZtPool(_ context.Context, _ time.Time) ([]model.ZtPool, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // dec is a tiny shorthand for decimal.RequireFromString in tests.
 func dec(s string) decimal.NullDecimal {

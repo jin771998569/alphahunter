@@ -55,6 +55,12 @@ func (m *quoteMockSource) FetchFinancialIncome(_ context.Context, _ string, _ ti
 func (m *quoteMockSource) FetchFinancialIndicator(_ context.Context, _ string, _ time.Time) ([]model.FinancialIndicator, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *quoteMockSource) FetchTopList(_ context.Context, _ time.Time) ([]model.TopList, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *quoteMockSource) FetchZtPool(_ context.Context, _ time.Time) ([]model.ZtPool, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- quote_sync tests ----
 
