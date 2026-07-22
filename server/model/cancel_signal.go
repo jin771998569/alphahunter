@@ -37,7 +37,7 @@ import (
 type CancelSignal struct {
 	ID          uint64          `gorm:"column:id;primaryKey;autoIncrement"                                          json:"id"`
 	TSCode      string          `gorm:"column:ts_code;size:16;not null;index:idx_cs_code_time,priority:1"            json:"ts_code"`
-	SignalTime  time.Time       `gorm:"column:signal_time;type:datetime(3);not null;index:idx_cs_code_time,priority:2" json:"signal_time"`
+	SignalTime  time.Time       `gorm:"column:signal_time;not null;index:idx_cs_code_time,priority:2"            json:"signal_time"`
 	Side        string          `gorm:"column:side;size:4;not null"                                                 json:"side"` // "buy" / "sell"
 	Level       int             `gorm:"column:level;not null"                                                       json:"level"`
 	Price       decimal.Decimal `gorm:"column:price;type:decimal(12,4);not null"                                    json:"price"`

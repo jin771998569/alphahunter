@@ -29,7 +29,7 @@ import (
 type DepthSnapshot struct {
 	ID           uint64            `gorm:"column:id;primaryKey;autoIncrement"                                                json:"id"`
 	TSCode       string            `gorm:"column:ts_code;size:16;not null;index:idx_ds_code_time,priority:1"                json:"ts_code"`
-	SnapshotTime time.Time         `gorm:"column:snapshot_time;type:datetime(3);not null;index:idx_ds_code_time,priority:2" json:"snapshot_time"`
+	SnapshotTime time.Time         `gorm:"column:snapshot_time;not null;index:idx_ds_code_time,priority:2"             json:"snapshot_time"`
 	Side         string            `gorm:"column:side;size:4;not null"                                                      json:"side"` // "buy" / "sell"
 	Level        int               `gorm:"column:level;not null"                                                            json:"level"`
 	Price        decimal.Decimal   `gorm:"column:price;type:decimal(12,4);not null"                                          json:"price"`

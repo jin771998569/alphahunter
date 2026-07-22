@@ -34,7 +34,7 @@ import (
 type LargeOrder struct {
 	ID        uint64          `gorm:"column:id;primaryKey;autoIncrement"                                          json:"id"`
 	TSCode    string          `gorm:"column:ts_code;size:16;not null;index:idx_lo_code_time,priority:1"            json:"ts_code"`
-	TradeTime time.Time       `gorm:"column:trade_time;type:datetime(3);not null;index:idx_lo_code_time,priority:2" json:"trade_time"`
+	TradeTime time.Time       `gorm:"column:trade_time;not null;index:idx_lo_code_time,priority:2"            json:"trade_time"`
 	Side      string          `gorm:"column:side;size:4;not null"                                                 json:"side"` // "buy" / "sell"
 	Price     decimal.Decimal `gorm:"column:price;type:decimal(12,4);not null"                                   json:"price"`
 	Volume    decimal.Decimal `gorm:"column:volume;type:decimal(20,4);not null"                                  json:"volume"`
