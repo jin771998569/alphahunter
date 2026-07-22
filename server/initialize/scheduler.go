@@ -78,7 +78,7 @@ func InitScheduler(
 		ForecastSvc: forecastSvc,
 	}
 
-	if err := seedSchedulerJobsIfEmpty(db, cfg.Jobs, loc); err != nil {
+	if err := seedSchedulerJobs(db, cfg.Jobs, loc); err != nil {
 		global.AH_LOG.Warn("scheduler seed failed; continuing with whatever the DB has",
 			zap.Error(err),
 		)

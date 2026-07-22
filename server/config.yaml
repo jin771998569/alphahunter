@@ -322,3 +322,11 @@ metrics:
   enabled: true
   # scrape 端点路径；留空走默认 "/metrics"
   path: "/metrics"
+
+# G18 盘口 (Phase G18.8)
+# hot_codes 是 hot tier 永远 watch 的 ts_code 静态列表（10s tick），
+# 跟 watchlist 表做并集。典型用法：先放 5-10 个大盘蓝筹跑通
+# hot tier 验证，再逐步往 watchlist 加自选股。
+# 空列表 = hot tier 纯 watchlist 驱动（G18.0~G18.7 行为）。
+depth:
+  hot_codes: []

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"alphahunter/global"
 	"alphahunter/model"
 	"alphahunter/service"
 	"alphahunter/source"
@@ -211,23 +213,64 @@ func DepthPollCold(svc *service.DepthService, src source.Source, db *gorm.DB, lo
 // hotCodes returns the union of (a) every distinct ts_code in
 // the watchlist table across all users, and (b) the static
 // hot list from config (alphahunter.config.depth.hot_codes,
-// comma-separated). Returns an empty slice (not nil) when
+// a YAML list). Returns an empty slice (not nil) when
 // the watchlist is empty AND the config list is empty — the
 // poller skips the tick in that case.
 //
 // Why "DISTINCT ts_code": multiple users may watch the same
 // code, and we don't want the poller to fetch it twice.
+// Same dedup applies to the config list when the same code
+// is in both — we don't want to fetch it twice from the
+// poller's perspective either.
+//
+// G18.8 fix: G18.0~G18.7 had a comment claiming this
+// function reads config.depth.hot_codes but the
+// implementation only read the watchlist. The config branch
+// was a TODO that never landed. Without it, "hot tier"
+// really meant "watchlist tier" — operators who hadn't
+// populated the watchlist table (e.g. fresh deploy, no
+// admin UI access yet) couldn't get any hot tier coverage
+// without an empty watchlist.
 func hotCodes(db *gorm.DB) ([]string, error) {
-	var codes []string
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+
+	// (a) watchlist table — all users.
+	var watched []string
 	if err := db.Model(&model.Watchlist{}).
 		Distinct("ts_code").
-		Pluck("ts_code", &codes).Error; err != nil {
+		Pluck("ts_code", &watched).Error; err != nil {
 		return nil, err
 	}
-	// Add config-level hot codes. We don't validate the
+	for _, c := range watched {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if _, ok := seen[c]; ok {
+			continue
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+
+	// (b) config-level hot list. We don't validate the
 	// config field at job time — bad entries just produce
-	// "fetch failed" warnings on each tick.
-	return codes, nil
+	// "fetch failed" warnings on each tick, the same as
+	// bad watchlist entries.
+	for _, c := range global.AH_CONFIG.Depth.HotCodes {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if _, ok := seen[c]; ok {
+			continue
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+
+	return out, nil
 }
 
 // activeCodes returns the is_active=1 stock list, excluding

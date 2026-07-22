@@ -1,6 +1,7 @@
 package initialize
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -98,7 +99,7 @@ func TestSeedSchedulerJobsIfEmpty_EmptyDBSeedsAll(t *testing.T) {
 		{Name: "quote_sync", Spec: "* * 9-15 * * 1-5", Enabled: true},
 	}
 
-	if err := seedSchedulerJobsIfEmpty(db, yaml, loc); err != nil {
+	if err := seedSchedulerJobs(db, yaml, loc); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -143,7 +144,7 @@ func TestSeedSchedulerJobsIfEmpty_NormalizesPersistedLegacyQuoteSpec(t *testing.
 		t.Fatalf("seed legacy row: %v", err)
 	}
 
-	if err := seedSchedulerJobsIfEmpty(db, nil, time.UTC); err != nil {
+	if err := seedSchedulerJobs(db, nil, time.UTC); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -171,7 +172,7 @@ func TestSeedSchedulerJobs_MigratesLegacyFinancialSpecs(t *testing.T) {
 				t.Fatalf("seed legacy row: %v", err)
 			}
 
-			if err := seedSchedulerJobsIfEmpty(db, nil, time.UTC); err != nil {
+			if err := seedSchedulerJobs(db, nil, time.UTC); err != nil {
 				t.Fatalf("seed: %v", err)
 			}
 
@@ -196,7 +197,7 @@ func TestSeedSchedulerJobs_PreservesCustomFinancialSpec(t *testing.T) {
 		t.Fatalf("seed custom row: %v", err)
 	}
 
-	if err := seedSchedulerJobsIfEmpty(db, nil, time.UTC); err != nil {
+	if err := seedSchedulerJobs(db, nil, time.UTC); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -209,10 +210,19 @@ func TestSeedSchedulerJobs_PreservesCustomFinancialSpec(t *testing.T) {
 	}
 }
 
-// TestSeedSchedulerJobsIfEmpty_NonEmptyDBSkips — case 2: DB
-// already has rows → seed must be a no-op so user-edited specs
-// aren't blown away on restart.
-func TestSeedSchedulerJobsIfEmpty_NonEmptyDBSkips(t *testing.T) {
+// TestSeedSchedulerJobs_NonEmptyDBUpserts — case 2: DB
+// already has rows → seed inserts any new yaml entries
+// (ON CONFLICT DO NOTHING) while preserving user-edited
+// rows. The pre-existing user_edited row must survive
+// unchanged; the 2 new yaml jobs (stock_list_sync +
+// kline_sync) must be inserted. Total 3 rows.
+//
+// G18.8 fix: previous version had `if count > 0 { return
+// nil }` which meant new yaml entries were never added
+// on existing DBs. This test guards against regression
+// — adding a new job to config.yaml must auto-seed it on
+// next boot.
+func TestSeedSchedulerJobs_NonEmptyDBUpserts(t *testing.T) {
 	db := setupSeedTestDB(t)
 	loc := time.UTC
 
@@ -230,7 +240,7 @@ func TestSeedSchedulerJobsIfEmpty_NonEmptyDBSkips(t *testing.T) {
 		{Name: "kline_sync", Spec: "0 30 16 * * *", Enabled: true},
 	}
 
-	if err := seedSchedulerJobsIfEmpty(db, yaml, loc); err != nil {
+	if err := seedSchedulerJobs(db, yaml, loc); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -238,14 +248,30 @@ func TestSeedSchedulerJobsIfEmpty_NonEmptyDBSkips(t *testing.T) {
 	if err := db.Find(&rows).Error; err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	if len(rows) != 1 {
-		t.Fatalf("expected 1 row (seed should skip), got %d", len(rows))
+	if len(rows) != 3 {
+		// user_edited + stock_list_sync + kline_sync
+		t.Fatalf("expected 3 rows (user_edited preserved + 2 new yaml), got %d", len(rows))
 	}
-	if rows[0].Name != "user_edited" {
-		t.Errorf("expected user_edited to survive, got %q", rows[0].Name)
+
+	// user_edited must survive with its custom spec unchanged.
+	var ue model.SchedulerJob
+	if err := db.Where("name = ?", "user_edited").First(&ue).Error; err != nil {
+		t.Fatalf("query user_edited: %v", err)
 	}
-	if rows[0].Spec != "0 0 12 * * 1-5" {
-		t.Errorf("spec changed! got %q, want 0 0 12 * * 1-5", rows[0].Spec)
+	if ue.Spec != "0 0 12 * * 1-5" {
+		t.Errorf("user_edited spec was overwritten: got %q, want 0 0 12 * * 1-5", ue.Spec)
+	}
+
+	// New yaml jobs must be inserted with the yaml-enabled flag.
+	var sls model.SchedulerJob
+	if err := db.Where("name = ?", "stock_list_sync").First(&sls).Error; err != nil {
+		t.Fatalf("query stock_list_sync: %v", err)
+	}
+	if !sls.Enabled {
+		t.Errorf("stock_list_sync should be enabled per yaml")
+	}
+	if !strings.HasPrefix(sls.Description, "[seeded from yaml]") {
+		t.Errorf("expected seeded-from-yaml description, got %q", sls.Description)
 	}
 }
 
@@ -262,7 +288,7 @@ func TestSeedSchedulerJobsIfEmpty_PromotesFiveField(t *testing.T) {
 	yaml := []config.SchedulerJob{
 		{Name: "weekday_morning", Spec: "0 9 * * 1-5", Enabled: true},
 	}
-	if err := seedSchedulerJobsIfEmpty(db, yaml, loc); err != nil {
+	if err := seedSchedulerJobs(db, yaml, loc); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	var row model.SchedulerJob
@@ -279,7 +305,7 @@ func TestSeedSchedulerJobsIfEmpty_PromotesFiveField(t *testing.T) {
 // no-op when db is nil (defensive — init code passes db
 // unconditionally, but tests may construct without).
 func TestSeedSchedulerJobsIfEmpty_NilDB(t *testing.T) {
-	if err := seedSchedulerJobsIfEmpty(nil, []config.SchedulerJob{
+	if err := seedSchedulerJobs(nil, []config.SchedulerJob{
 		{Name: "x", Spec: "0 0 * * * *", Enabled: true},
 	}, time.UTC); err != nil {
 		t.Errorf("expected nil err on nil db, got %v", err)
