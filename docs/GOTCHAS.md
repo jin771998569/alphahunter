@@ -1054,6 +1054,154 @@ Create → 同一 `(ts_code, as_of)` 出现两行。
 
 ---
 
+## G17 上游 endpoint URL 是凭印象写的，dev 部署前必须手验
+
+**陷阱**：G17.1 / G17.2a 接东方财富的两个端点都是**凭印象 + 通用 eastmoney 路径模板**写的，dev 第一次跑 `top_list_sync` / `zt_pool_sync` 大概率直接 `404` / `403` / 拿到非预期 schema。
+
+- 实际写的是：
+  - Top-list：`https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_MUTUAL_STOCK_HOLDRANKS&columns=SECUCODE,...&filter=(TRADE_DATE='YYYY-MM-DD')&pageSize=1000`
+  - Zt-pool：`https://push2his.eastmoney.com/api/qt/clist/get?pn=1&pz=500&fid=f3&po=1&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f12,f14,f3,f2,f5,f6,f20`
+- 真实部署时**至少有 3 个常变点**会破：
+  1. datacenter / push2his 域名偶尔换子域（`datacenter-web` ↔ `datacenter` ↔ `datacenter.eastmoney.com`）
+  2. `columns` 列表大小写、字段名（`SECUCODE` vs `SECURITY_CODE`）东方财富改过
+  3. `RPT_MUTUAL_STOCK_HOLDRANKS` 报告名偶尔加版本号（`_v2` / `_2024`）
+
+**触发条件**：
+
+- G17.3 第一次在 dev / 真实环境跑 nightly job
+- dev 部署时 owner 还没手验过 endpoint
+
+**影响范围**：
+
+- `top_list` / `zt_pool` 两张表为空 → 前端 G17.5 全空态
+- 错误不会 fail job（`source.ErrNoData` 当 success-with-0-rows 返），所以**静默 0 数据**，不会触发 `job_log` 告警
+
+**绕开**：
+
+- dev 部署前**手动 curl** 这两个 URL 各一次（带真实日期），确认返回 JSON 结构跟 Go 解析对得上
+- 如果 schema 改了，**只改 JSON unmarshal 的 `json:"..."` tag**，不要改字段名（会扩散到 model / service / API / 前端 TS interface）
+
+**根治**：
+
+- 写 `golden file` test：跑一次真实环境，把 response 落到 `testdata/top_list_sample.json` 之类的文件，unit test 跑 `httptest.NewServer` mock 这个 golden file（已有 `client.go` 的 `GetURL` 模式可复用）
+- 加 `FetchTopList` / `FetchZtPool` 的 health check（在 cron job 启动时打一次 1-day 探针，失败就发 alert）
+
+**参考**：G17.1 / G17.2a 提交 `19d26a5` / `3e17f03`；`source/akshare/stock_lhb.go:12-26`（URL hardcode 区），`source/akshare/stock_zt_pool.go:14-28`。
+
+---
+
+## G17.2b multi-replica upsert 竞态 — G16.7 升级时一并处理
+
+**陷阱**：`service.TopListService.upsert` / `service.ZtPoolService.upsert` 走"先 SELECT 是否存在 → 不存在 Create / 存在 Save"两段式（**不是 atomic**），跟 G16.1 `ChipService.upsert` 同样的模式。G14.2 multi-replica 部署下，两个 pod 同一时间跑 nightly job（或 cron + 手动 trigger 重叠），可能都走到 SELECT → 都 NotFound → 都 Create → 同一 natural key 出现两行。
+
+- `top_list` 当前只有非唯一 composite `idx_tl_code_date`（priority 1: ts_code, priority 2: net_buy_actor），缺 UNIQUE
+- `zt_pool` 当前只有非唯一 composite `idx_zp_code_date`，缺 UNIQUE
+- natural key：top_list = `(ts_code, trade_date, COALESCE(net_buy_actor, ''))`；zt_pool = `(ts_code, trade_date)`
+
+**触发条件**：
+
+- 部署 G13.9.2 multi-replica backend
+- 同一交易日多个 pod 同时跑 `top_list_sync` / `zt_pool_sync`
+- DB 是 MySQL 但缺 unique index
+
+**影响范围**：
+
+- `top_list` / `zt_pool` 表可能多写一行 duplicate
+- `GetByDate` / `GetByCode` 用 `LIMIT N` 可能重复返回同一行
+- nightly job `job_log.records_affected` 虚高
+
+**绕开（暂不根治）**：
+
+- G14.2 分布式锁 + `SkipIfStillRunning` 配置（同 G16 筹码）
+- 自前**别**手动同时触发 top_list_sync / zt_pool_sync + 等 cron 触发
+
+**根治（G16.7 计划 — 覆盖三张表）**：
+
+- `top_list` 加 `UNIQUE INDEX uk_tl_code_date_actor (ts_code, trade_date, net_buy_actor)`，**注意 NULL 处理**：`net_buy_actor` 为 NULL 时 MySQL 视为不同值，多个 NULL 行不算重复；要么用 COALESCE 表达式索引（MySQL 8 functional index），要么把空 actor 改成空字符串
+- `zt_pool` 加 `UNIQUE INDEX uk_zp_code_date (ts_code, trade_date)`
+- 三张表（chip_distribution_results / top_list / zt_pool）一起改 `service.upsert` 走 `clause.OnConflict{Columns: [...], DoUpdates: ...}` DB atomic upsert
+- 测试：SQLite 加 `CREATE UNIQUE INDEX`（已有 `setup_test.go` 模式），MySQL `db.AutoMigrate` 自动建
+
+**参考**：G17.2b 提交 `383cc0d`；G16.7 已有 gotcha "G16 筹码：多副本并发下 `CalculateAndUpsert` 存在写竞态"，G17 这一波是同模式的 follow-up。
+
+---
+
+## G17 前端：`decimal.NullDecimal` wire 格式 — set=string，unset=omitted，不是 `null`
+
+**陷阱**：Go 端 `model.TopList.Close` 是 `decimal.NullDecimal` 带 `json:"close,omitempty"`：
+
+- 当 `Valid=true`：JSON 序列化为字符串（`"close": "1234.5600"`）
+- 当 `Valid=false` 且 `Decimal=0`（即 zero value）：`omitempty` 触发，**字段直接从 JSON object 里消失**（不是 `"close": null`）
+
+前端如果写 `interface { close: string | null }` 然后用 `row.close.toFixed(2)`，遇到 unset 行会 NPE 崩在 `.toFixed`。如果写 `close: number` 也不行 — 实际拿到的是字符串，得 `Number(row.close)`。
+
+**触发条件**：
+
+- 新接 G17 任何后端返回的 decimal 字段（top_list 的 close / amount / net_amount / l_buy / l_sell；zt_pool 的 price / amount / limit_amount / limit_count）
+- 改 chip / financial / kline 的前端 TS interface 加新 decimal 字段
+
+**影响范围**：
+
+- G17.5 所有 top_list / zt_pool 页面 + panel
+- 未来 G17.x 任何 decimal 字段前端渲染
+
+**绕开**：
+
+- 前端 interface 写 `close?: string | null`（`?` 处理 omitted，`| null` 处理万一后端改 tag）
+- 渲染时统一走 `toNum(row.close)`（G17.5 已写好 helper，定义在 `api/top_list.ts` 和 `api/zt_pool.ts`，各一份避免循环 import），返 `number | null`
+- UI `—` 兜底：`row.close == null ? '—' : fmtMoney(toNum(row.close))`
+
+**根治（架构层 — 大改）**：
+
+- 后端统一 `nullDecToFloatPtr` 把所有 decimal 字段转成 `*float64`（chip handler 已这么做，`api/v1/chip.go:131-141`），前端 interface 直接 `close: number` 但 unset 时是 `undefined`（`*float64` 序列化为缺失字段）
+- 缺点：丢精度（float64 vs decimal 字符串），且 chip / top_list / zt_pool 三处不复用
+- 更好的根治：保留 decimal 字符串，**前端用 zod / valibot 校验** wire schema 强制类型，编译期防 `null.toFixed()` 之类的 bug
+
+**参考**：G17.5 提交 `ecb239f`；`frontend/src/api/top_list.ts:32-46` 的 `toNum` 实现；G16.2 chip handler 的 `nullDecToFloatPtr` 备选方案。
+
+---
+
+## G17 数据源 host 用 `var` 而非 `const`：test 模式让 httptest 替换
+
+**陷阱**：G17.1 / G17.2a 的 `stockLHBDataCenterHost` / `stockZtPoolHost` 是**包级 `var`**（不是 `const`）：
+
+```go
+// source/akshare/stock_lhb.go
+var stockLHBDataCenterHost = "https://datacenter-web.eastmoney.com"
+```
+
+这是**故意**的 — 单元测试里 `httptest.NewServer` 起一个 fake server，然后 `stockLHBDataCenterHost = ts.URL` 让 `FetchTopList` 走 fake server，**避免真实网络 + 真实 URL schema 漂移**。但用 `var` 本身有副作用：
+
+- **不是并发安全**：两个测试并行跑（`t.Parallel()`）会互相覆盖 host
+- **不是 const-exportable**：包外 test（`source/akshare_test`）能改但 IDE 类型提示看不到
+- **test 结束必须恢复**：用 `defer func() { stockLHBDataCenterHost = old }()` 守住，否则 leak 到下一个 test
+
+**触发条件**：
+
+- 给 G17 任何新数据源加单测
+- 改 `stockLHBDataCenterHost` / `stockZtPoolHost` 的值（看起来像 const 改起来很顺）
+- 加 `t.Parallel()` 给 G17 source test（目前 G16 没用 Parallel，但 G17 可能引入）
+
+**影响范围**：
+
+- G17.1 / G17.2a 的 `_test.go` 已有这种模式（`stock_lhb_test.go` / `stock_zt_pool_test.go`），未来加 source adapter 必须沿用
+- 任何用 `var` host 的包，**改值前先确认上一个 test 是否 defer 恢复**了
+
+**绕开**：
+
+- **别用 `t.Parallel()`** 在 G17 source test 里（host 是全局 var）
+- `TestXxx` 开头：`oldHost := stockLHBDataCenterHost; defer func() { stockLHBDataCenterHost = oldHost }()`
+- 改 `stockLHBDataCenterHost` 前用 `grep -rn "stockLHBDataCenterHost" server/` 确认没人在并行 test
+
+**根治（架构层 refactor）**：
+
+- 把 host 移到 `Client` struct 的字段（`Client{Host: "...", HTTPClient: ...}`），test 直接 `NewClient(WithHost(ts.URL))`，不走全局 var
+- 这样 G16 的 `client.go` 也要一并改；先记 TODO 不动
+
+**参考**：G17.1 / G17.2a 提交 `19d26a5` / `3e17f03`；`source/akshare/stock_lhb.go:11` / `source/akshare/stock_zt_pool.go:12`（var 声明），`source/akshare/stock_lhb_test.go`（defer 恢复 pattern）。
+
+---
+
 ## [占位] 更多 gotcha 待 append
 
 新发现直接加在下方，按"陷阱 / 触发条件 / 影响范围 / 修法 / 参考"五段写。
