@@ -89,6 +89,12 @@ func (m *mockSource) FetchFinancialIncome(ctx context.Context, tsCode string, pe
 func (m *mockSource) FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIndicator, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *mockSource) FetchTopList(ctx context.Context, tradeDate time.Time) ([]model.TopList, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *mockSource) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- DB fixture ----
 

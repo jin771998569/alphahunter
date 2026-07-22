@@ -500,6 +500,110 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G16.6 — chip 文档收尾（✅ main `482631a`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G16.0~G16.5 已 merge，docs 同步更新（PHASES + GOTCHAS）|
+| 设计 | PHASES append 1 节 G16.6；GOTCHAS append 5 条（百分比/小数单位边界、indicator 零依赖原则、多副本 upsert 竞态、ResolveJobFunc mgr nil 隐藏 trap、行情同步套件）|
+| 关键 commit | `482631a` |
+| 关联文件 | `docs/PHASES.md` `docs/GOTCHAS.md` |
+| 关键决策 | G16.7 留下一个清晰 TODO list（unique index + ON CONFLICT + 行情同步 unit test 覆盖）；不重构 G16 任何代码 |
+| 已知遗留 | G16.7 chip_distribution_results UNIQUE index + service.upsert ON CONFLICT；行情同步 unit test 套件补齐 |
+
+---
+
+## G17.0 — top list + zt pool schema（✅ branch `g17-top-list` `708b5e2`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | A 股短线最常用的两个数据源：龙虎榜（机构 / 营业部席位资金流）+ 涨停板池（哪些股今天封板 + 连板 + 封单金额）|
+| 设计 | 两张表 `top_list` + `zt_pool`，字段对齐东方财富 / tushare.top_list / akshare.stock_zt_pool_em 的 wire format；decimal(20,4) 金额 / decimal(12,4) 价 / decimal(8,4) pct；nullable 走 `decimal.NullDecimal` + `sql.NullString`；composite index `(ts_code, trade_date)` priority 1/2 跟 KlineDaily / ChipDistributionResult 保持一致 |
+| 关键 commit | `708b5e2` |
+| 关联文件 | `server/model/top_list.go` `server/model/zt_pool.go` `server/model/automigrate.go` `server/model/model_test.go` |
+| 关键决策 | top_list 一行 = 一个 (ts_code, trade_date, net_buy_actor) — 单只股多席位（机构 / 营业部 / 沪股通 / 深股通）就多行；zt_pool 一行 = (ts_code, trade_date) — 不管开板回封几次都收盘态；**两个表都没加 UNIQUE index**（G16.7 那一波 unique index 升级 + ON CONFLICT 升级时一起加） |
+| 已知遗留 | G16.7 TODO 同步：top_list 加 UNIQUE (ts_code, trade_date, COALESCE(net_buy_actor, ''))，zt_pool 加 UNIQUE (ts_code, trade_date)，service 改 clause.OnConflict |
+
+---
+
+## G17.1 — top list data adapter（✅ branch `g17-top-list` `19d26a5`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G17.0 表有了，源没有；接东方财富 datacenter `RPT_MUTUAL_STOCK_HOLDRANKS`（机构 + 营业部席位明细）|
+| 设计 | `source/akshare/stock_lhb.go` 单文件，纯 HTTP GET + JSON 解析；`Client.GetURL(ctx, fullURL)` 方法绕过 base-rotation（datacenter 跟 push2 是不同 host）；`stockLHBDataCenterHost` 包级 `var`（非 const）让 test 可 httptest 替换 |
+| 关键 commit | `19d26a5` |
+| 关联文件 | `server/source/akshare/stock_lhb.go` `server/source/akshare/stock_lhb_test.go` `server/source/akshare/client.go` `server/source/source.go` |
+| 关键决策 | endpoint URL 是凭印象写的（dev 验证时核对）；同时给 `Source` interface 加 `FetchTopList` + `FetchZtPool` 两个 method（**避免 G17.2a 再次触碰 contract**）；`mockSource` 顺手加两个 stub 返 `source.ErrNotImplemented` |
+| 已知遗留 | endpoint URL 凭印象（详见 GOTCHAS） |
+
+---
+
+## G17.2a — zt pool data adapter（✅ branch `g17-top-list` `3e17f03`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G17.1 做完 top_list，对偶做 zt_pool（涨停板池）|
+| 设计 | `source/akshare/stock_zt_pool.go` 走 `push2his.eastmoney.com` 的 `clist/get`（不是 datacenter 那个，**f-codes 数组格式**而不是 RPT 报告）；`inferMarketFromPrefix` helper 从代码前缀（60/68 → SH，00/30 → SZ，8/43 → BJ）推断 market |
+| 关键 commit | `3e17f03` |
+| 关联文件 | `server/source/akshare/stock_zt_pool.go` `server/source/akshare/stock_zt_pool_test.go` |
+| 关键决策 | 跟 G17.1 不同 endpoint、不同 host、不同 JSON 字段集（f12/f14/f3/f2/f5/f6/f20 vs RPT 的全大写），所以拆两个文件不强行复用 |
+| 已知遗留 | 同 G17.1（URL 凭印象） |
+
+---
+
+## G17.2b — top list + zt pool persistence（✅ branch `g17-top-list` `383cc0d`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G17.0 schema + G17.1/G17.2a source 之后，需要 service 层做"日期内 upsert + 按 code 查历史" |
+| 设计 | `service.TopListService` / `service.ZtPoolService`，构造器 `NewXxxService(db, log)`；`SyncDaily(ctx, date, rows)` 走 exists-check + Insert/Update（同 G16.1 模式）；`GetByDate(ctx, date)` / `GetByCode(ctx, tsCode, days)` 两个读路径；`Service` 不依赖 `source.Manager`（跟 ChipService 一致） |
+| 关键 commit | `383cc0d` |
+| 关联文件 | `server/service/top_list_service.go` `server/service/top_list_service_test.go` `server/service/zt_pool_service.go` `server/service/zt_pool_service_test.go` |
+| 关键决策 | natural key：top_list = `(ts_code, trade_date, COALESCE(net_buy_actor, ''))`（actor 为 NULL 时退化为只靠 ts_code + trade_date，避免 NULL != NULL 把同股多席位全 upsert 成一行的 bug）；zt_pool = `(ts_code, trade_date)` 简单 |
+| 已知遗留 | G16.7 unique index + ON CONFLICT 升级时一起改这两张表 |
+
+---
+
+## G17.3 — top list + zt pool nightly sync job（✅ branch `g17-top-list` `fa15b50`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G17.2b service 有了，需要 nightly cron 跑批量同步 |
+| 设计 | `jobs/top_list_sync.go` / `jobs/zt_pool_sync.go` 两个 service-only job（不直接用 source.Manager，但 `FetchTopList` / `FetchZtPool` 在 mgr 拿）；`trade_date = yesterdayShanghai()`（不是 today — eastmoney 收盘后才发数据）；5 min 共享 timeout |
+| 关键 commit | `fa15b50` |
+| 关联文件 | `server/jobs/top_list_sync.go` `server/jobs/top_list_sync_test.go` `server/jobs/zt_pool_sync.go` `server/jobs/zt_pool_sync_test.go` `server/jobs/dispatch.go` `server/config.yaml` |
+| 关键决策 | cron: `top_list_sync 0 45 16 * * 1-5`（跟 chip 同槽，15:00 收盘后 45 分钟）；`zt_pool_sync 0 0 17 * * 1-5`（晚 15 分钟 — push2his 比 datacenter 慢）；`source.ErrNoData` 当 success-with-0-rows 处理（不计入 failed） |
+| 已知遗留 | 跟 G16.3 一样多副本并发有 upsert 竞态，留 G16.7 升级时一起改 |
+
+---
+
+## G17.4 — top list + zt pool REST API（✅ branch `g17-top-list` `4063d24`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G17.3 nightly job 落库后，需要 HTTP 入口给前端拉 |
+| 设计 | 4 个端点：GET /v1/top-list?date= /v1/top-list/code/:tsCode?days= 和 zt-pool 镜像；handler 复用 `mustTopListSvc` / `mustZtPoolSvc`（跟 mustChipSvc / mustForecastSvc 同模式）；错误映射 ErrNotFound→404 / ErrBadRequest→400 / 其他→500；404 = "该日期无数据"，不是错误 |
+| 关键 commit | `4063d24` |
+| 关联文件 | `server/api/v1/top_list.go` `server/api/v1/top_list_test.go` `server/api/v1/zt_pool.go` `server/api/v1/zt_pool_test.go` `server/router/router.go` |
+| 关键决策 | 路径设计：`/v1/top-list`（by date list）+ `/v1/top-list/code/:tsCode`（by code history），显式 `/code/` 段避免 query/path dispatch 二义性；days 默认 30，clamp [1, 365] 跟 chip 端点保持一致 |
+| 已知遗留 | 同 G16.2 — 不做 stale 检测（nightly 1 天 1 刷，stale ≤ 1 day 可接受） |
+
+---
+
+## G17.5 — 前端 top list + zt pool pages（✅ branch `g17-top-list` `ecb239f`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G17.4 端点有了，前端需要可视化（日榜 + 个股维度）|
+| 设计 | 4 个 view/component：`TopListView` 日榜（按 abs(net_amount) desc 排序，hero 显 上榜家数 + 净买入合计），`ZtPoolView` 日榜（连板 badge 颜色梯度 2-3=info / 4-6=warning / 7+=danger），`TopListByCodePanel` + `ZtPoolByCodePanel` 在 StockDetail 内的 by-code 历史条（按日期聚合 + 头部指标） |
+| 关键 commit | `ecb239f` |
+| 关联文件 | `frontend/src/api/top_list.ts` `frontend/src/api/zt_pool.ts` `frontend/src/views/TopListView.vue` `frontend/src/views/ZtPoolView.vue` `frontend/src/components/TopListByCodePanel.vue` `frontend/src/components/ZtPoolByCodePanel.vue` `frontend/src/router/index.ts` `frontend/src/views/StockDetailView.vue` `frontend/tests/top-list.test.ts` `frontend/tests/zt-pool.test.ts` `frontend/tests/stock-detail.test.ts` `frontend/src/components.d.ts`（auto）|
+| 关键决策 | **decimal 字段 wire 格式**：`decimal.NullDecimal` + `omitempty` 在 Go 端 = "set 时序列化为字符串，unset 时字段直接 omitted"（不是 `null`）；前端 `toNum()` 统一兜底成 `number \| null`，UI 走 `—`；404 当 "该日期无数据" 显示空态，不 throw 不 toast；`/v1/zt-pool` 跟 `/v1/top-list` 镜像设计，zt_pool service constructor 跟 top_list 同模式 |
+| 已知遗留 | StockDetail 已有 5 个 panel（kline / chip / top-list / zt-pool / l1-grid / 基础信息），长页面移动端 polish 留 future |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`

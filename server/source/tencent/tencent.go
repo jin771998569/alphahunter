@@ -65,3 +65,11 @@ func (s *Source) FetchFinancialIncome(context.Context, string, time.Time) ([]mod
 func (s *Source) FetchFinancialIndicator(context.Context, string, time.Time) ([]model.FinancialIndicator, error) {
 	return nil, source.Wrap("FetchFinancialIndicator", source.ErrNotImplemented)
 }
+
+func (s *Source) FetchTopList(context.Context, time.Time) ([]model.TopList, error) {
+	return nil, source.Wrap("FetchTopList", source.ErrNotImplemented)
+}
+
+func (s *Source) FetchZtPool(context.Context, time.Time) ([]model.ZtPool, error) {
+	return nil, source.Wrap("FetchZtPool", source.ErrNotImplemented)
+}

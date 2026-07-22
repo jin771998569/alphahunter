@@ -29,6 +29,7 @@ import (
 	"alphahunter/initialize"
 	"alphahunter/jobs"
 	"alphahunter/model"
+	"alphahunter/service"
 )
 
 func main() {
@@ -88,6 +89,17 @@ func main() {
 	// cached snapshots here; the G16.2 API endpoint reads them
 	// back via GetLatest (with on-demand CalculateAndUpsert fallback).
 	initialize.InitChipService()
+	// G17.2b persistence layers (no separate manager files; the
+	// constructors are small enough to wire inline). Both depend
+	// only on db; the G17.3 nightly jobs call source via the
+	// dispatcher-deps Manager and the service for the DB write.
+	if global.AH_DB != nil {
+		global.AH_TOP_LIST_SVC = service.NewTopListService(global.AH_DB, global.AH_LOG)
+		global.AH_ZT_POOL_SVC = service.NewZtPoolService(global.AH_DB, global.AH_LOG)
+		global.AH_LOG.Info("G17 services wired",
+			zap.String("phase", "G17.2b"),
+		)
+	}
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()

@@ -69,6 +69,9 @@ func TestModelSmoke(t *testing.T) {
 		{"portfolio", &model.Portfolio{}},
 		{"position", &model.Position{}},
 		{"job_log", &model.JobLog{}},
+		// G17.0: top list (龙虎榜) + limit-up pool (涨停板)
+		{"top_list", &model.TopList{}},
+		{"zt_pool", &model.ZtPool{}},
 	}
 
 	for _, c := range cases {

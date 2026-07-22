@@ -79,3 +79,20 @@ func (s *Source) FetchKline30M(ctx context.Context, tsCode string, tradeDate tim
 func (s *Source) FetchQuoteRealtime(ctx context.Context, tsCodes []string) ([]model.QuoteRealtime, error) {
 	return nil, source.Wrap("FetchQuoteRealtime", source.ErrNotImplemented)
 }
+
+// FetchTopList is not implemented in the Go tushare client.
+// akshare (eastmoney + sina + cls endpoints) is the expected
+// source for top-list data. Tracked for follow-up: a tushare
+// pro top_list API exists but needs separate auth and quota
+// budgeting; G17.x may add it as a fallback if akshare's
+// scraping path is rate-limited in production.
+func (s *Source) FetchTopList(ctx context.Context, tradeDate time.Time) ([]model.TopList, error) {
+	return nil, source.Wrap("FetchTopList", source.ErrNotImplemented)
+}
+
+// FetchZtPool is not implemented in the Go tushare client. Same
+// rationale as FetchTopList — eastmoney's /api/qt/clist endpoint
+// (akshare wrapper) is the primary source.
+func (s *Source) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
+	return nil, source.Wrap("FetchZtPool", source.ErrNotImplemented)
+}

@@ -54,6 +54,12 @@ func (m *industryMockSource) FetchFinancialIncome(_ context.Context, _ string, _
 func (m *industryMockSource) FetchFinancialIndicator(_ context.Context, _ string, _ time.Time) ([]model.FinancialIndicator, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *industryMockSource) FetchTopList(_ context.Context, _ time.Time) ([]model.TopList, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *industryMockSource) FetchZtPool(_ context.Context, _ time.Time) ([]model.ZtPool, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- industry_sync tests ----
 

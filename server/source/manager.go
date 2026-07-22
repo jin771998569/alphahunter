@@ -250,3 +250,19 @@ func (m *Manager) FetchFinancialIndicator(ctx context.Context, tsCode string, pe
 			return s.FetchFinancialIndicator(ctx, tsCode, period)
 		})
 }
+
+// FetchTopList forwards to Source.FetchTopList with fallback (G17.1).
+func (m *Manager) FetchTopList(ctx context.Context, tradeDate time.Time) ([]model.TopList, error) {
+	return trySources(ctx, "FetchTopList", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.TopList, error) {
+			return s.FetchTopList(ctx, tradeDate)
+		})
+}
+
+// FetchZtPool forwards to Source.FetchZtPool with fallback (G17.1).
+func (m *Manager) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
+	return trySources(ctx, "FetchZtPool", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.ZtPool, error) {
+			return s.FetchZtPool(ctx, tradeDate)
+		})
+}

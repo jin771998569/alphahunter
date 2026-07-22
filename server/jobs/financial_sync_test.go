@@ -134,6 +134,12 @@ func (m *financialMockSource) FetchFinancialIndicator(ctx context.Context, code 
 	}
 	return m.indicator(ctx, code, period)
 }
+func (m *financialMockSource) FetchTopList(context.Context, time.Time) ([]model.TopList, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *financialMockSource) FetchZtPool(context.Context, time.Time) ([]model.ZtPool, error) {
+	return nil, source.ErrNotImplemented
+}
 
 func (m *financialMockSource) wasCalled(code, period, kind string) bool {
 	want := code + "/" + period + "/" + kind

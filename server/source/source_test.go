@@ -104,6 +104,12 @@ func (m *mockSource) FetchFinancialIndicator(ctx context.Context, tsCode string,
 	}
 	return m.FetchFinancialIndicatorFunc(ctx, tsCode, period)
 }
+func (m *mockSource) FetchTopList(ctx context.Context, tradeDate time.Time) ([]model.TopList, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *mockSource) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // Compile-time check: mockSource implements Source.
 var _ source.Source = (*mockSource)(nil)

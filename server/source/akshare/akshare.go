@@ -22,6 +22,10 @@ import (
 //   - FetchIndexList    (index.go)      — SH+SZ index catalog
 //   - FetchIndustryList (industry.go)   — 申万一级 industries
 //
+// Coverage in G17.1:
+//   - FetchTopList      (stock_lhb.go)   — 龙虎榜 daily snapshot
+//   - FetchZtPool       (stock_zt_pool.go) — 涨停板 daily snapshot
+//
 // FetchFinancial* (balance / cashflow / income / indicator) still
 // return source.ErrNotImplemented — they're Phase G5's concern and
 // akshare's free HTTP endpoints don't have all four; tushare will
@@ -85,3 +89,12 @@ func (s *Source) FetchFinancialIncome(ctx context.Context, tsCode string, period
 func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) (out []model.FinancialIndicator, err error) {
 	return nil, source.Wrap("FetchFinancialIndicator", source.ErrNotImplemented)
 }
+
+// ---- G17.1: 短线快讯 ----
+
+// FetchTopList is implemented in stock_lhb.go (G17.1).
+// FetchZtPool is implemented in stock_zt_pool.go (G17.2a).
+// The method declarations live in those files to keep the
+// endpoint + parser co-located; the compile-time
+// `var _ source.Source = (*Source)(nil)` check at the top of
+// this file enforces that all interface methods are present.

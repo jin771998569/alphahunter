@@ -63,6 +63,25 @@ vi.mock('@/components/ChipMetricsPanel.vue', () => ({
   },
 }))
 
+// G17.5: TopListByCodePanel + ZtPoolByCodePanel — they fetch their
+// own data and have no ECharts. Stub them like ChipMetricsPanel
+// since the rendering details are covered in their own test files
+// (top-list.test.ts / zt-pool.test.ts). We only care here that
+// StockDetailView correctly wires the panel + tsCode prop.
+vi.mock('@/components/TopListByCodePanel.vue', () => ({
+  default: {
+    props: ['tsCode', 'days'],
+    template: '<div data-test="top-list-panel-stub" :data-tscode="tsCode" />',
+  },
+}))
+
+vi.mock('@/components/ZtPoolByCodePanel.vue', () => ({
+  default: {
+    props: ['tsCode', 'days'],
+    template: '<div data-test="zt-pool-panel-stub" :data-tscode="tsCode" />',
+  },
+}))
+
 import {
   fetchKLine,
   fetchRealtime,

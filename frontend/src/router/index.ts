@@ -84,6 +84,23 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '关于' },
   },
   {
+    // Phase G17.5: daily 龙虎榜 (top-list) page. date query param
+    // sets the snapshot; default = today. Backed by /api/v1/top-list.
+    path: '/top-list',
+    name: 'top-list',
+    component: () => import('@/views/TopListView.vue'),
+    meta: { title: '龙虎榜' },
+  },
+  {
+    // Phase G17.5: daily 涨停板 (limit-up pool) page. date query
+    // param sets the snapshot; default = today. Backed by
+    // /api/v1/zt-pool.
+    path: '/zt-pool',
+    name: 'zt-pool',
+    component: () => import('@/views/ZtPoolView.vue'),
+    meta: { title: '涨停板' },
+  },
+  {
     // Phase G14.1: scheduler admin UI — CRUD on the
     // scheduler_jobs table. Auto-refresh + manual Run / Edit /
     // Delete. Backing API: /api/v1/system/scheduler/jobs[/:name].

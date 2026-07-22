@@ -100,6 +100,14 @@ func (c *Client) Get(ctx context.Context, path string) ([]byte, error) {
 	return c.getFromBases(ctx, c.bases, path)
 }
 
+// GetURL issues a GET against an absolute URL, bypassing the base
+// rotation. Used by endpoints that don't share the eastmoney push2
+// host pool (G17.1: datacenter / 龙虎榜; future: tushare-style REST
+// APIs that own their base URL). Same error semantics as Get.
+func (c *Client) GetURL(ctx context.Context, fullURL string) ([]byte, error) {
+	return c.attempt(ctx, fullURL)
+}
+
 // GetHistory issues a GET against Eastmoney's dedicated push2his
 // hosts. Keeping this separate prevents history paths from being sent
 // to the catalog/quote host rotation.

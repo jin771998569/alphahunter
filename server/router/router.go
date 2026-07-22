@@ -146,6 +146,17 @@ func InitRouter() *gin.Engine {
 		// demand and writes back so the next request is a hit.
 		apiV1.GET("/chip/:ts_code", v1.GetChipDistributionHandler)
 
+		// Top list (Phase G17.4) — daily 龙虎榜 snapshot.
+		// /top-list?date= lists the day's snapshot;
+		// /top-list/code/:tsCode?days= returns one stock's history.
+		apiV1.GET("/top-list", v1.GetTopListByDateHandler)
+		apiV1.GET("/top-list/code/:tsCode", v1.GetTopListByCodeHandler)
+
+		// ZT pool (Phase G17.4) — daily 涨停板 snapshot.
+		// Same shape as top-list: list by date, history by code.
+		apiV1.GET("/zt-pool", v1.GetZtPoolByDateHandler)
+		apiV1.GET("/zt-pool/code/:tsCode", v1.GetZtPoolByCodeHandler)
+
 		// Auth (Phase G7.1). Public routes (signup / login) live
 		// outside the auth group; /me requires Auth middleware.
 		// Registered before the auth-required group so the order is
