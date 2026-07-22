@@ -100,6 +100,18 @@ func main() {
 			zap.String("phase", "G17.2b"),
 		)
 	}
+	// G18.2 persistence layers (盘口 + 大单 + 撤单代理). All
+	// depend only on db. The G18.3 two-tier pollers will
+	// read source.Manager (via the dispatcher) and write
+	// through these services.
+	if global.AH_DB != nil {
+		global.AH_DEPTH_SVC = service.NewDepthService(global.AH_DB, global.AH_LOG)
+		global.AH_LARGE_ORDER_SVC = service.NewLargeOrderService(global.AH_DB, global.AH_LOG)
+		global.AH_CANCEL_SIGNAL_SVC = service.NewCancelSignalService(global.AH_DB, global.AH_LOG)
+		global.AH_LOG.Info("G18 services wired",
+			zap.String("phase", "G18.2"),
+		)
+	}
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()

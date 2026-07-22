@@ -74,6 +74,12 @@ func (s *quotePushTestSource) FetchTopList(context.Context, time.Time) ([]model.
 func (s *quotePushTestSource) FetchZtPool(context.Context, time.Time) ([]model.ZtPool, error) {
 	return nil, source.ErrNotImplemented
 }
+func (s *quotePushTestSource) FetchDepth(context.Context, string) ([]model.DepthSnapshot, error) {
+	return nil, source.ErrNotImplemented
+}
+func (s *quotePushTestSource) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 func TestInAshareTradingHours(t *testing.T) {
 	cases := []struct {

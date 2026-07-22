@@ -31,8 +31,8 @@ import (
 //   - LimitCount   : 封单手数 (lots queued at the limit price)
 type ZtPool struct {
 	ID           uint64             `gorm:"column:id;primaryKey;autoIncrement"                                          json:"id"`
-	TradeDate    time.Time          `gorm:"column:trade_date;type:date;not null;index:idx_zp_date,priority:1"             json:"trade_date"`
-	TSCode       string             `gorm:"column:ts_code;size:16;not null;index:idx_zp_code_date,priority:1"            json:"ts_code"`
+	TradeDate    time.Time          `gorm:"column:trade_date;type:date;not null;uniqueIndex:uk_zp_code_date,priority:2"    json:"trade_date"`
+	TSCode       string             `gorm:"column:ts_code;size:16;not null;uniqueIndex:uk_zp_code_date,priority:1"        json:"ts_code"`
 	Name         sql.NullString     `gorm:"column:name;size:64"                                                            json:"name,omitempty"`
 	Price        decimal.NullDecimal `gorm:"column:price;type:decimal(12,4)"                                              json:"price,omitempty"`
 	PctChange    decimal.NullDecimal `gorm:"column:pct_change;type:decimal(8,4)"                                           json:"pct_change,omitempty"`

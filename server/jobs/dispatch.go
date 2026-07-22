@@ -46,6 +46,11 @@ var knownJobNames = map[string]struct{}{
 	"chip_distribution_sync": {},
 	"top_list_sync":        {},
 	"zt_pool_sync":         {},
+	"depth_poll_hot":       {},
+	"depth_poll_cold":      {},
+	"large_order_poll_hot": {},
+	"large_order_poll_cold": {},
+	"pankou_housekeep":     {},
 }
 
 // KnownJobName reports whether the scheduler knows how to run a
@@ -164,6 +169,60 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		}
 		return RunWithLogging(deps.DB, name,
 			ZtPoolSync(global.AH_ZT_POOL_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	// ---- G18.3: 盘口 (market depth) + 大单 + 撤单代理 ----
+	// Two-tier polling:
+	//   - hot tier: 10s tick, watchlist ∪ config hot codes, computes
+	//     cancel signals (rapid drop detection needs the fine tick)
+	//   - cold tier: 5min tick, all is_active=1 stocks minus hot set
+	//
+	// Housekeeping prunes all 3 G18 tables on a 1h tick. Retention
+	// windows: depth 1h, cancel 24h, large_order 30d.
+
+	case "depth_poll_hot":
+		if global.AH_DEPTH_SVC == nil {
+			global.AH_LOG.Warn("depth_poll_hot: depthSvc nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			DepthPollHot(global.AH_DEPTH_SVC, global.AH_CANCEL_SIGNAL_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "depth_poll_cold":
+		if global.AH_DEPTH_SVC == nil {
+			global.AH_LOG.Warn("depth_poll_cold: depthSvc nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			DepthPollCold(global.AH_DEPTH_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "large_order_poll_hot":
+		if global.AH_LARGE_ORDER_SVC == nil {
+			global.AH_LOG.Warn("large_order_poll_hot: largeOrderSvc nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			LargeOrderPollHot(global.AH_LARGE_ORDER_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "large_order_poll_cold":
+		if global.AH_LARGE_ORDER_SVC == nil {
+			global.AH_LOG.Warn("large_order_poll_cold: largeOrderSvc nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "pankou_housekeep":
+		// All three G18 services may be nil; the housekeeping
+		// function itself short-circuits when all three are nil
+		// (so admin can disable just one without breaking the
+		// others). The dispatch registration proceeds as long
+		// as at least one is wired.
+		if global.AH_DEPTH_SVC == nil && global.AH_LARGE_ORDER_SVC == nil && global.AH_CANCEL_SIGNAL_SVC == nil {
+			global.AH_LOG.Warn("pankou_housekeep: all G18 services nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			PankouHousekeep(global.AH_DEPTH_SVC, global.AH_LARGE_ORDER_SVC, global.AH_CANCEL_SIGNAL_SVC, global.AH_LOG), lock, lockTTL), true
 
 	default:
 		return nil, false

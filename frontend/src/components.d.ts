@@ -7,8 +7,10 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    CancelSignalBadge: typeof import('./components/CancelSignalBadge.vue')['default']
     ChipDistributionChart: typeof import('./components/ChipDistributionChart.vue')['default']
     ChipMetricsPanel: typeof import('./components/ChipMetricsPanel.vue')['default']
+    DepthLadderChart: typeof import('./components/DepthLadderChart.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElButton: typeof import('element-plus/es')['ElButton']
     ElDatePicker: typeof import('element-plus/es')['ElDatePicker']
@@ -29,6 +31,7 @@ declare module 'vue' {
     ElTabs: typeof import('element-plus/es')['ElTabs']
     ElTag: typeof import('element-plus/es')['ElTag']
     KLineChart: typeof import('./components/KLineChart.vue')['default']
+    LargeOrderStream: typeof import('./components/LargeOrderStream.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     Sparkline: typeof import('./components/Sparkline.vue')['default']

@@ -1202,6 +1202,178 @@ var stockLHBDataCenterHost = "https://datacenter-web.eastmoney.com"
 
 ---
 
+## G18 撤单信号不是真实撤单 — `ComputeSignals` 是 proxy heuristic
+
+**陷阱**：G18.2 引入 `service.ComputeSignals(prev, curr, signalTime) []CancelSignal`，产出 `cancel_signal` 表里的 "rapid_drop" / "sudden_clear" 事件，**很多人下意识以为是真实撤单**（broker-internal Level-2 那种）。实际是**通过对相邻 5s 两个 depth snapshot 做 volume diff 推出来的代理信号**。
+
+```go
+// 简化版（G18.2 真实代码在 service/cancel_signal_service.go:138-202）
+prevVol, ok := prevByKey[key{side, level, price}]
+if !ok || prevVol.IsZero() { continue }  // 新出现的 level ≠ cancel
+if currVol.IsZero() { signalType = "sudden_clear" }
+else {
+    drop := prevVol.Sub(currVol)
+    if drop.IsNegative() { continue }   // 队列 refill ≠ cancel
+    ratio := drop.Div(prevVol)
+    if ratio.GreaterThanOrEqual(decimal.RequireFromString("0.30")) {
+        signalType = "rapid_drop"
+    }
+}
+```
+
+**为什么不能拿真实撤单**：
+
+- 公开源（eastmoney push2 / akshare / tushare）**不暴露** broker-internal 的 Level-2 撤单流
+- L2 撤单只有持牌券商的 Level-2 行情终端能给（万得 L2 / 恒生 L2 / 各大券商的极速柜台），需要付费 + 单独鉴权
+- 个人 / 公开爬虫拿不到 L2 全量撤单 — G18 的 cancel_signal 是公开源下**唯一可行的代理方案**
+
+**触发条件**：
+
+- 看 `cancel_signal` 表里有 "rapid_drop" 事件，**误以为真有某笔大单被撤了**
+- 用 cancel_signal 做"庄家出货" / "主力撤退" 决策 — 实际只是 5s 间隔的 level volume 收缩
+- 跟真实 L2 撤单做对比实验会得到 0 相关性 — 不是数据问题，是信号定义就不同
+
+**alphahunter 影响范围**：
+
+- `cancel_signal` 表**永远不要**跟"真实撤单"挂钩，docstring / commit message / 前端 `CancelSignalBadge` 文案必须用"撤单代理" / "撤单估算" / "level volume 收缩"这种措辞，不能只写"撤单"
+- 30% 阈值是经验值（G18.2 设计时按"5s 内单档 volume 缩 30% 才算异常波动" 拍的头），false-positive 率待 dev 实盘校准
+- 5s tick + cold tier 5min tick → cold tier 上**不能跑 ComputeSignals**（5min 间隔下任何正常波动都会被判成 rapid_drop / sudden_clear，false-positive 雪崩）。G18.3 故意只在 hot tier 跑就是这个原因
+
+**绕开**：
+
+- 任何对 `cancel_signal` 表的查询 / UI 展示都加 "代理信号" 前缀
+- 决策时把 cancel_signal 当 **"该档位流动性短期内变化" 的弱信号** 用，不要当强信号
+- 真要 L2 撤单 → 单独走付费行情接入（不在 alphahunter 当前 scope）
+
+**根治（架构层 — 大改）**：
+
+- 接付费 L2 行情源（万得 / 恒生）→ 加 `real_cancel_order` 表，schema 跟 `cancel_signal` 类似但 signal_type 换成 "broker_cancel" / "partial_cancel"，与 G18 的代理信号并存
+- 接 L2 之前 keep 当前 proxy heuristic 即可 — G18.6 docs 把这个限制 call out 出来
+
+**参考**：G18.2 提交 `78ed9b9`；`server/service/cancel_signal_service.go:107-202`（`ComputeSignals` 完整算法 + 阈值定义），`server/model/cancel_signal.go`（docstring 顶部明确"derived from depth diff, not real exchange 撤单"），`server/jobs/depth_poll.go:84-91`（只在 hot tier 调 ComputeSignals 的注释）。
+
+---
+
+## G18 hot/cold 两层轮询的带宽预算与决策
+
+**陷阱**：G18.3 设计 5 个 cron job 时，最容易踩的是"全市场 5400 code × 5s tick" 的天真方案 — 直接超 eastmoney 限速 36 倍。
+
+- eastmoney 公开源 push2 / push2his 实测限速 **~30 req/s**（实测略高 / 略低，看时段；burst 50 req/s 持续 5-10s 后会触发 429）
+- 5400 code × 1 req / 5s = **1080 req/s** → 36x 超限
+- 5400 code × 1 req / 5min = **18 req/s** → 安全
+
+**G18.3 的两层架构**：
+
+| Tier | Tick | 覆盖 | 带宽 | 算 cancel signal |
+| --- | --- | --- | --- | --- |
+| hot | 10s | watchlist ∪ config.hot_codes（50-200 code）| 5-20 req/s | ✅ 是 |
+| cold | 5min | is_active=1 全集 5400 - hot set | 18 req/s | ❌ 否（5min 间隔下 false-positive 雪崩）|
+| housekeep | hourly | 不发请求，只 prune | 0 | — |
+| **合计** | | | **≤ 25 req/s** 安全余量 ~5 req/s | |
+
+**触发条件**：
+
+- G18.3 job 在 dev 第一次跑就 429 — 大概率是 `config.yaml` 5 个 job 全 `enabled: true`，且 hot_codes 配得太大（> 500）或全市场跑 depth 而 hot tier 实际等于全集
+- 加新代码 / 新端点（WS push？Level-2 行情？）时，没算进 25 req/s 预算就直接超限
+
+**alphahunter 影响范围**：
+
+- `config.yaml` 5 个 job 默认全 `enabled: false` — operator 必须先配 watchlist / hot_codes 再打开
+- 任何 G18+ 的新 source（WS push、Level-2）必须走 hot-only 路径，不能加进 cold 全集
+- 多副本部署时（≥ 2 instance）每副本都跑同一组 job → 总带宽 × N，**需要 job-level 锁**（G16 已有 `dispatch.go` pattern 但 G18 还没接 — TODO）
+
+**绕开**：
+
+- dev 第一次开 G18.3 job 前：`config.yaml` 设 `enabled: true` 时**只开 hot tier 的 2 个**（depth_poll_hot + large_order_poll_hot），hot_codes 配 10-20 个常用大盘蓝筹跑通验证
+- cold tier 第一次打开前确认 hot tier 跑稳了，否则冷数据全表空 + job_log 一直 success-with-0-rows 静默
+- 5s tick 永远不要碰 — 实测 5400 / 5s = 1080 req/s 必超限，2160 / 5s 这种小改也没用
+
+**根治（架构层 — 大改）**：
+
+- 接付费行情源（万得 Level-2 / 恒生 L2）→ 单 endpoint 拿全市场 5400 code 不限速，hot/cold 区分可以重新设计
+- 多副本 → 加 job-level 锁（G16 dispatch.go pattern 复制到 G18）
+- 当前 keep 两层 + 25 req/s 预算
+
+**参考**：G18.3 提交 `20f7335`；`server/jobs/depth_poll.go:17-33`（depthPollHotTimeout 90s / depthPollColdTimeout 30min / depthPollRequestTimeout 5s 三个 timeout 的取舍），`server/config.yaml`（5 个 job 全 enabled: false），`server/jobs/test_helpers.go`（hotCodes / activeCodes helper）。
+
+---
+
+## G18.5 depth_snapshot 唯一索引与 G16.7 service 层 ON CONFLICT 配对 — 一个漏改拖了 7 个 commit
+
+**陷阱**：G16.7 提交 `f8b71c6` 给 `DepthService.InsertBatch` 加了 `clause.OnConflict{DoNothing: true}`，commit message body 显式列了 5 张表加 unique index（**含** `uk_ds_code_time_side_level` on depth_snapshot）。但实际 model 改动**只落了 4 张** — depth_snapshot.go 的 `idx_ds_code_time` 还是普通 composite index。
+
+**为什么这是 bug**：
+
+- GORM `OnConflict{DoNothing: true}` 在**没有 unique constraint / primary key 冲突目标**时是**静默 no-op** — 不会报错，INSERT 直接执行
+- 5s 重复 poll 同一 (code, time, side, level) tuple → 没有 unique key → 每次都成功 INSERT 一行
+- 1h 内同一 (code, level) 会有 720 行（5s × 720 = 1h）— `housekeep` 1h prune 之前 `depth_snapshot` 表会从 6.5M / 天膨胀到 936M / 天
+- `GetLatest` 走 `WHERE snapshot_time = (SELECT MAX(...))` 仍能返正确结果（snapshot_time 唯一），但 disk / backup 成本爆炸
+
+**触发条件**：
+
+- G16.7 提交后**直接看 4 张 model diff 就 merge**，没核对 commit message 列的 5 张 vs 实际 diff 的 4 张
+- G18.0~G18.4 期间深度 hot tier 跑了一段时间，dev 实盘没仔细看 `depth_snapshot` 表 row count 才暴露
+- G18.5 finalization 复核 G18.0 schema 时手动 diff `f8b71c6` 的 commit message vs 实际改动才发现
+
+**alphahunter 影响范围**：
+
+- dev 第一次跑 `depth_poll_hot` 时如果开了 G18.0~G18.4 跑了一段时间，`SELECT COUNT(*) FROM depth_snapshot` 会爆 936M 行（理论值，实盘看跑了多久）
+- `pankou_housekeep` 1h prune **救不回来**已经膨胀的表 — `DeleteOlderThan` 是按 `snapshot_time < cutoff` 删，不会主动 shrink 表 size
+- `GetLatest` / `GetHistory` 查询性能被拖累（index 仍能命中，但扫描量级大 144x）
+
+**绕开**：
+
+- G18.5 commit `ec6cb29` 修了 — `server/model/depth_snapshot.go` 加 `uniqueIndex:uk_ds_code_time_side_level,priority:1/2/3/4`，docstring 也更新了
+- G18 merge 之前**手动 verify**：`git show f8b71c6 -- server/model/depth_snapshot.go` 必须**有 diff**（之前是没有）
+- dev 跑 G18.3 之前 `SELECT COUNT(*) FROM depth_snapshot` 是 0 才对，跑了 1h 之后看 row count 应该 ≈ 5400 × 20 × 720 / 5400 = 14400 行（1h × 1h prune） — 不是 936M
+
+**根治（流程层 — 防同类问题）**：
+
+- GORM migration 类 commit 必查 `commit message 列的 N 张表 vs 实际 diff 里的 N 张表` 一致性
+- 写一个 pre-commit hook / CI check 扫 `clause.OnConflict` 引用 + 对应 model 是否有 uniqueIndex — 太重，**先记 TODO 不做**
+- 类似问题发现**立刻 append gotcha + 修**，不延期
+
+**参考**：G16.7 提交 `f8b71c6`（commit message 列了 5 张表，model diff 只 4 张）；G18.5 commit `ec6cb29`（补了 depth_snapshot 唯一索引 + 更新 docstring）；`server/model/depth_snapshot.go:22-39`（docstring 现在明确"G16.7 upgraded this to a UNIQUE composite index"），`server/service/depth_service.go:55-78`（`clause.OnConflict{DoNothing: true}` 真正依赖这个 unique index 才生效）。
+
+---
+
+## G18 source adapter 复用 G17 var-host pattern + f-code collision
+
+**陷阱**：G18.1 `source/akshare/depth.go` 和 `large_order.go` 的 host（`stockDepthHost` / `stockFundFlowHost`）**沿用 G17.1 / G17.2a 的 `var` 而非 `const` 模式**。GOTCHAS.md 上一条 "G17 数据源 host 用 var 而非 const" 已详细讲过为什么 — 这里**不重复**，只 call out G18 的两个新变种。
+
+**G18 特有的额外陷阱**：
+
+1. **f-code collision**：eastmoney push2 的 f-code 集不是 1-to-1 唯一映射。
+   - `f57` 同时表示 "bid4 volume" 和 "security code"（在不同 endpoint 复用同一个代号）
+   - `f169` / `f167` 在不同 f-code 表里语义不同（"换手率" / "委比" / "量比" 都用这两个代号之一）
+   - 当前 5 档 depth f-code 集 `f43,f44,f45,f46,f60,f51,f52,f57,f58,f107,f162,f167,f168,f169,f170` **实测能解出 5 档**，但不能保证 10 档
+   - 加新 f-code 之前**先抓 10 档的真实 response**，对 f-code 表查"这个代号在 push2 / stock/get 里的实际语义"
+
+2. **`secid` 编码 BJ 不分**：push2 不区分 BJ 证券交易所（北交所），所有 BJ code（`8XXXXX.BJ` / `4XXXXX.BJ`）都用 `0.XXXXXX` 跟 SZ 同前缀。**不写注释很容易写成 `2.XXXXXX` 或 `9.XXXXXX`（wind / tushare 的 BJ 编码）**。G18.1 `tsCodeToSecID` helper 显式处理了，但任何新加的 eastmoney endpoint 都要沿用这个 helper。
+
+**触发条件**：
+
+- G18.1 source test 在 `httptest.NewServer` 模式（var override host）下加 `t.Parallel()` — **禁**，跟 G17 同限制
+- G18 加新 f-code 字段不加测试 — 必须每个新字段都跟一个 `httptest.NewServer` mock response 单测
+- 把 BJ code `8XXXXX.BJ` 喂给新加的 endpoint 没显式 call `tsCodeToSecID` — 直接拼接会拿到 "1.8XXXXX"（默认 SH）或 "0.8XXXXX"（SZ），查不到
+
+**alphahunter 影响范围**：
+
+- G18.1 / G18.3 期间所有 source 加单测都按 G17.1 gotcha 模式 `defer func() { stockDepthHost = old }()` 恢复
+- 任何 G18+ 新加的 eastmoney endpoint 必须**先抓真实 response 再写 Go 解析**（G17 "URL 凭印象" gotcha 同模式）
+
+**绕开**：
+
+- 复用 G17 gotcha 的 defer 模式
+- 加新 f-code 前：手动 curl 一次 push2 URL 拿真实 response，diff 已知 f-code 语义表
+- BJ code 走 `tsCodeToSecID` 统一处理，不要内联 `secid = "0." + code` 这种 pattern
+
+**根治**：跟 G17 gotcha 同 — 把 host 移到 `Client` struct 字段（`NewClient(WithHost(ts.URL))`），不走全局 var。**先记 TODO 不动**。
+
+**参考**：G18.1 提交 `29385ad`；`server/source/akshare/depth.go:11-13`（var 声明 + 5 档 f-code 集注释），`server/source/akshare/large_order.go:12-14`，`server/source/akshare/client.go`（`tsCodeToSecID` helper）；G17 var-host gotcha 上一条。
+
+---
+
 ## [占位] 更多 gotcha 待 append
 
 新发现直接加在下方，按"陷阱 / 触发条件 / 影响范围 / 修法 / 参考"五段写。

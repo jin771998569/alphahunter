@@ -35,6 +35,10 @@ type mockSource struct {
 	FetchFinancialCashflowFunc  func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialCashflow, error)
 	FetchFinancialIncomeFunc    func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIncome, error)
 	FetchFinancialIndicatorFunc func(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIndicator, error)
+	FetchTopListFunc            func(ctx context.Context, tradeDate time.Time) ([]model.TopList, error)
+	FetchZtPoolFunc             func(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error)
+	FetchDepthFunc              func(ctx context.Context, tsCode string) ([]model.DepthSnapshot, error)
+	FetchLargeOrderFunc         func(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
 }
 
 func (m *mockSource) Name() string { return m.name }
@@ -105,10 +109,28 @@ func (m *mockSource) FetchFinancialIndicator(ctx context.Context, tsCode string,
 	return m.FetchFinancialIndicatorFunc(ctx, tsCode, period)
 }
 func (m *mockSource) FetchTopList(ctx context.Context, tradeDate time.Time) ([]model.TopList, error) {
-	return nil, source.ErrNotImplemented
+	if m.FetchTopListFunc == nil {
+		return nil, source.ErrNotImplemented
+	}
+	return m.FetchTopListFunc(ctx, tradeDate)
 }
 func (m *mockSource) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
-	return nil, source.ErrNotImplemented
+	if m.FetchZtPoolFunc == nil {
+		return nil, source.ErrNotImplemented
+	}
+	return m.FetchZtPoolFunc(ctx, tradeDate)
+}
+func (m *mockSource) FetchDepth(ctx context.Context, tsCode string) ([]model.DepthSnapshot, error) {
+	if m.FetchDepthFunc == nil {
+		return nil, source.ErrNotImplemented
+	}
+	return m.FetchDepthFunc(ctx, tsCode)
+}
+func (m *mockSource) FetchLargeOrder(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
+	if m.FetchLargeOrderFunc == nil {
+		return nil, source.ErrNotImplemented
+	}
+	return m.FetchLargeOrderFunc(ctx, tsCode, since)
 }
 
 // Compile-time check: mockSource implements Source.

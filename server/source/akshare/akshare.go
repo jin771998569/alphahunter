@@ -98,3 +98,9 @@ func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, per
 // endpoint + parser co-located; the compile-time
 // `var _ source.Source = (*Source)(nil)` check at the top of
 // this file enforces that all interface methods are present.
+
+// ---- G18.1: 盘口 (market depth) ----
+
+// FetchDepth is implemented in depth.go (G18.1).
+// FetchLargeOrder is implemented in large_order.go (G18.1).
+// Same co-location pattern as the G17.1 files above.

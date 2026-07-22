@@ -43,6 +43,8 @@ func MigrateAll(db *gorm.DB) error {
 		&ChipDistributionResult{},
 		// Top-list & limit-up pool (G17.0)
 		&TopList{}, &ZtPool{},
+		// Market depth / large order / cancel signal (G18.0)
+		&DepthSnapshot{}, &LargeOrder{}, &CancelSignal{},
 		// User domain (G7)
 		&User{}, &Watchlist{},
 		&Portfolio{}, &Position{}, &PositionTransaction{},

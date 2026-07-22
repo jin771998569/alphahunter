@@ -604,6 +604,97 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G16.7 — 5 张表加 unique index + 4 个 service 切到 ON CONFLICT upsert（✅ branch `g18-pankou` `f8b71c6`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G16.1 / G16.3 / G17.2b 都用 exists-check + Insert/Update 模式写库，**多副本并发部署时会写竞态**（两个 instance 同时算完 chip distribution 同时 INSERT，第二次写的覆盖前一次但中途 SELECT 看到的可能是空 — 跟丢失的 intermediate state）。G17.2b 的 gotcha 已经把这个留作 follow-up |
+| 设计 | 5 张表加 unique composite index，4 个 service 改 `clause.OnConflict` 原子 upsert，1 个 service 改 `OnConflict{DoNothing}`：chip_distribution_results `uk_cdr_code_asof`、top_list `uk_tl_code_date_actor`、zt_pool `uk_zp_code_date`、depth_snapshot `uk_ds_code_time_side_level`、large_order `uk_lo_code_time_tier` |
+| 关键 commit | `f8b71c6`（在 g18-pankou worktree 内；commit message 写了 5 张表，**实际 model 改动只落了 4 张 — depth_snapshot 的 unique index 漏了**，G18.5 finalization 时补齐） |
+| 关联文件 | `server/model/{chip,top_list,zt_pool,large_order,depth_snapshot}.go` `server/service/{chip,top_list,zt_pool,large_order,depth}_service.go` `server/jobs/test_helpers.go` |
+| 关键决策 | **`top_list.NetBuyActor` schema 改 `sql.NullString` → `string NOT NULL DEFAULT ''`**：MySQL UNIQUE 把 NULL 当 distinct（允许多个 NULL 行），空字符串才是 canonical "no actor" 标记 — 前端本来就能 graceful handle empty string。**`DepthService.InsertBatch` 用 `DoNothing` 不用 `DoUpdates`**：depth 是 periodic snapshot，重复 (code, time, side, level) tuple 等价于"同一刻的同一档位" — DO NOTHING 让 re-poll 不留 duplicate，但更新数据用新的 snapshot_time 走新行（do updates 会让上一时刻的 snapshot 被覆盖，破坏历史）。**`large_order` model 加 `UpdatedAt` 列** — G18.0 schema 漏了，autoUpdateTime 默认值，`OnConflict.DoUpdates` 需要个 target 写 updated_at |
+| 已知遗留 | `cancel_signal` 表**故意**不建 unique index（append-only event log，无 natural dedupe key；同一个 (code, time, side, level) 在不同 cancel 事件下要保留多行） |
+
+---
+
+## G18.0 — 盘口 schema：depth_snapshot + large_order + cancel_signal（✅ branch `g18-pankou` `f08f00c`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G17 做完 top_list + zt_pool，下一步上盘口（depth + 大单 + 撤单代理）。3 张表是前端 StockDetail pankou panel 的数据源 |
+| 设计 | `depth_snapshot`（20 行/快照 = 2 side × 10 level，5s tick × 5400 is_active=1 stock ≈ 6.5M 行/天，1h 滚动保留 — `pankou_housekeep` job 负责 prune）；`large_order`（按 tier 分类 ≥100k/≥500k/≥1m/≥5m，每日 fetch，永久保留）；`cancel_signal`（append-only event log，24h 保留）|
+| 关键 commit | `f08f00c` |
+| 关联文件 | `server/model/{depth_snapshot,large_order,cancel_signal}.go` `server/model/automigrate.go` |
+| 关键决策 | **G16.7 已埋的伏笔在 G18.0 schema 显式化**：depth_snapshot 仍**没**加 unique index（G16.7 当时候说留给 G18 决定），large_order 也**没**加 — 都用普通 composite index `(ts_code, snapshot_time)` / `(ts_code, trade_time)` 起步，等 service 层决定 upsert 模式。**G16.7 commit 实际只落 4 张 unique index，depth + large_order 的 unique index 在 G18.5 才补齐**。`cancel_signal` 永远不要 unique index（append-only）。**复合 index 不带 side/level**：每个 code 同一 snapshot_time 最多 20 行，side/level 是 query-time filter，bloat index 收益小；唯一例外是 large_order 加 tier 进 unique key（不同 tier 的同一笔成交 trade_time 可能完全一样，不加 tier 会冲突） |
+| 已知遗留 | depth 仍 5 档（G18.1 拿不到 10 档 f-code — 凭印象 URL 字段集问题），10 档留给 owner dev 验真后补 f-code |
+
+---
+
+## G18.1 — depth + large order data adapter（✅ branch `g18-pankou` `29385ad`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.0 schema 有了，要 source adapter 把 eastmoney push2 / push2his 的实时盘口拉下来 |
+| 设计 | `source/akshare/depth.go` `FetchDepth(ctx, tsCode) ([]model.DepthSnapshot, error)` — push2 `stock/get` 单 endpoint，`tsCodeToSecID` 把 "600519.SH" → "1.600519"；`source/akshare/large_order.go` `FetchLargeOrder(ctx, tsCode) ([]model.LargeOrder, error)` — push2his `fflow/daykline/get` 单 endpoint 当日 1-min K 线代理（**不是**真实逐笔成交，公开源不暴露）|
+| 关键 commit | `29385ad` |
+| 关联文件 | `server/source/akshare/depth.go` `server/source/akshare/depth_test.go` `server/source/akshare/large_order.go` `server/source/akshare/large_order_test.go` `server/source/akshare/client.go`（`tsCodeToSecID` helper）|
+| 关键决策 | **`stockDepthHost` / `stockFundFlowHost` 也是 `var` 不是 const**，跟 G17.1 / G17.2a 同模式 — test 里 `httptest.NewServer` override host 避免真实网络 + URL 漂移。**`secid` 编码：SH → `1.XXXXXX`，SZ → `0.XXXXXX`，BJ → `0.XXXXXX` 跟 SZ 同前缀**（push2 不区分 BJ，按 SZ fallback）。**f-code collision gotcha**：f57 同时是 "bid4 volume" 和 "security code"，f169/f167 在不同 f-code 表里复用 — 当前 5 档 f-code 集 `f43,f44,f45,f46,f60,f51,f52,f57,f58,f107,f162,f167,f168,f169,f170` 验证过能解出 5 档，10 档要补更多 f-code（**TODO owner dev 验真**）|
+| 已知遗留 | 5 档限制（f-code 凭印象）；URL 凭印象（G17.1 gotcha 同模式 — dev 第一次跑大概率 404 / 403，owner 必须手验）；大单 "1-min K 线代理" 不是真实逐笔成交（G18.6 docs call-out） |
+
+---
+
+## G18.2 — depth + large order + cancel signal persistence（✅ branch `g18-pankou` `78ed9b9`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.1 source 拉了数据，需要 service 层做"高频插入（depth）+ 低频 upsert（large_order）+ 事件流 append（cancel_signal）" |
+| 设计 | `service.DepthService`：`InsertBatch(ctx, rows)` 用 G16.7 的 `OnConflict{DoNothing}`（G18.0 schema 当时候没加 unique index 是 bug，G18.5 补上 — DoNothing 在没 unique constraint 时是 no-op，会插重复行）；`GetLatest(ctx, tsCode)` / `GetLatestBefore(ctx, tsCode, before)` 走 `WHERE snapshot_time = (SELECT MAX(...))` **subquery form**（G16.7 留的 gotcha — SQLite 时区 round-trip 会把 MAX 返的 string parse 不回来，必须在 SQL 层 inline）；`GetHistory(ctx, tsCode, since)` 范围查询；`DeleteOlderThan(ctx, cutoff)` 1h 保留。`service.LargeOrderService`：`SyncDaily(ctx, date, rows)` G16.7 改 OnConflict upsert；`GetByCode(ctx, tsCode, days)` days clamp [1, 365]。`service.CancelSignalService`：`InsertBatch(ctx, rows)` 普通 append（无 unique index）；`GetByCode(ctx, tsCode, since)` since 必填非零（防全表扫）；`DeleteOlderThan(ctx, cutoff)` 24h 保留。**`service.ComputeSignals(tsCode, prev, curr, signalTime) []CancelSignal` 纯函数**（G18.3 poller 唯一调用方）|
+| 关键 commit | `78ed9b9` |
+| 关联文件 | `server/service/depth_service.go` `server/service/large_order_service.go` `server/service/cancel_signal_service.go` 及 3 个 test |
+| 关键决策 | **撤单信号不是真实撤单**：公开源不暴露 broker-internal Level-2 的真实撤单流，`ComputeSignals` 是 **proxy heuristic** — 对相邻 5s 的两个 depth snapshot 按 (side, level, price) 做 volume diff：`prev=0 → curr>0` = 队列 refill 不算；`curr=0` = sudden_clear；`drop≥30%` = rapid_drop。**纯函数 + 排序输出** 方便单测（`service/cancel_signal_service_test.go` 15+ case）。**depth GetLatest 用 subquery form**：count + MAX + Find 三步法在 SQLite 下因时区 string round-trip 挂掉，G16.7 gotcha 已留 — 改成 `WHERE snapshot_time = (SELECT MAX(snapshot_time) ...)` 一步搞定 |
+| 已知遗留 | ComputeSignals 30% 阈值是经验值，false-positive 率待 dev 实盘校准（见 G18.6 gotcha entry） |
+
+---
+
+## G18.3 — depth + large order + housekeeping 两层轮询（✅ branch `g18-pankou` `20f7335`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.2 service 有了，要 cron 驱动持续拉数据。**全市场 5400 code × 5s tick 不现实**（eastmoney ~30 req/s 上限，5400/5 = 1080 req/s 直接超限 36x）|
+| 设计 | 5 个 cron job + 1 个 helper。**hot tier**（10s tick，`*/10 * * * * *`）：`depth_poll_hot` + `large_order_poll_hot`，处理 `watchlist ∪ config.hot_codes`，跑 cancel signal compute（只在 hot 上跑 — cold 不算）。**cold tier**（5min tick，`0 */5 * * * *`）：`depth_poll_cold` + `large_order_poll_cold`，处理 `is_active=1` 全集减去 hot set，**不算 cancel signal**（信号流只在热股产生）。**housekeep**（hourly，`0 0 * * * *`）：`pankou_housekeep` 跑 `depth.DeleteOlderThan(now-1h)` + `cancel_signal.DeleteOlderThan(now-24h)`。**`hotCodes(db)`** helper 从 `watchlist` UNION `config.hot_codes` 拿；**`activeCodes(db)`** helper 拿 `is_active=1` 全集减 hot set |
+| 关键 commit | `20f7335` |
+| 关联文件 | `server/jobs/depth_poll.go` `server/jobs/large_order_poll.go` `server/jobs/pankou_housekeep.go` 3 个 test + `server/jobs/test_helpers.go`（hotCodes/activeCodes）|
+| 关键决策 | **两层架构的带宽预算**：5400 code × 1 call / 5min ≈ 18 req/s，远低于 30 req/s 上限；hot 通常 50-200 code，10s tick 即 5-20 req/s，跟 cold 加起来 ≤ 25 req/s 安全。**只在 hot 算 cancel signal** — cold 5min 间隔下 ComputeSignals 会把"正常波动"误判成 cancel，false-positive 雪崩。**每个 job 默认 `enabled: false`（config.yaml）**：operator 必须在 watchlist / hot_codes 配好之后才打开，否则会立刻 spam 5400 个空表 |
+| 已知遗留 | 5 个 job 都开时单 process 可能跑满（depth_poll_cold 5400 个 200ms = 18 min，刚好赶上 next tick），多副本时需要 job-level 锁（G16 已有 `dispatch.go` pattern 但 G18 还没接） |
+
+---
+
+## G18.4 — depth + large order + cancel signal REST API（✅ branch `g18-pankou` `54b1140`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.3 job 落库后，需要 HTTP 入口给前端拉 |
+| 设计 | 4 个端点：GET `/v1/depth/:tsCode`（最新快照，~20 行）、GET `/v1/depth/:tsCode/history?minutes=`（分钟窗口，clamp [1, 1440]）、GET `/v1/large-order/:tsCode?minutes=`（默认 1440 = 1 day，cap 30 days 内部转 days）、GET `/v1/cancel-signal/:tsCode?minutes=`（默认 60，clamp [1, 1440]）。handler 复用 `mustDepthSvc` / `mustLargeOrderSvc` / `mustCancelSignalSvc` 模式；错误映射 400/404/503/500 同 G17.4 |
+| 关键 commit | `54b1140` |
+| 关联文件 | `server/api/v1/{depth,large_order,cancel_signal}.go` 3 个 test + `server/router/router.go` |
+| 关键决策 | **path 段设计跟 G17.4 镜像**：`/v1/depth/:tsCode` + `/v1/depth/:tsCode/history`，避免 query/path dispatch 二义性。**minutes 默认值按查询窗口设**：depth history 默认 30（看 1 屏），large_order 默认 1440（看 1 天），cancel_signal 默认 60（看 1 小时）— 这三个数字都是"一屏刚好显示完"的量。**404 = 空态**：前端 G18.5 组件把这当"暂无数据"空态处理，不 throw 不 toast |
+| 已知遗留 | 无 stale 检测（housekeep 1h prune，stale ≤ 1h 可接受）；不做权限/限速（跟 G16.2 一致 — owner 在 gateway 层做） |
+
+---
+
+## G18.5 — 前端盘口 panel：depth + large order + cancel signal（✅ branch `g18-pankou` `ec6cb29`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.4 端点齐了，前端 StockDetail 页面要把盘口数据可视化。StockDetail 已有 5 个 panel（kline / chip / top-list / zt-pool / l1-grid），加 pankou 第 6 panel |
+| 设计 | 3 个 API client（`depth.ts` / `large_order.ts` / `cancel_signal.ts`）— 共用 `toNum(v)` decimal 解析 + 404→null 约定；3 个 Vue 组件（`DepthLadderChart` ECharts 横向 bid/ask ladder、`LargeOrderStream` el-table 按日分组带 tier badge、`CancelSignalBadge` 4 个计数 badge + recent-events list）；StockDetail 在 zt-pool panel 后插 `<section class="panel depth-panel">` 包含 3 列 grid，1024px 断点塌成 1 列。`loadSnapshot` 的 `Promise.allSettled` 从 4 扩到 7（chip + depth + large_order + cancel_signal 都 silent-fail 不阻塞）；`watch(code)` 也清这 3 个新 ref 防 leak |
+| 关键 commit | `ec6cb29` |
+| 关联文件 | `frontend/src/api/{depth,large_order,cancel_signal}.ts` 3 个 components 3 个 tests + `frontend/src/views/StockDetailView.vue` + `frontend/tests/stock-detail.test.ts`（3 new vi.mock for API + 3 new vi.mock for components）+ `frontend/src/components.d.ts`（auto，unplugin-vue-components 检测到 3 个新 .vue 加进 globals）|
+| 关键决策 | **decimal wire 格式沿用 G17.5 pattern**：`toNum(v)` 返 `number \| null`，UI 走 `—` 兜底 — 3 个 API client 各自一份 toNum，避免循环 import。**fmtMoney 只放 large_order.ts**（亿/万/整数 tier），cancel_signal 不格式化（vol drop 用 raw digit 显示）。**grid layout 用 `1.4fr 1fr 1fr`** — depth 横向 ladder 比另两个宽 1.4x；移动端 1024px 塌成 1 列。**顺手修了一个 depth.test.ts 的旧 bug**：line 57 期望 `http.get` 被以 `['/v1/depth/600519.SH', {params: {}}]` 调用，但 `fetchDepthByCode` 实际只传 URL — 改测试断言为单参。**顺手补 G16.7 漏的 `server/model/depth_snapshot.go` 唯一索引**（G18.0 schema 没建，G16.7 改 InsertBatch 到 OnConflict 时无 unique constraint 配对，DoNothing 是 no-op — G18.5 补上 `uk_ds_code_time_side_level` priority 1/2/3/4 并更新 docstring）|
+| 已知遗留 | 5 档 depth 显示（f-code 缺）；137 个 lint warning 全在 G18.5 范围外（LoginView / PortfolioView 等），不在 G18 scope 内动 |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`

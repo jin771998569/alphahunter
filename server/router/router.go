@@ -157,6 +157,19 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/zt-pool", v1.GetZtPoolByDateHandler)
 		apiV1.GET("/zt-pool/code/:tsCode", v1.GetZtPoolByCodeHandler)
 
+		// 盘口 (Phase G18.4) — depth + large order + cancel signal.
+		// 4 endpoints mirroring the G16 chip / G17 top_list shape:
+		//   /depth/:tsCode                  → latest snapshot (20 rows)
+		//   /depth/:tsCode/history?minutes= → time-windowed history
+		//   /large-order/:tsCode?minutes=   → daily-aggregated history
+		//   /cancel-signal/:tsCode?minutes= → recent cancel events
+		// The frontend (G18.5) will consume these for the per-stock
+		// 盘口 panel.
+		apiV1.GET("/depth/:tsCode", v1.GetDepthByCodeHandler)
+		apiV1.GET("/depth/:tsCode/history", v1.GetDepthHistoryHandler)
+		apiV1.GET("/large-order/:tsCode", v1.GetLargeOrderByCodeHandler)
+		apiV1.GET("/cancel-signal/:tsCode", v1.GetCancelSignalByCodeHandler)
+
 		// Auth (Phase G7.1). Public routes (signup / login) live
 		// outside the auth group; /me requires Auth middleware.
 		// Registered before the auth-required group so the order is

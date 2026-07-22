@@ -12,12 +12,18 @@ import {
   type StockDetail,
 } from '@/api/market'
 import { fetchChipDistribution, type ChipDistribution } from '@/api/chip'
+import { fetchDepthByCode, type DepthByCodeResp } from '@/api/depth'
+import { fetchLargeOrderByCode, type LargeOrderByCodeResp } from '@/api/large_order'
+import { fetchCancelSignalByCode, type CancelSignalByCodeResp } from '@/api/cancel_signal'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
 import ChipMetricsPanel from '@/components/ChipMetricsPanel.vue'
 import TopListByCodePanel from '@/components/TopListByCodePanel.vue'
 import ZtPoolByCodePanel from '@/components/ZtPoolByCodePanel.vue'
+import DepthLadderChart from '@/components/DepthLadderChart.vue'
+import LargeOrderStream from '@/components/LargeOrderStream.vue'
+import CancelSignalBadge from '@/components/CancelSignalBadge.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -43,6 +49,13 @@ const flashState = ref<'up' | 'down' | ''>('')
 // block the page from rendering. If null, the chart shows its
 // built-in "暂无筹码数据" empty state.
 const chipData = ref<ChipDistribution | null>(null)
+
+// G18.5: 盘口 panels. Same parallel-load pattern as chipData —
+// failure on any of these is silent (the panel shows its empty
+// state) so a slow upstream doesn't block the rest of the page.
+const depthData = ref<DepthByCodeResp | null>(null)
+const largeOrderData = ref<LargeOrderByCodeResp | null>(null)
+const cancelSignalData = ref<CancelSignalByCodeResp | null>(null)
 
 const ws = useWebSocket(() => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -91,6 +104,10 @@ watch(code, async (next, prev) => {
   detail.value = null
   quote.value = null
   klines.value = []
+  chipData.value = null
+  depthData.value = null
+  largeOrderData.value = null
+  cancelSignalData.value = null
   wsError.value = ''
   loadWarnings.value = []
   await loadSnapshot()
@@ -136,11 +153,22 @@ async function loadSnapshot() {
       return
     }
 
-    const [stockResult, quoteResult, klineResult, chipResult] = await Promise.allSettled([
+    const [
+      stockResult,
+      quoteResult,
+      klineResult,
+      chipResult,
+      depthResult,
+      largeOrderResult,
+      cancelSignalResult,
+    ] = await Promise.allSettled([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
       fetchKLine(code.value, { freq: 'daily', limit: 120 }),
       fetchChipDistribution(code.value),
+      fetchDepthByCode(code.value),
+      fetchLargeOrderByCode(code.value, { minutes: 1440 }),
+      fetchCancelSignalByCode(code.value, { minutes: 60 }),
     ])
 
     if (stockResult.status === 'fulfilled') {
@@ -166,6 +194,24 @@ async function loadSnapshot() {
       chipData.value = chipResult.value
     } else {
       chipData.value = null
+    }
+    // G18.5: same pattern for depth / large_order / cancel_signal.
+    // Each panel has its own built-in empty state, so a missing
+    // or errored response just renders the muted fallback line.
+    if (depthResult.status === 'fulfilled') {
+      depthData.value = depthResult.value
+    } else {
+      depthData.value = null
+    }
+    if (largeOrderResult.status === 'fulfilled') {
+      largeOrderData.value = largeOrderResult.value
+    } else {
+      largeOrderData.value = null
+    }
+    if (cancelSignalResult.status === 'fulfilled') {
+      cancelSignalData.value = cancelSignalResult.value
+    } else {
+      cancelSignalData.value = null
     }
   } finally {
     loading.value = false
@@ -406,6 +452,48 @@ function formatProfitRatio(value: unknown): string {
           :ts-code="code"
           :days="30"
         />
+      </div>
+    </section>
+
+    <!-- 盘口 (G18.5) — depth ladder + large order stream + cancel signal -->
+    <section class="panel depth-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          盘口 · 实时
+        </h2>
+        <span class="muted">十档 / 大单 / 撤单代理</span>
+      </div>
+      <div class="panel-body pankou-grid">
+        <div class="pankou-cell">
+          <div class="cell-head">
+            十档深度
+          </div>
+          <DepthLadderChart
+            v-if="code"
+            :data="depthData"
+            :height="280"
+          />
+        </div>
+        <div class="pankou-cell">
+          <div class="cell-head">
+            大单流 · 今日
+          </div>
+          <LargeOrderStream
+            v-if="code"
+            :data="largeOrderData"
+            :days="1"
+          />
+        </div>
+        <div class="pankou-cell">
+          <div class="cell-head">
+            撤单代理 · 近 60 分钟
+          </div>
+          <CancelSignalBadge
+            v-if="code"
+            :data="cancelSignalData"
+            :minutes="60"
+          />
+        </div>
       </div>
     </section>
 
@@ -706,6 +794,32 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
 }
 .panel-body {
   padding: var(--space-3) var(--space-4) var(--space-4);
+}
+
+/* G18.5: 盘口 panel — 3 cells side-by-side, stack on mobile */
+.pankou-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr;
+  gap: var(--space-4);
+}
+.pankou-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+.cell-head {
+  font-size: var(--font-sm);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+@media (max-width: 1024px) {
+  .pankou-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .link {
   font-size: var(--font-sm);

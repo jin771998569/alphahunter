@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"alphahunter/model"
 )
@@ -57,23 +57,33 @@ func (s *ZtPoolService) SyncDaily(ctx context.Context, tradeDate time.Time, rows
 }
 
 // upsertOne inserts the row, or updates the existing one on
-// the (ts_code, trade_date) key. Zt_pool doesn't have the
-// actor dimension that top_list does, so the natural key is
-// simpler here.
+// the (ts_code, trade_date) key. G16.7: replaced the
+// exists-check pattern with a single `clause.OnConflict`
+// upsert so the write is atomic at the DB layer. Multi-replica
+// concurrent inserts of the same (ts_code, trade_date) are
+// now safe — the unique index `uk_zp_code_date` serialises
+// them and the loser gets updated in place.
 func (s *ZtPoolService) upsertOne(ctx context.Context, row *model.ZtPool) error {
-	var existing model.ZtPool
-	err := s.db.WithContext(ctx).
-		Where("ts_code = ? AND trade_date = ?", row.TSCode, row.TradeDate).
-		First(&existing).Error
-	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		return s.db.WithContext(ctx).Create(row).Error
-	case err != nil:
-		return err
-	}
-	row.ID = existing.ID
-	row.CreatedAt = existing.CreatedAt
-	return s.db.WithContext(ctx).Save(row).Error
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "ts_code"},
+			{Name: "trade_date"},
+		},
+		DoUpdates: clause.Assignments(map[string]any{
+			"name":          row.Name,
+			"price":         row.Price,
+			"pct_change":    row.PctChange,
+			"turnover_rate": row.TurnoverRate,
+			"amount":        row.Amount,
+			"first_zt_time": row.FirstZtTime,
+			"last_zt_time":  row.LastZtTime,
+			"zt_days":       row.ZtDays,
+			"zt_reason":     row.ZtReason,
+			"limit_amount":  row.LimitAmount,
+			"limit_count":   row.LimitCount,
+			"updated_at":    time.Now(),
+		}),
+	}).Create(row).Error
 }
 
 // GetByDate returns every zt_pool row for tradeDate, ordered

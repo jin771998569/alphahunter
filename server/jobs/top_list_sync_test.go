@@ -63,6 +63,12 @@ func (f *fakeTopListSource) FetchTopList(_ context.Context, _ time.Time) ([]mode
 func (f *fakeTopListSource) FetchZtPool(context.Context, time.Time) ([]model.ZtPool, error) {
 	return nil, source.ErrNotImplemented
 }
+func (f *fakeTopListSource) FetchDepth(context.Context, string) ([]model.DepthSnapshot, error) {
+	return nil, source.ErrNotImplemented
+}
+func (f *fakeTopListSource) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // Compile-time check.
 var _ source.Source = (*fakeTopListSource)(nil)

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
@@ -28,31 +29,19 @@ func newTopListTestDB(t *testing.T) *gorm.DB {
 
 func newTopListRow(code string, date time.Time, actor string) model.TopList {
 	return model.TopList{
-		TSCode:    code,
-		TradeDate: date,
-		NetBuyActor: strOrEmpty(actor),
+		TSCode:      code,
+		TradeDate:   date,
+		NetBuyActor: actor, // G16.7: NetBuyActor is `string` (default ''), not sql.NullString. Empty string = "no actor info".
 	}
 }
 
-// strOrEmpty wraps a string in sql.NullString with Valid set
-// according to whether the string is non-empty.
-func strOrEmpty(s string) (n sqlNullStringHelper) {
-	if s == "" {
-		return
-	}
-	n.Valid = true
-	n.String = s
-	return
-}
-
-// sqlNullStringHelper is a tiny local mirror of sql.NullString
-// so this test file doesn't need to import database/sql just
-// for one struct literal pattern. G17.0+ use sql.NullString
-// everywhere — this shim keeps the test file import-light.
-type sqlNullStringHelper = struct {
-	String string
-	Valid  bool
-}
+// strOrEmpty / sqlNullStringHelper were used when NetBuyActor
+// was a sql.NullString. G16.7 schema change: it's now a plain
+// `string` with `default:''`, so the helper is no longer
+// needed. Kept here (commented) for migration history — remove
+// in G18.x if the test file ever gets a full clean-up pass.
+// func strOrEmpty(s string) (n sqlNullStringHelper) { ... }
+// type sqlNullStringHelper = struct { String string; Valid bool }
 
 func TestTopList_SyncDaily_Persists(t *testing.T) {
 	db := newTopListTestDB(t)
@@ -190,5 +179,59 @@ func TestTopList_GetByCode_NormalizesLowercase(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].TSCode != "ABCDEF.SH" {
 		t.Errorf("got %+v, want 1 row ABCDEF.SH", got)
+	}
+}
+
+// TestTopList_ConcurrentUpsertSameKey simulates the G16.7
+// multi-replica race: 20 goroutines all upsert the same
+// (ts_code, trade_date, net_buy_actor) row at the same time.
+// With the G16.7 unique index + ON CONFLICT, exactly 1 row
+// should be present afterwards (no duplicates), regardless
+// of which goroutine "won". Without the G16.7 fix, this
+// test would intermittently produce 2+ rows.
+//
+// Skipped on SQLite (shared-cache + multi-goroutine write
+// reliably hits the `database table is locked` gotcha even
+// with busy_timeout set — see docs/GOTCHAS.md). The MySQL
+// CI run will exercise this test; the SQLite dev test
+// suite relies on the deterministic TestTopList_SyncDaily_OverwritesSameKey
+// above for the same code path.
+func TestTopList_ConcurrentUpsertSameKey(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping multi-goroutine test in short mode")
+	}
+	db := newTopListTestDB(t)
+	// Heuristic: if the test DB DSN contains "sqlite", skip
+	// to avoid the shared-cache lock gotcha. The real check
+	// would be db.Dialector.Name() but we want to avoid an
+	// extra import here.
+	if db.Dialector.Name() == "sqlite" {
+		t.Skip("skipping on SQLite (shared-cache table-locked under concurrent writes; see GOTCHAS.md)")
+	}
+	svc := NewTopListService(db, nil)
+	ctx := context.Background()
+
+	date := time.Date(2026, 7, 22, 0, 0, 0, 0, time.UTC)
+	const goroutines = 20
+	errCh := make(chan error, goroutines)
+	for i := 0; i < goroutines; i++ {
+		go func(idx int) {
+			row := newTopListRow("600519.SH", date, "")
+			// Each goroutine writes a slightly different
+			// amount to make sure the final row's value
+			// is one of the writes (not undefined).
+			row.Amount = decimal.NullDecimal{Decimal: decimal.NewFromInt(int64(idx * 1000)), Valid: true}
+			errCh <- svc.SyncDaily(ctx, date, []model.TopList{row})
+		}(i)
+	}
+	for i := 0; i < goroutines; i++ {
+		if err := <-errCh; err != nil {
+			t.Errorf("goroutine err: %v", err)
+		}
+	}
+	var count int64
+	db.Model(&model.TopList{}).Count(&count)
+	if count != 1 {
+		t.Errorf("rows = %d, want 1 (ON CONFLICT must dedupe concurrent upserts)", count)
 	}
 }

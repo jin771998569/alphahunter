@@ -168,4 +168,20 @@ var (
 	// AH_ZT_POOL_SVC is the 涨停板 persistence layer (Phase G17.2b).
 	// Same wiring notes as AH_TOP_LIST_SVC.
 	AH_ZT_POOL_SVC *service.ZtPoolService
+
+	// AH_DEPTH_SVC is the 盘口 depth-snapshot persistence layer
+	// (Phase G18.2). Wired in main.go right after the G17
+	// services; depends only on db. nil when db is unavailable.
+	AH_DEPTH_SVC *service.DepthService
+
+	// AH_LARGE_ORDER_SVC is the 大单 flow persistence layer
+	// (Phase G18.2). Same wiring shape as AH_DEPTH_SVC.
+	AH_LARGE_ORDER_SVC *service.LargeOrderService
+
+	// AH_CANCEL_SIGNAL_SVC is the 撤单代理信号 persistence
+	// layer (Phase G18.2). Same wiring shape as AH_DEPTH_SVC.
+	// Holds the pure ComputeSignals helper as a method receiver
+	// (not a method — see service/cancel_signal_service.go) so
+	// the G18.3 poller can call it without taking a DB dep.
+	AH_CANCEL_SIGNAL_SVC *service.CancelSignalService
 )
