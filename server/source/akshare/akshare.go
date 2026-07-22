@@ -92,15 +92,9 @@ func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, per
 
 // ---- G17.1: 短线快讯 ----
 
-// FetchTopList is implemented in stock_lhb.go (G17.1). The method
-// declaration itself lives there to keep the endpoint + parser in
-// one file.
-
-// FetchZtPool is not yet implemented in the Go akshare client.
-// G17.2 will land the eastmoney clist + detail endpoint wiring
-// (first/last ZT time, ZtDays, ZtReason, limit queue fields).
-// Until then, callers see ErrNotImplemented and the dispatcher
-// falls back to any other source that implements the method.
-func (s *Source) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
-	return nil, source.Wrap("FetchZtPool", source.ErrNotImplemented)
-}
+// FetchTopList is implemented in stock_lhb.go (G17.1).
+// FetchZtPool is implemented in stock_zt_pool.go (G17.2a).
+// The method declarations live in those files to keep the
+// endpoint + parser co-located; the compile-time
+// `var _ source.Source = (*Source)(nil)` check at the top of
+// this file enforces that all interface methods are present.
