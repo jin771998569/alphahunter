@@ -184,8 +184,14 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			global.AH_LOG.Warn("depth_poll_hot: depthSvc nil, skipping registration")
 			return nil, false
 		}
+		// G18.7: pass deps.Mgr (the manager) so the per-source
+		// FetchDepth walks primary → fallback. tencent's
+		// FetchDepth returns ErrNotImplemented; without the
+		// manager's trySources fallback the hot tier used to
+		// log "not implemented" every 10s tick and never reach
+		// the akshare adapter that actually implements the call.
 		return RunWithLogging(deps.DB, name,
-			DepthPollHot(global.AH_DEPTH_SVC, global.AH_CANCEL_SIGNAL_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			DepthPollHot(global.AH_DEPTH_SVC, global.AH_CANCEL_SIGNAL_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "depth_poll_cold":
 		if global.AH_DEPTH_SVC == nil {
@@ -193,7 +199,7 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			return nil, false
 		}
 		return RunWithLogging(deps.DB, name,
-			DepthPollCold(global.AH_DEPTH_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			DepthPollCold(global.AH_DEPTH_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "large_order_poll_hot":
 		if global.AH_LARGE_ORDER_SVC == nil {
@@ -201,7 +207,7 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			return nil, false
 		}
 		return RunWithLogging(deps.DB, name,
-			LargeOrderPollHot(global.AH_LARGE_ORDER_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			LargeOrderPollHot(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "large_order_poll_cold":
 		if global.AH_LARGE_ORDER_SVC == nil {
@@ -209,7 +215,7 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			return nil, false
 		}
 		return RunWithLogging(deps.DB, name,
-			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "pankou_housekeep":
 		// All three G18 services may be nil; the housekeeping
