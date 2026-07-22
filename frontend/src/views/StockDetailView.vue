@@ -16,6 +16,8 @@ import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
 import ChipMetricsPanel from '@/components/ChipMetricsPanel.vue'
+import TopListByCodePanel from '@/components/TopListByCodePanel.vue'
+import ZtPoolByCodePanel from '@/components/ZtPoolByCodePanel.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -363,6 +365,50 @@ function formatProfitRatio(value: unknown): string {
       />
     </section>
 
+    <!-- 龙虎榜 (G17.5) — by-code history panel -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          龙虎榜 · 近 30 日
+        </h2>
+        <router-link
+          :to="{ path: '/top-list', query: {} }"
+          class="muted link"
+        >
+          日榜 →
+        </router-link>
+      </div>
+      <div class="panel-body">
+        <TopListByCodePanel
+          v-if="code"
+          :ts-code="code"
+          :days="30"
+        />
+      </div>
+    </section>
+
+    <!-- 涨停板 (G17.5) — by-code history panel -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          涨停板 · 近 30 日
+        </h2>
+        <router-link
+          :to="{ path: '/zt-pool', query: {} }"
+          class="muted link"
+        >
+          日榜 →
+        </router-link>
+      </div>
+      <div class="panel-body">
+        <ZtPoolByCodePanel
+          v-if="code"
+          :ts-code="code"
+          :days="30"
+        />
+      </div>
+    </section>
+
     <!-- Level-1 数据网格 -->
     <section class="panel">
       <div class="panel-head">
@@ -657,6 +703,17 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
+}
+.panel-body {
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+.link {
+  font-size: var(--font-sm);
+  color: var(--brand);
+  text-decoration: none;
+}
+.link:hover {
+  text-decoration: underline;
 }
 
 .kline-host {
