@@ -97,50 +97,29 @@ func (s *DepthService) GetLatest(ctx context.Context, tsCode string) ([]model.De
 	if tsCode == "" {
 		return nil, ErrBadRequest
 	}
-	// Two-step: find the latest snapshot_time, then load all
-	// rows for that time. Doing it in one query with a subquery
-	// is possible but the plan gets unreadable; two clean
-	// queries are fine at this scale.
-	//
-	// Note: we use a separate count check rather than a COALESCE
-	// over MAX(snapshot_time, zero) because SQLite stores
-	// datetime as TEXT and a Go zero time doesn't round-trip
-	// cleanly through the COALESCE path (driver.Value type
-	// mismatch). The count+MAX pattern is portable across MySQL
-	// and SQLite.
-	var count int64
-	if err := s.db.WithContext(ctx).
-		Model(&model.DepthSnapshot{}).
-		Where("ts_code = ?", tsCode).
-		Count(&count).Error; err != nil {
-		return nil, Wrap(fmt.Sprintf("Depth.GetLatest:count: %v", err), ErrInternal)
-	}
-	if count == 0 {
-		return nil, Wrap(fmt.Sprintf("depth %s: no snapshot", tsCode), ErrNotFound)
-	}
-	// Use a string scan + manual parse because SQLite returns
-	// the MAX() value as TEXT (with optional +00:00 suffix from
-	// the gorm SQLite driver) and the driver doesn't auto-parse
-	// TEXT into a time.Time. Try both layouts: bare and
-	// timezone-suffixed.
-	var maxTimeStr string
-	if err := s.db.WithContext(ctx).
-		Model(&model.DepthSnapshot{}).
-		Where("ts_code = ?", tsCode).
-		Select("MAX(snapshot_time)").
-		Scan(&maxTimeStr).Error; err != nil {
-		return nil, Wrap(fmt.Sprintf("Depth.GetLatest:max: %v", err), ErrInternal)
-	}
-	maxTime, err := parseSQLiteTime(maxTimeStr)
-	if err != nil {
-		return nil, Wrap(fmt.Sprintf("Depth.GetLatest:max-parse: %v", err), ErrInternal)
-	}
+	// Single query with a subquery: find the latest snapshot_time
+	// in the WHERE clause so we never round-trip the time
+	// through a string scan + parse. The previous two-step
+	// pattern (count + MAX + Find with parsed time) hit a
+	// SQLite edge case where the parsed time's format didn't
+	// match the stored time exactly, returning 0 rows.
+	// The subquery form is portable across MySQL and SQLite.
 	var rows []model.DepthSnapshot
-	if err := s.db.WithContext(ctx).
-		Where("ts_code = ? AND snapshot_time = ?", tsCode, maxTime).
-		Order("side asc, level asc").
-		Find(&rows).Error; err != nil {
-		return nil, Wrap(fmt.Sprintf("Depth.GetLatest:load: %v", err), ErrInternal)
+	err := s.db.WithContext(ctx).
+		Table("depth_snapshot AS d").
+		Select("d.*").
+		Where("d.ts_code = ?", tsCode).
+		Where("d.snapshot_time = (?)", s.db.Table("depth_snapshot").
+			Select("MAX(snapshot_time)").
+			Where("ts_code = ?", tsCode),
+		).
+		Order("d.side asc, d.level asc").
+		Find(&rows).Error
+	if err != nil {
+		return nil, Wrap(fmt.Sprintf("Depth.GetLatest: %v", err), ErrInternal)
+	}
+	if len(rows) == 0 {
+		return nil, Wrap(fmt.Sprintf("depth %s: no snapshot", tsCode), ErrNotFound)
 	}
 	return rows, nil
 }
@@ -178,6 +157,11 @@ func (s *DepthService) GetHistory(ctx context.Context, tsCode string, since time
 // The "before" is treated as exclusive — the snapshot with
 // snapshot_time == before is NOT returned. This matches the
 // common usage where `before = newSnapshot.SnapshotTime`.
+//
+// Subquery form (vs the two-step count+MAX+Find pattern) avoids
+// the SQLite timezone round-trip issue where the parsed time's
+// string format didn't match the stored one exactly, causing
+// the Find to return 0 rows even when MAX was successful.
 func (s *DepthService) GetLatestBefore(ctx context.Context, tsCode string, before time.Time) ([]model.DepthSnapshot, error) {
 	tsCode = trimUpper(tsCode)
 	if tsCode == "" {
@@ -186,35 +170,23 @@ func (s *DepthService) GetLatestBefore(ctx context.Context, tsCode string, befor
 	if before.IsZero() {
 		return nil, ErrBadRequest
 	}
-	// Two-step (count + MAX) for SQLite/MySQL portability.
-	var count int64
-	if err := s.db.WithContext(ctx).
-		Model(&model.DepthSnapshot{}).
-		Where("ts_code = ? AND snapshot_time < ?", tsCode, before).
-		Count(&count).Error; err != nil {
-		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore:count: %v", err), ErrInternal)
-	}
-	if count == 0 {
-		return nil, Wrap(fmt.Sprintf("depth %s: no snapshot before %s", tsCode, before.Format("2006-01-02 15:04:05")), ErrNotFound)
-	}
-	var maxTimeStr string
-	if err := s.db.WithContext(ctx).
-		Model(&model.DepthSnapshot{}).
-		Where("ts_code = ? AND snapshot_time < ?", tsCode, before).
-		Select("MAX(snapshot_time)").
-		Scan(&maxTimeStr).Error; err != nil {
-		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore:max: %v", err), ErrInternal)
-	}
-	maxTime, err := parseSQLiteTime(maxTimeStr)
-	if err != nil {
-		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore:max-parse: %v", err), ErrInternal)
-	}
 	var rows []model.DepthSnapshot
-	if err := s.db.WithContext(ctx).
-		Where("ts_code = ? AND snapshot_time = ?", tsCode, maxTime).
-		Order("side asc, level asc").
-		Find(&rows).Error; err != nil {
-		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore:load: %v", err), ErrInternal)
+	err := s.db.WithContext(ctx).
+		Table("depth_snapshot AS d").
+		Select("d.*").
+		Where("d.ts_code = ?", tsCode).
+		Where("d.snapshot_time < ?", before).
+		Where("d.snapshot_time = (?)", s.db.Table("depth_snapshot").
+			Select("MAX(snapshot_time)").
+			Where("ts_code = ? AND snapshot_time < ?", tsCode, before),
+		).
+		Order("d.side asc, d.level asc").
+		Find(&rows).Error
+	if err != nil {
+		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore: %v", err), ErrInternal)
+	}
+	if len(rows) == 0 {
+		return nil, Wrap(fmt.Sprintf("depth %s: no snapshot before %s", tsCode, before.Format("2006-01-02 15:04:05")), ErrNotFound)
 	}
 	return rows, nil
 }
