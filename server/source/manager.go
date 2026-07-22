@@ -11,6 +11,21 @@ import (
 	"alphahunter/model"
 )
 
+// Compile-time check that *Manager satisfies the Source interface.
+// Without this, adding a new method to Source would silently leave
+// Manager with a missing method — callers like jobs/dispatch.go that
+// take a Source parameter would either fail to compile (if Manager
+// is passed directly) or, worse, fail at runtime when a job calls
+// src.NewMethod(...) on the manager and gets a nil method value.
+//
+// G18.7: this was added after discovering that
+// `DepthPollHot(svc, sig, primary, ...)` passed the primary
+// source (tencent, which doesn't implement FetchDepth) and the
+// dispatch silently hit the not-implemented branch every 10s
+// tick. Passing `deps.Mgr` (the manager) and verifying it
+// still satisfies Source is the safer pattern.
+var _ Source = (*Manager)(nil)
+
 // Manager holds a primary Source and an ordered list of fallback
 // Sources. Higher-level callers (service / jobs / api) only ever see
 // the Manager; they don't know which provider actually served them.
