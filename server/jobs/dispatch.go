@@ -26,6 +26,7 @@ type DispatchDeps struct {
 	AnalysisSvc *service.AnalysisService
 	NotifyMgr   *notify.Manager
 	ForecastSvc *service.ForecastService
+	ChipSvc     *service.ChipService
 }
 
 // knownJobNames enumerates every job the dispatcher knows how to
@@ -33,15 +34,16 @@ type DispatchDeps struct {
 // in this switch, (2) add its name here, (3) add an entry to
 // config.yaml so it shows up in the admin page by default.
 var knownJobNames = map[string]struct{}{
-	"stock_list_sync": {},
-	"kline_sync":      {},
-	"quote_sync":      {},
-	"index_list_sync": {},
-	"industry_sync":   {},
-	"financial_sync":  {},
-	"daily_analysis":  {},
-	"forecast_batch":  {},
-	"snapshot_daily":  {},
+	"stock_list_sync":      {},
+	"kline_sync":           {},
+	"quote_sync":           {},
+	"index_list_sync":      {},
+	"industry_sync":        {},
+	"financial_sync":       {},
+	"daily_analysis":       {},
+	"forecast_batch":       {},
+	"snapshot_daily":       {},
+	"chip_distribution_sync": {},
 }
 
 // KnownJobName reports whether the scheduler knows how to run a
@@ -125,6 +127,14 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		}
 		return RunWithLogging(deps.DB, name,
 			SnapshotDaily(global.AH_SNAPSHOT_SVC, global.AH_LOG), lock, lockTTL), true
+
+	case "chip_distribution_sync":
+		if deps.ChipSvc == nil {
+			global.AH_LOG.Warn("chip_distribution_sync: chipSvc nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			ChipDistributionSync(deps.ChipSvc, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	default:
 		return nil, false

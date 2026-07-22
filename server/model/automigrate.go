@@ -39,6 +39,8 @@ func MigrateAll(db *gorm.DB) error {
 		&TechAnalysisResult{}, &SignalPoint{},
 		// Backtest (G12.3)
 		&BacktestRun{}, &BacktestTrade{},
+		// Chip distribution (G16.1)
+		&ChipDistributionResult{},
 		// User domain (G7)
 		&User{}, &Watchlist{},
 		&Portfolio{}, &Position{}, &PositionTransaction{},

@@ -153,6 +153,17 @@ scheduler:
     - name: "forecast_batch"
       spec: "0 0 17 * * 1-5"
       enabled: false
+    # ---- Chip distribution (G16.3) ----
+    # Post-close cache warmer for the G16 chip-distribution histogram.
+    # Reads kline_daily (populated by kline_sync 15 min earlier) and
+    # writes one row per active stock into chip_distribution_results,
+    # so the G16.2 API endpoint can serve on-demand requests from
+    # cache instead of recomputing per call. Schedule: workday 16:45
+    # — same window as snapshot_daily, in the slot between kline_sync
+    # and the next-day open.
+    - name: "chip_distribution_sync"
+      spec: "0 45 16 * * 1-5"
+      enabled: true
     # ---- Portfolio snapshot (G7.7) ----
     # Daily point-in-time roll-up of every portfolio's market value /
     # cost basis / unrealized P&L. Drives the PortfolioView yield curve

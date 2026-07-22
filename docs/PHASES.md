@@ -422,6 +422,84 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G16.0 — chip distribution 核心算法包（✅ main `dbe0a99`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 短线 A 股分析缺筹码分布输入（K 线 + 技术指标有了，但"持有者成本结构"这块空白）。参考 go-stock 的 chip_distribution.go 思路，工程近似（K 线 + 换手率衰减 + 高斯核） |
+| 设计 | `server/indicator/chip.go` 纯函数 `CalculateChipDistribution(bars, bins) → *ChipDistribution`；输入是 indicator 包内的 `ChipBar` 值类型，**不依赖 model / DB / 网络**；输出含 `Current` / `AvgCost` / `ProfitRatio` / `Bins` |
+| 关键 commit | `dbe0a99` |
+| 关联文件 | `server/indicator/chip.go` `server/indicator/chip_test.go` |
+| 关键决策 | 算法 = 每日 `dist *= (1 - turnover)` 衰减 + 当日 vol 按 VWAP/(H+L+C)/3 中心高斯核落入 [low, high] 区间内的 bin；一字板 (low==high) 退化为单 bin 累加；turnover 截断到 0.98（防全 0 砍死历史筹码） |
+| 已知遗留 | benchmark 留 G16.x 优化阶段 |
+
+---
+
+## G16.1 — chip distribution 持久化（✅ main `ec829dd`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G16.0 算法每次重算，API 不能每次都跑；需要落库 + 缓存 |
+| 设计 | `chip_distribution_results` 表（ts_code + as_of + bins_json + 关键指标拆 decimal 列）；`ChipService` 提供 `Calculate` / `CalculateAndUpsert` / `GetLatest` / `GetOrCalculate`；`ChipBarInput` 做 `model.KlineDaily → indicator.ChipBar` 转换（百分比→小数单位转换在 service 层集中） |
+| 关键 commit | `ec829dd` |
+| 关联文件 | `server/model/chip.go` `server/model/automigrate.go` `server/service/chip_service.go` `server/service/chip_service_test.go` |
+| 关键决策 | upsert 走 exists-check + Insert/Update 而非 ON CONFLICT（省 unique index 迁移；多副本并发下竞态是 G16.7 TODO）；`fetchKlines` 子查询加 DISTINCT trade_date 防御 |
+| 已知遗留 | 多副本并发下 exists-check 路径有写竞态，**G16.7 升级为 unique index + ON CONFLICT** |
+
+---
+
+## G16.2 — chip distribution REST API（✅ main `249a9ad`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 前端 G16.4 chart 需要 HTTP 入口；read-through cache 模式 |
+| 设计 | `GET /api/v1/chip/:ts_code?days=&bins=`；handler 走 `parseOptionalInt` → `ChipService.GetOrCalculate`（cache miss 时实时算 + 写库）；响应含 `cached` 字段（true = 持久化命中，false = 新算）|
+| 关键 commit | `249a9ad` |
+| 关联文件 | `server/api/v1/chip.go` `server/api/v1/chip_test.go` `server/service/chip_service.go` `server/global/global.go` `server/initialize/chip_manager.go` `server/main.go` `server/router/router.go` |
+| 关键决策 | **不做 stale 检测**（G16.3 nightly job 每日刷一次，stale ≤ 1 session 可接受；G16.7 再升级）；`bins_json` 在 handler 层 unmarshal 成 `[]model.ChipBinRow`（service 保持纯持久化职责）；错误映射 ErrNotFound → 404 / ErrBadRequest → 400 / 其他 → 500 |
+| 已知遗留 | 跟 G16.1 一样，多副本并发 stale 检测留 G16.7 |
+
+---
+
+## G16.3 — chip distribution 周期 cache job（✅ main `a1cf971`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G16.2 端点默认 read-through cache miss 实时算——5400 只 A 股每次都跑很浪费；批跑一次缓存够 G16.2 端点全天用 |
+| 设计 | `jobs.ChipDistributionSync(svc, db, log)` 跑 `is_active=1` 全量 stock 列表，逐个 `CalculateAndUpsert`；sequential（同 `kline_sync` / `forecast_batch`，避免 DB 池争用）；`RunWithLogging` 包装写 `job_log` |
+| 关键 commit | `a1cf971` |
+| 关联文件 | `server/jobs/chip_distribution_sync.go` `server/jobs/chip_distribution_sync_test.go` `server/jobs/dispatch.go` `server/initialize/scheduler_manager.go` `server/main.go` `server/config.yaml` |
+| 关键决策 | 调度 `0 45 16 * * 1-5`（比 `kline_sync` 16:30 晚 15 分钟，等 K 线落库）；`service.ErrNotFound`（新上市无 K 线）视为 skip **不计 failed**；其他 error 计 failed 但不中断批；`DispatchDeps` 加 `ChipSvc` 字段；`knownJobNames` map 加 `chip_distribution_sync` |
+| 已知遗留 | 同 G16.1 多副本并发；**新发现**：`ResolveJobFunc` 顶部 `deps.Mgr == nil` 早 return 让任何"不直接用 mgr 的 service-only job"在 mgr nil 时都被挡（已记 GOTCHAS）|
+
+---
+
+## G16.4 — 前端筹码图（✅ main `3830f1d`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G16.1 ~ G16.3 后端有数据 + 端点，前端需要可视化 |
+| 设计 | ECharts bar 图：x 轴 = 价位，y 轴 = 占比（自动 % 格式化），dashed marker line 在 current price（用 `markLine` + `var(--up)` 红）；主题通过 `getComputedStyle` 读 G15 tokens 自动跟随 dark/light |
+| 关键 commit | `3830f1d` |
+| 关联文件 | `frontend/src/api/chip.ts` `frontend/src/components/ChipDistributionChart.vue` `frontend/src/views/StockDetailView.vue` `frontend/tests/chip.test.ts` `frontend/tests/stock-detail.test.ts` |
+| 关键决策 | 404 返 `null`（不 throw，UI 走"暂无筹码数据"空态），其他 error throw 给全局 http 拦截器；StockDetailView 接入用 `Promise.allSettled` 并发拉，**chip 失败不阻塞**其他数据，不 push warning（新上市无 chip 是常态）|
+| 已知遗留 | vue-echarts 在 jsdom 跑不动，stock-detail test stub ChipDistributionChart（不真测 ECharts）|
+
+---
+
+## G16.5 — 前端指标 cards + 筹码峰 Top10（✅ main `e4c0409`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G16.4 chart 旁边只有 2 个 inline 数字（avg_cost / profit_ratio），不够看——短线最关心"筹码集中度"和"筹码峰位置" |
+| 设计 | 2x2 指标 cards（90% 集中度区间 / 峰值价位 / 现价 vs 均价偏离 / 区间宽度）+ 筹码峰 Top10 列表（行级"高于/低于/接近现价"方向着色）；纯函数 helpers 在 `utils/chip.ts`（`topNBins` / `peakBin` / `concentrationBand` / `deviationFromAvgCost`）|
+| 关键 commit | `e4c0409` |
+| 关联文件 | `frontend/src/utils/chip.ts` `frontend/src/components/ChipMetricsPanel.vue` `frontend/src/views/StockDetailView.vue` `frontend/tests/chip-utils.test.ts` `frontend/tests/stock-detail.test.ts` |
+| 关键决策 | G16.4 inline metrics（avg_cost + profit_ratio）**保留**——最核心 2 数字紧贴 chart title；G16.5 是增量扩展不替换；`concentrationBand` 算法 = 最小连续区间覆盖 ≥ 90% chip mass（边界情况：最后 bin 累加时 `acc/total = 1.0` 也算满足）|
+| 已知遗留 | 移动端 < 480px 单列布局是未来 polish |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`

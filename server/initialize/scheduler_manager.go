@@ -43,6 +43,7 @@ func InitSchedulerConfigService(
 	analysisSvc *service.AnalysisService,
 	notifyMgr *notify.Manager,
 	forecastSvc *service.ForecastService,
+	chipSvc *service.ChipService,
 ) *service.SchedulerConfigService {
 	if db == nil {
 		global.AH_LOG.Warn("InitSchedulerConfigService: db nil, scheduler admin UI disabled")
@@ -55,6 +56,7 @@ func InitSchedulerConfigService(
 		AnalysisSvc: analysisSvc,
 		NotifyMgr:   notifyMgr,
 		ForecastSvc: forecastSvc,
+		ChipSvc:     chipSvc,
 	}
 
 	// Build the same distributed lock the live cron uses so the

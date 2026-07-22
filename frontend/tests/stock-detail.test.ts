@@ -18,6 +18,10 @@ vi.mock('@/api/market', () => ({
   fetchKLine: vi.fn(),
 }))
 
+vi.mock('@/api/chip', () => ({
+  fetchChipDistribution: vi.fn(),
+}))
+
 vi.mock('@/composables/useWebSocket', async () => {
   const { ref } = await import('vue')
   return {
@@ -39,12 +43,33 @@ vi.mock('@/components/KLineChart.vue', () => ({
   },
 }))
 
+// G16.4: chip chart uses vue-echarts which doesn't play well with
+// jsdom's missing canvas / resize-observer. Stub it like KLineChart.
+vi.mock('@/components/ChipDistributionChart.vue', () => ({
+  default: {
+    props: ['data', 'height'],
+    template: '<div data-test="chip-chart" />',
+  },
+}))
+
+// G16.5: ChipMetricsPanel is pure-Vue (no ECharts) so it could run
+// in jsdom, but the existing tests keep it stubbed for symmetry
+// with ChipDistributionChart — the panel is tested in its own file
+// (chip-utils.test.ts) via the pure helpers.
+vi.mock('@/components/ChipMetricsPanel.vue', () => ({
+  default: {
+    props: ['data'],
+    template: '<div data-test="chip-metrics" />',
+  },
+}))
+
 import {
   fetchKLine,
   fetchRealtime,
   fetchStockDetail,
   fetchStocks,
 } from '@/api/market'
+import { fetchChipDistribution } from '@/api/chip'
 import StockDetailView from '@/views/StockDetailView.vue'
 
 function mountView() {
@@ -105,6 +130,61 @@ describe('StockDetailView', () => {
     expect(wrapper.text()).toContain('岭南控股')
     expect(wrapper.text()).toContain('1 根')
     expect(wrapper.html()).toContain('实时行情加载失败')
+    wrapper.unmount()
+  })
+
+  // G16.4: chip distribution panel wiring. The chart component is
+  // stubbed (vue-echarts is heavy and useless in jsdom), so we only
+  // assert that the section + summary metrics render correctly when
+  // the chip API returns data.
+  it('renders the chip section with summary metrics when chip data is available', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+    vi.mocked(fetchChipDistribution).mockResolvedValue({
+      ts_code: '600519.SH',
+      as_of: '2026-07-17',
+      current_price: 1700.5,
+      avg_cost: 1650.0,
+      profit_ratio: 0.62,
+      min_price: 1500,
+      max_price: 1800,
+      days: 120,
+      bins_count: 80,
+      cached: true,
+      bins: [],
+    } as never)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.html()).toContain('data-test="chip-chart"')
+    expect(wrapper.text()).toContain('筹码分布')
+    expect(wrapper.text()).toContain('近 120 日')
+    expect(wrapper.text()).toContain('平均成本')
+    expect(wrapper.text()).toContain('1650.00')
+    expect(wrapper.text()).toContain('获利比例')
+    expect(wrapper.text()).toContain('62.0%')
+    expect(wrapper.html()).toContain('data-testid="chip-cached"')
+    wrapper.unmount()
+  })
+
+  it('omits chip summary when chip data is null (no kline / 404)', async () => {
+    mockedRoute.params = { code: '999999.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '999999.SH', name: 'X', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '999999.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+    vi.mocked(fetchChipDistribution).mockResolvedValue(null) // backend returned 404
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // The section header is always present; the summary metrics are
+    // gated on chipData so they should NOT be in the DOM.
+    expect(wrapper.text()).toContain('筹码分布')
+    expect(wrapper.text()).not.toContain('平均成本')
+    expect(wrapper.text()).not.toContain('获利比例')
     wrapper.unmount()
   })
 })

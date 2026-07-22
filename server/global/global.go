@@ -150,4 +150,11 @@ var (
 	// PortfolioView yield curve can be served as O(1) time-series reads
 	// instead of replaying transaction history on every chart render.
 	AH_SNAPSHOT_SVC *service.SnapshotService
+
+	// AH_CHIP_SVC is the chip-distribution service (Phase G16.2).
+	// Built in initialize/chip_manager.go. nil when db is not
+	// available; routes return 503 in that case. The service itself
+	// depends only on db (no LLM, no source manager) — it reads
+	// kline_daily and writes chip_distribution_results.
+	AH_CHIP_SVC *service.ChipService
 )

@@ -83,6 +83,11 @@ func main() {
 	initialize.InitTechAnalysisService()
 	// Backtest service (Phase G12.3). Depends on DB + MarketService.
 	initialize.InitBacktestService()
+	// Chip distribution service (Phase G16.2). Depends only on db;
+	// no source / LLM dependency. The G16.3 nightly job will write
+	// cached snapshots here; the G16.2 API endpoint reads them
+	// back via GetLatest (with on-demand CalculateAndUpsert fallback).
+	initialize.InitChipService()
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()
@@ -158,7 +163,7 @@ func main() {
 	// service skips the live re-registration step (applyToLiveScheduler
 	// is a no-op).
 	global.AH_SCHED_CFG_SVC = initialize.InitSchedulerConfigService(
-		sched, global.AH_DB, mgr, analysisSvc, global.AH_NOTIFY_MGR, global.AH_FORECAST_SVC,
+		sched, global.AH_DB, mgr, analysisSvc, global.AH_NOTIFY_MGR, global.AH_FORECAST_SVC, global.AH_CHIP_SVC,
 	)
 
 	// ---- start HTTP server ----
