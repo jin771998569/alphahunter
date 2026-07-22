@@ -44,6 +44,8 @@ var knownJobNames = map[string]struct{}{
 	"forecast_batch":       {},
 	"snapshot_daily":       {},
 	"chip_distribution_sync": {},
+	"top_list_sync":        {},
+	"zt_pool_sync":         {},
 }
 
 // KnownJobName reports whether the scheduler knows how to run a
@@ -135,6 +137,33 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		}
 		return RunWithLogging(deps.DB, name,
 			ChipDistributionSync(deps.ChipSvc, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "top_list_sync":
+		if global.AH_TOP_LIST_SVC == nil {
+			global.AH_LOG.Warn("top_list_sync: topListSvc nil, skipping registration")
+			return nil, false
+		}
+		if primary == nil {
+			// TopListSync needs a source; the dep mgr is set but
+			// its primary is missing. Surface as a warn rather
+			// than a silent skip.
+			global.AH_LOG.Warn("top_list_sync: source manager primary nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			TopListSync(global.AH_TOP_LIST_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "zt_pool_sync":
+		if global.AH_ZT_POOL_SVC == nil {
+			global.AH_LOG.Warn("zt_pool_sync: ztPoolSvc nil, skipping registration")
+			return nil, false
+		}
+		if primary == nil {
+			global.AH_LOG.Warn("zt_pool_sync: source manager primary nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			ZtPoolSync(global.AH_ZT_POOL_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	default:
 		return nil, false

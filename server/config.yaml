@@ -164,6 +164,17 @@ scheduler:
     - name: "chip_distribution_sync"
       spec: "0 45 16 * * 1-5"
       enabled: true
+    # ---- 短线快讯（G17.3）----
+    # top_list_sync 跟 chip_distribution_sync 同一窗口跑（盘后 16:45），
+    # eastmoney datacenter 当日 16:00 后发布。
+    - name: "top_list_sync"
+      spec: "0 45 16 * * 1-5"
+      enabled: true
+    # zt_pool_sync 跑在 17:00 — eastmoney push2his clist 涨停池
+    # 在 16:30 左右发布，比 datacenter 略晚。
+    - name: "zt_pool_sync"
+      spec: "0 0 17 * * 1-5"
+      enabled: true
     # ---- Portfolio snapshot (G7.7) ----
     # Daily point-in-time roll-up of every portfolio's market value /
     # cost basis / unrealized P&L. Drives the PortfolioView yield curve

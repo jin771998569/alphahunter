@@ -157,4 +157,15 @@ var (
 	// depends only on db (no LLM, no source manager) — it reads
 	// kline_daily and writes chip_distribution_results.
 	AH_CHIP_SVC *service.ChipService
+
+	// AH_TOP_LIST_SVC is the 龙虎榜 persistence layer (Phase G17.2b).
+	// Wired in main.go (no separate manager file — the
+	// constructor is small). nil when db is not available; the
+	// G17.3 nightly job falls back to skip-registration when the
+	// service is uninitialized.
+	AH_TOP_LIST_SVC *service.TopListService
+
+	// AH_ZT_POOL_SVC is the 涨停板 persistence layer (Phase G17.2b).
+	// Same wiring notes as AH_TOP_LIST_SVC.
+	AH_ZT_POOL_SVC *service.ZtPoolService
 )
