@@ -86,4 +86,19 @@ type Source interface {
 	// tradeDate. One row per (ts_code, trade_date), the closing state
 	// of the day — 开板回封 not preserved.
 	FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error)
+
+	// ---- G18: 盘口 (market depth) ----
+
+	// FetchDepth returns the current 5/10-level bid/ask ladder for
+	// ts_code. ~20 rows per call (2 side × 10 level). Implementations
+	// should call a single upstream endpoint per code (no batching
+	// since most公开源 are per-code only).
+	FetchDepth(ctx context.Context, tsCode string) ([]model.DepthSnapshot, error)
+
+	// FetchLargeOrder returns large-transaction flow records for
+	// tsCode, since the given cutoff. If since is zero, returns the
+	// upstream's default recent window (typically the last few
+	// minutes for realtime, the last day for daily). Volume in 手;
+	// amount in 元; tier / order_type come from upstream classification.
+	FetchLargeOrder(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
 }

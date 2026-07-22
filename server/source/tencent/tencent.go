@@ -73,3 +73,11 @@ func (s *Source) FetchTopList(context.Context, time.Time) ([]model.TopList, erro
 func (s *Source) FetchZtPool(context.Context, time.Time) ([]model.ZtPool, error) {
 	return nil, source.Wrap("FetchZtPool", source.ErrNotImplemented)
 }
+
+func (s *Source) FetchDepth(context.Context, string) ([]model.DepthSnapshot, error) {
+	return nil, source.Wrap("FetchDepth", source.ErrNotImplemented)
+}
+
+func (s *Source) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.Wrap("FetchLargeOrder", source.ErrNotImplemented)
+}

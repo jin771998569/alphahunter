@@ -60,6 +60,12 @@ func (m *indexMockSource) FetchTopList(_ context.Context, _ time.Time) ([]model.
 func (m *indexMockSource) FetchZtPool(_ context.Context, _ time.Time) ([]model.ZtPool, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *indexMockSource) FetchDepth(_ context.Context, _ string) ([]model.DepthSnapshot, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *indexMockSource) FetchLargeOrder(_ context.Context, _ string, _ time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- index_list_sync tests ----
 

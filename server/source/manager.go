@@ -266,3 +266,19 @@ func (m *Manager) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model
 			return s.FetchZtPool(ctx, tradeDate)
 		})
 }
+
+// FetchDepth forwards to Source.FetchDepth with fallback (G18.1).
+func (m *Manager) FetchDepth(ctx context.Context, tsCode string) ([]model.DepthSnapshot, error) {
+	return trySources(ctx, "FetchDepth", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.DepthSnapshot, error) {
+			return s.FetchDepth(ctx, tsCode)
+		})
+}
+
+// FetchLargeOrder forwards to Source.FetchLargeOrder with fallback (G18.1).
+func (m *Manager) FetchLargeOrder(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
+	return trySources(ctx, "FetchLargeOrder", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.LargeOrder, error) {
+			return s.FetchLargeOrder(ctx, tsCode, since)
+		})
+}

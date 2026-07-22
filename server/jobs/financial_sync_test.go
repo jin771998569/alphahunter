@@ -140,6 +140,12 @@ func (m *financialMockSource) FetchTopList(context.Context, time.Time) ([]model.
 func (m *financialMockSource) FetchZtPool(context.Context, time.Time) ([]model.ZtPool, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *financialMockSource) FetchDepth(context.Context, string) ([]model.DepthSnapshot, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *financialMockSource) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 func (m *financialMockSource) wasCalled(code, period, kind string) bool {
 	want := code + "/" + period + "/" + kind

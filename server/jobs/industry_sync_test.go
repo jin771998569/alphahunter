@@ -60,6 +60,12 @@ func (m *industryMockSource) FetchTopList(_ context.Context, _ time.Time) ([]mod
 func (m *industryMockSource) FetchZtPool(_ context.Context, _ time.Time) ([]model.ZtPool, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *industryMockSource) FetchDepth(_ context.Context, _ string) ([]model.DepthSnapshot, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *industryMockSource) FetchLargeOrder(_ context.Context, _ string, _ time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- industry_sync tests ----
 

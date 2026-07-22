@@ -96,3 +96,17 @@ func (s *Source) FetchTopList(ctx context.Context, tradeDate time.Time) ([]model
 func (s *Source) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
 	return nil, source.Wrap("FetchZtPool", source.ErrNotImplemented)
 }
+
+// FetchDepth is not implemented in the Go tushare client. akshare
+// (eastmoney's stock_bid_ask_em endpoint) is the primary source
+// for Level-2 / 十档 depth snapshots.
+func (s *Source) FetchDepth(ctx context.Context, tsCode string) ([]model.DepthSnapshot, error) {
+	return nil, source.Wrap("FetchDepth", source.ErrNotImplemented)
+}
+
+// FetchLargeOrder is not implemented in the Go tushare client.
+// eastmoney 主力资金流 / 腾讯大单 (akshare wrappers) are the
+// primary source.
+func (s *Source) FetchLargeOrder(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
+	return nil, source.Wrap("FetchLargeOrder", source.ErrNotImplemented)
+}

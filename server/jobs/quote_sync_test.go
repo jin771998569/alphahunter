@@ -61,6 +61,12 @@ func (m *quoteMockSource) FetchTopList(_ context.Context, _ time.Time) ([]model.
 func (m *quoteMockSource) FetchZtPool(_ context.Context, _ time.Time) ([]model.ZtPool, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *quoteMockSource) FetchDepth(_ context.Context, _ string) ([]model.DepthSnapshot, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *quoteMockSource) FetchLargeOrder(_ context.Context, _ string, _ time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- quote_sync tests ----
 

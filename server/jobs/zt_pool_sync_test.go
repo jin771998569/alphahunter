@@ -60,6 +60,12 @@ func (f *fakeZtPoolSource) FetchTopList(context.Context, time.Time) ([]model.Top
 func (f *fakeZtPoolSource) FetchZtPool(_ context.Context, _ time.Time) ([]model.ZtPool, error) {
 	return f.rows, f.err
 }
+func (f *fakeZtPoolSource) FetchDepth(context.Context, string) ([]model.DepthSnapshot, error) {
+	return nil, source.ErrNotImplemented
+}
+func (f *fakeZtPoolSource) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 var _ source.Source = (*fakeZtPoolSource)(nil)
 
