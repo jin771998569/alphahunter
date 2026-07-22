@@ -168,6 +168,57 @@ func (s *DepthService) GetHistory(ctx context.Context, tsCode string, since time
 	return rows, nil
 }
 
+// GetLatestBefore returns the most recent snapshot for tsCode
+// with snapshot_time strictly before `before`. Used by the
+// G18.3 hot poller to compute cancel signals: after inserting
+// the new snapshot, the poller queries the previous snapshot
+// to feed ComputeSignals. Returns ErrNotFound when no prior
+// snapshot exists (e.g. the first poll for a code).
+//
+// The "before" is treated as exclusive — the snapshot with
+// snapshot_time == before is NOT returned. This matches the
+// common usage where `before = newSnapshot.SnapshotTime`.
+func (s *DepthService) GetLatestBefore(ctx context.Context, tsCode string, before time.Time) ([]model.DepthSnapshot, error) {
+	tsCode = trimUpper(tsCode)
+	if tsCode == "" {
+		return nil, ErrBadRequest
+	}
+	if before.IsZero() {
+		return nil, ErrBadRequest
+	}
+	// Two-step (count + MAX) for SQLite/MySQL portability.
+	var count int64
+	if err := s.db.WithContext(ctx).
+		Model(&model.DepthSnapshot{}).
+		Where("ts_code = ? AND snapshot_time < ?", tsCode, before).
+		Count(&count).Error; err != nil {
+		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore:count: %v", err), ErrInternal)
+	}
+	if count == 0 {
+		return nil, Wrap(fmt.Sprintf("depth %s: no snapshot before %s", tsCode, before.Format("2006-01-02 15:04:05")), ErrNotFound)
+	}
+	var maxTimeStr string
+	if err := s.db.WithContext(ctx).
+		Model(&model.DepthSnapshot{}).
+		Where("ts_code = ? AND snapshot_time < ?", tsCode, before).
+		Select("MAX(snapshot_time)").
+		Scan(&maxTimeStr).Error; err != nil {
+		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore:max: %v", err), ErrInternal)
+	}
+	maxTime, err := parseSQLiteTime(maxTimeStr)
+	if err != nil {
+		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore:max-parse: %v", err), ErrInternal)
+	}
+	var rows []model.DepthSnapshot
+	if err := s.db.WithContext(ctx).
+		Where("ts_code = ? AND snapshot_time = ?", tsCode, maxTime).
+		Order("side asc, level asc").
+		Find(&rows).Error; err != nil {
+		return nil, Wrap(fmt.Sprintf("Depth.GetLatestBefore:load: %v", err), ErrInternal)
+	}
+	return rows, nil
+}
+
 // DeleteOlderThan removes snapshots with snapshot_time strictly
 // before the cutoff. The G18.3 housekeeping job calls this
 // periodically (e.g. hourly) to enforce the 1h hot-window

@@ -175,6 +175,30 @@ scheduler:
     - name: "zt_pool_sync"
       spec: "0 0 17 * * 1-5"
       enabled: true
+    # ---- 盘口 + 大单（G18.3）----
+    # Two-tier polling: hot tier at 10s tick (watchlist +
+    # config hot codes; computes cancel signals), cold tier
+    # at 5min tick (all is_active=1 stocks minus hot set).
+    # Eastmoney 限速 ~30 req/s; 5400 codes / 5min ≈ 18 req/s
+    # stays safely under that ceiling. Production with
+    # multi-replica should set `skip_if_still_running: true`
+    # via the scheduler admin UI so cron + manual trigger
+    # never overlap.
+    - name: "depth_poll_hot"
+      spec: "*/10 * * * * *"
+      enabled: false  # 默认关 — dev 手动开 + 自选股非空
+    - name: "depth_poll_cold"
+      spec: "0 */5 * * * *"
+      enabled: false  # 默认关 — 全市场 5min 一轮
+    - name: "large_order_poll_hot"
+      spec: "*/10 * * * * *"
+      enabled: false
+    - name: "large_order_poll_cold"
+      spec: "0 */5 * * * *"
+      enabled: false
+    - name: "pankou_housekeep"
+      spec: "0 0 * * * *"  # 每整点一次（1h tick）
+      enabled: false
     # ---- Portfolio snapshot (G7.7) ----
     # Daily point-in-time roll-up of every portfolio's market value /
     # cost basis / unrealized P&L. Drives the PortfolioView yield curve
