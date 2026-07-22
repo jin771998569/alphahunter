@@ -33,8 +33,8 @@ type ChipBinRow struct {
 // phase: rows with the old days value can be recomputed on demand).
 type ChipDistributionResult struct {
 	ID           uint64             `gorm:"column:id;primaryKey;autoIncrement"                       json:"id"`
-	TSCode       string             `gorm:"column:ts_code;size:16;not null;index:idx_cdr_code_asof,priority:1" json:"ts_code"`
-	AsOf         time.Time          `gorm:"column:as_of;type:date;not null;index:idx_cdr_code_asof,priority:2" json:"as_of"`
+	TSCode       string             `gorm:"column:ts_code;size:16;not null;uniqueIndex:uk_cdr_code_asof,priority:1" json:"ts_code"`
+	AsOf         time.Time          `gorm:"column:as_of;type:date;not null;uniqueIndex:uk_cdr_code_asof,priority:2" json:"as_of"`
 	Days         int                `gorm:"column:days;not null;default:120"                       json:"days"`
 	Bins         int                `gorm:"column:bins;not null;default:80"                        json:"bins"`
 	CurrentPrice decimal.NullDecimal `gorm:"column:current_price;type:decimal(12,4)"                json:"current_price,omitempty"`

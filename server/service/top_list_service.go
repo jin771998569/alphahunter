@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"alphahunter/model"
 	"alphahunter/source"
@@ -71,28 +71,42 @@ func (s *TopListService) SyncDaily(ctx context.Context, tradeDate time.Time, row
 }
 
 // upsertOne inserts the row, or updates the existing one if the
-// natural key matches. The natural key uses COALESCE to handle
-// the NULL-actor case (G17.1's data path leaves net_buy_actor
-// null; G17.x's detail endpoint will start populating it).
+// natural key matches. G16.7: replaced the exists-check
+// pattern with a single `clause.OnConflict` upsert so the
+// write is atomic at the DB layer. Multi-replica concurrent
+// inserts of the same (ts_code, trade_date, net_buy_actor)
+// are now safe — the unique index `uk_tl_code_date_actor`
+// serialises them and the loser gets updated in place.
+//
+// NetBuyActor is a plain `string` (not sql.NullString) per the
+// G16.7 schema change — empty string is the canonical "no
+// actor info" marker, which makes the unique index work in
+// MySQL (NULL is treated as distinct and would break upsert).
 func (s *TopListService) upsertOne(ctx context.Context, row *model.TopList) error {
-	actor := ""
-	if row.NetBuyActor.Valid {
-		actor = row.NetBuyActor.String
-	}
-	var existing model.TopList
-	err := s.db.WithContext(ctx).
-		Where("ts_code = ? AND trade_date = ? AND COALESCE(net_buy_actor, '') = ?",
-			row.TSCode, row.TradeDate, actor).
-		First(&existing).Error
-	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		return s.db.WithContext(ctx).Create(row).Error
-	case err != nil:
-		return err
-	}
-	row.ID = existing.ID
-	row.CreatedAt = existing.CreatedAt
-	return s.db.WithContext(ctx).Save(row).Error
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "ts_code"},
+			{Name: "trade_date"},
+			{Name: "net_buy_actor"},
+		},
+		DoUpdates: clause.Assignments(map[string]any{
+			"name":           row.Name,
+			"close":          row.Close,
+			"pct_change":     row.PctChange,
+			"turnover_rate":  row.TurnoverRate,
+			"amount":         row.Amount,
+			"l_sell":         row.LSell,
+			"l_buy":          row.LBuy,
+			"l_amount":       row.LAmount,
+			"net_amount":     row.NetAmount,
+			"net_rate":       row.NetRate,
+			"amount_rate":    row.AmountRate,
+			"float_values":   row.FloatValues,
+			"reason":         row.Reason,
+			"net_sell_actor": row.NetSellActor,
+			"updated_at":     time.Now(),
+		}),
+	}).Create(row).Error
 }
 
 // GetByDate returns every top_list row for tradeDate, ordered by

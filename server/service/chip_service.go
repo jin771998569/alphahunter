@@ -10,6 +10,7 @@ import (
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"alphahunter/indicator"
 	"alphahunter/model"
@@ -333,25 +334,31 @@ func buildRow(req ChipRequest, asOf time.Time, dist *indicator.ChipDistribution)
 // (the idx_cdr_code_asof index is on (ts_code, as_of) but not unique
 // — it's a composite btree for the "latest for this code" query).
 //
-// Strategy: do an explicit "exists?" check, then Update or Insert.
-// Simple, correct on every DB, and avoids the (ts_code, as_of) unique
-// migration in this phase. If contention becomes a problem in
-// multi-replica G14.2 deployments, the right fix is a unique index
-// + ON CONFLICT — that's tracked for G16.7 (TODO, see commit body).
+// Strategy: single `clause.OnConflict` upsert at the DB layer.
+// Replaces the previous exists-check + Insert/Update pattern
+// (G16.7) so multi-replica concurrent writes are safe — the
+// unique index `uk_cdr_code_asof` serialises them and the
+// loser gets updated in place. See docs/GOTCHAS.md
+// "G16 筹码：多副本并发下 `CalculateAndUpsert` 存在写竞态"
+// for the prior bug and the migration history.
 func (s *ChipService) upsert(ctx context.Context, row *model.ChipDistributionResult) error {
-	var existing model.ChipDistributionResult
-	err := s.db.WithContext(ctx).
-		Where("ts_code = ? AND as_of = ?", row.TSCode, row.AsOf).
-		First(&existing).Error
-	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		return s.db.WithContext(ctx).Create(row).Error
-	case err != nil:
-		return err
-	}
-	row.ID = existing.ID
-	row.CreatedAt = existing.CreatedAt
-	return s.db.WithContext(ctx).Save(row).Error
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "ts_code"},
+			{Name: "as_of"},
+		},
+		DoUpdates: clause.Assignments(map[string]any{
+			"days":          row.Days,
+			"bins":          row.Bins,
+			"current_price": row.CurrentPrice,
+			"avg_cost":      row.AvgCost,
+			"profit_ratio":  row.ProfitRatio,
+			"min_price":     row.MinPrice,
+			"max_price":     row.MaxPrice,
+			"bins_json":     row.BinsJSON,
+			"updated_at":    time.Now(),
+		}),
+	}).Create(row).Error
 }
 
 // trimUpper trims whitespace and uppercases a stock code so callers

@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"alphahunter/model"
 )
@@ -49,19 +50,30 @@ func NewDepthService(db *gorm.DB, log *zap.Logger) *DepthService {
 // 2 side × 10 level). Empty input is a no-op (caller's
 // job_log records 0 rows for the run).
 //
-// In a future G18.x, this becomes `INSERT ... ON CONFLICT
-// (ts_code, snapshot_time, side, level) DO NOTHING` once the
-// unique index lands (G16.7-style upgrade). For now plain
-// CreateInBatches keeps the write path simple.
+// G16.7 schema change: added the unique index
+// `uk_ds_code_time_side_level` on (ts_code, snapshot_time,
+// side, level). InsertBatch now uses `clause.OnConflict{
+// DoNothing: true }` so a duplicate-snapshot poll (e.g. a
+// manual re-run of the poller that re-fetches the same
+// snapshot_time tuple) is a no-op rather than an error. The
+// "no overwrite" semantic matters for depth: a later
+// snapshot in the same second should never overwrite an
+// earlier one (the later poll would have a new snapshot_time
+// anyway, so the upsert pattern doesn't apply).
 func (s *DepthService) InsertBatch(ctx context.Context, rows []model.DepthSnapshot) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	// CreateInBatches with a chunk size of 200 keeps SQLite
-	// happy (parameter limit) and keeps the MySQL transaction
-	// size manageable. 200 × 20 columns is well under any
-	// practical limit.
-	if err := s.db.WithContext(ctx).CreateInBatches(rows, 200).Error; err != nil {
+	// CreateInBatches with chunk size 200 keeps SQLite happy
+	// (parameter limit) and MySQL transaction size manageable.
+	// 200 × 20 columns is well under any practical limit. The
+	// DoNothing clause turns unique-index conflicts into silent
+	// skips — a re-poll that re-fetches an existing
+	// (ts_code, snapshot_time, side, level) tuple is a no-op
+	// rather than a write error.
+	if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		DoNothing: true,
+	}).CreateInBatches(rows, 200).Error; err != nil {
 		return Wrap(fmt.Sprintf("Depth.InsertBatch: %d rows: %v", len(rows), err), ErrInternal)
 	}
 	s.log.Debug("depth snapshot inserted",

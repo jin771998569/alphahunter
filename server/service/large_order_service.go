@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"alphahunter/model"
 )
@@ -63,25 +63,30 @@ func (s *LargeOrderService) SyncDaily(ctx context.Context, tradeDate time.Time, 
 }
 
 // upsertOne inserts the row, or updates the existing one if
-// the natural key (ts_code, trade_time, tier) matches. This
-// keeps a re-poll of the same day idempotent at the row level
-// — a new poll with a corrected amount will overwrite, not
-// duplicate.
+// the natural key (ts_code, trade_time, tier) matches. G16.7:
+// replaced the exists-check pattern with a single
+// `clause.OnConflict` upsert so the write is atomic at the
+// DB layer. Multi-replica concurrent writes are now safe —
+// the unique index `uk_lo_code_time_tier` serialises them
+// and the loser gets updated in place. This keeps a re-poll
+// of the same day idempotent at the row level — a new poll
+// with a corrected amount will overwrite, not duplicate.
 func (s *LargeOrderService) upsertOne(ctx context.Context, row *model.LargeOrder) error {
-	var existing model.LargeOrder
-	err := s.db.WithContext(ctx).
-		Where("ts_code = ? AND trade_time = ? AND tier = ?",
-			row.TSCode, row.TradeTime, row.Tier).
-		First(&existing).Error
-	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		return s.db.WithContext(ctx).Create(row).Error
-	case err != nil:
-		return err
-	}
-	row.ID = existing.ID
-	row.CreatedAt = existing.CreatedAt
-	return s.db.WithContext(ctx).Save(row).Error
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "ts_code"},
+			{Name: "trade_time"},
+			{Name: "tier"},
+		},
+		DoUpdates: clause.Assignments(map[string]any{
+			"side":       row.Side,
+			"price":      row.Price,
+			"volume":     row.Volume,
+			"amount":     row.Amount,
+			"order_type": row.OrderType,
+			"updated_at": time.Now(),
+		}),
+	}).Create(row).Error
 }
 
 // GetByCode returns the most recent `days` daily snapshots for
