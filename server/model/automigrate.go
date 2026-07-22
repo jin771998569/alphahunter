@@ -41,6 +41,8 @@ func MigrateAll(db *gorm.DB) error {
 		&BacktestRun{}, &BacktestTrade{},
 		// Chip distribution (G16.1)
 		&ChipDistributionResult{},
+		// Top-list & limit-up pool (G17.0)
+		&TopList{}, &ZtPool{},
 		// User domain (G7)
 		&User{}, &Watchlist{},
 		&Portfolio{}, &Position{}, &PositionTransaction{},
