@@ -14,7 +14,7 @@ import (
 
 // registerAllFromDB reads every scheduler_jobs row and registers
 // the live cron entry for each enabled job. Called once at boot
-// after seedSchedulerJobsIfEmpty — so the live cron always
+// after seedSchedulerJobs — so the live cron always
 // reflects whatever is in the DB at the moment the process
 // starts.
 //

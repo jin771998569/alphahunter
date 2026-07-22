@@ -24,21 +24,43 @@ var legacyFinancialSpecs = []string{
 	"0 0 0 1 1,4,7,10 *",
 }
 
-// seedSchedulerJobsIfEmpty copies the yaml's scheduler.jobs[] into
-// scheduler_jobs the first time the app boots against an empty DB.
-// Subsequent boots no-op (so user-edited specs in the admin UI
-// aren't blown away on restart).
+// seedSchedulerJobs copies the yaml's scheduler.jobs[] into
+// scheduler_jobs on every boot. ON CONFLICT DO NOTHING means
+// pre-existing rows (with user-edited specs / enabled flags from
+// the admin UI) are preserved untouched — only NEW yaml entries
+// (i.e. jobs added in a recent phase that the DB hasn't seen
+// yet) get inserted.
+//
+// G18.8 fix: the previous version only seeded when the table
+// was completely empty (`if count > 0 { return nil }`). This
+// meant any job added to config.yaml in a phase AFTER the
+// initial boot would never be inserted into scheduler_jobs
+// — the scheduler would just silently never register it.
+// G18 itself hit this: 5 G18 jobs (depth_poll_hot/cold,
+// large_order_poll_hot/cold, pankou_housekeep) were in
+// config.yaml from G18.3 onward but never appeared in
+// scheduler_jobs, so the hot tier 10s tick never fired
+// during dev verification (we had to hand-INSERT the rows
+// to get the jobs running). With this fix, adding a new
+// job to config.yaml in any future phase will auto-seed it
+// on the next boot without operator action.
+//
+// Operator-UI changes are NOT blown away: ON CONFLICT
+// DO NOTHING skips rows that already exist. If a future
+// phase needs to change a spec, it must be done via the
+// admin UI (or a one-shot migration UPDATE, like the
+// quote_sync / financial_sync repairs below).
 //
 // 5-field specs from yaml are auto-promoted to 6-field by
 // prepending "0 " — so the scheduler (which uses WithSeconds())
-// gets a valid spec and second=0 (i.e. fire on the minute boundary,
-// never per-second). This is the fix for the legacy bug where
-// quote_sync's `* * 9-15 * * 1-5` ran every second during trading
-// hours instead of every minute.
+// gets a valid spec and second=0 (i.e. fire on the minute
+// boundary, never per-second). This is the fix for the legacy
+// bug where quote_sync's `* * 9-15 * * 1-5` ran every second
+// during trading hours instead of every minute.
 //
 // Each seeded row is also flagged so the migration is auditable:
 // the description field starts with "[seeded from yaml] ".
-func seedSchedulerJobsIfEmpty(db *gorm.DB, yamlJobs []config.SchedulerJob, tz *time.Location) error {
+func seedSchedulerJobs(db *gorm.DB, yamlJobs []config.SchedulerJob, tz *time.Location) error {
 	if db == nil {
 		return nil
 	}
@@ -57,16 +79,6 @@ func seedSchedulerJobsIfEmpty(db *gorm.DB, yamlJobs []config.SchedulerJob, tz *t
 		Where("name = ? AND spec IN ?", "financial_sync", legacyFinancialSpecs).
 		Update("spec", financialDisclosureSpec).Error; err != nil {
 		return err
-	}
-	var count int64
-	if err := db.Model(&model.SchedulerJob{}).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		global.AH_LOG.Debug("scheduler_jobs already populated; skipping seed",
-			zap.Int64("rows", count),
-		)
-		return nil
 	}
 
 	rows := make([]model.SchedulerJob, 0, len(yamlJobs))
@@ -89,12 +101,15 @@ func seedSchedulerJobsIfEmpty(db *gorm.DB, yamlJobs []config.SchedulerJob, tz *t
 	if len(rows) == 0 {
 		return nil
 	}
-	// Use ON CONFLICT DO NOTHING so re-runs (e.g. concurrent
-	// boots of two pods) don't error. Name is the unique index.
+	// ON CONFLICT DO NOTHING: pre-existing rows (likely with
+	// admin-UI-edited specs / enabled flags) are preserved;
+	// only truly-new yaml entries get inserted. Safe under
+	// concurrent multi-pod boots because the unique index
+	// serializes the insert path.
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error; err != nil {
 		return err
 	}
-	global.AH_LOG.Info("scheduler_jobs seeded from yaml",
+	global.AH_LOG.Info("scheduler_jobs seeded from yaml (upsert)",
 		zap.Int("rows", len(rows)),
 	)
 	return nil

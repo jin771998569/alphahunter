@@ -10,6 +10,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"alphahunter/global"
 	"alphahunter/model"
 	"alphahunter/service"
 	"alphahunter/source"
@@ -252,6 +253,90 @@ func TestHotCodes_DistinctAcrossUsers(t *testing.T) {
 	if len(codes) != 2 {
 		t.Errorf("codes = %v, want 2 distinct (DISTINCT ts_code across users)", codes)
 	}
+}
+
+// TestHotCodes_ConfigDrivenFallback — G18.8 fix: hotCodes must
+// also read global.AH_CONFIG.Depth.HotCodes. Operators who
+// haven't populated the watchlist table yet (fresh deploy,
+// no admin UI access) need a way to declare hot codes
+// purely from config — this test guards that path.
+//
+// Three sub-cases:
+//   (a) watchlist empty + config empty → empty list
+//   (b) watchlist empty + config populated → config entries
+//   (c) watchlist + config both populated → union, deduped
+//
+// Saves and restores global.AH_CONFIG.Depth.HotCodes so the
+// test doesn't pollute the global config for sibling tests.
+func TestHotCodes_ConfigDrivenFallback(t *testing.T) {
+	// Save + restore around each sub-test so the test
+	// sequence doesn't matter.
+	saved := global.AH_CONFIG.Depth.HotCodes
+	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
+
+	t.Run("both_empty", func(t *testing.T) {
+		db := depthPollTestDB(t)
+		global.AH_CONFIG.Depth.HotCodes = nil
+		codes, err := hotCodes(db)
+		if err != nil {
+			t.Fatalf("hotCodes: %v", err)
+		}
+		if len(codes) != 0 {
+			t.Errorf("codes = %v, want 0 (both empty)", codes)
+		}
+	})
+
+	t.Run("config_only", func(t *testing.T) {
+		db := depthPollTestDB(t)
+		global.AH_CONFIG.Depth.HotCodes = []string{"600519.SH", "000001.SZ"}
+		codes, err := hotCodes(db)
+		if err != nil {
+			t.Fatalf("hotCodes: %v", err)
+		}
+		if len(codes) != 2 {
+			t.Errorf("codes = %v, want 2 (config-only)", codes)
+		}
+	})
+
+	t.Run("watchlist_plus_config_union_dedup", func(t *testing.T) {
+		db := depthPollTestDB(t)
+		seedWatchlist(t, db, 1, "600519.SH")
+		seedWatchlist(t, db, 1, "000001.SZ")
+		// 600519.SH appears in both — should dedupe to 1
+		global.AH_CONFIG.Depth.HotCodes = []string{"600519.SH", "601318.SH"}
+		codes, err := hotCodes(db)
+		if err != nil {
+			t.Fatalf("hotCodes: %v", err)
+		}
+		if len(codes) != 3 {
+			t.Errorf("codes = %v, want 3 (union of 2 watchlist + 1 config-only entry, 600519 deduped)", codes)
+		}
+		// verify the dedup actually happened
+		count600519 := 0
+		for _, c := range codes {
+			if c == "600519.SH" {
+				count600519++
+			}
+		}
+		if count600519 != 1 {
+			t.Errorf("600519.SH appears %d times, want 1 (deduped)", count600519)
+		}
+	})
+
+	t.Run("config_with_whitespace_and_blanks", func(t *testing.T) {
+		db := depthPollTestDB(t)
+		// Config might have trailing commas / spaces if the
+		// operator hand-edited yaml. hotCodes should be
+		// robust to that and not include "" entries.
+		global.AH_CONFIG.Depth.HotCodes = []string{" 600519.SH ", "", "  ", "000001.SZ"}
+		codes, err := hotCodes(db)
+		if err != nil {
+			t.Fatalf("hotCodes: %v", err)
+		}
+		if len(codes) != 2 {
+			t.Errorf("codes = %v, want 2 (whitespace trimmed, blanks skipped)", codes)
+		}
+	})
 }
 
 func TestActiveCodes_ExcludesHotSet(t *testing.T) {

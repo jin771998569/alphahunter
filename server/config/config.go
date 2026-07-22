@@ -131,6 +131,25 @@ type DailyAnalysis struct {
 	Stocks string `mapstructure:"stocks"`
 }
 
+// Depth block (Phase G18.8). Configures the G18 盘口 (market
+// depth) polling tier.
+//
+// HotCodes is a static list of ts_codes that the hot tier
+// (depth_poll_hot + large_order_poll_hot) treats as "always
+// watch" in addition to whatever's in the per-user watchlist
+// table. Useful for setting up a small set of large-cap blue
+// chips (e.g. 600519.SH, 000001.SZ) that you want polled at
+// the 10s tick rate even before the admin UI has been used
+// to populate user watchlists.
+//
+// Empty list = hot tier is purely watchlist-driven (G18.0~G18.7
+// behavior). HotCodes is unioned with the watchlist, not a
+// replacement — having both populated is fine and gives the
+// poller a wider net of "things to watch at 10s tick".
+type Depth struct {
+	HotCodes []string `mapstructure:"hot_codes"`
+}
+
 // WS block (Phase G13.2). Tunes the WebSocket market-data hub.
 //
 // Hub is built unconditionally at boot when WS.Enabled is true (no
@@ -230,4 +249,5 @@ type Config struct {
 	WS            WS            `mapstructure:"ws"`
 	Forecast      Forecast      `mapstructure:"forecast"`
 	Metrics       Metrics       `mapstructure:"metrics"`
+	Depth         Depth         `mapstructure:"depth"`
 }
