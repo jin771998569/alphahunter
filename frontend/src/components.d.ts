@@ -7,6 +7,7 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    AIPickBadge: typeof import('./components/AIPickBadge.vue')['default']
     CancelSignalBadge: typeof import('./components/CancelSignalBadge.vue')['default']
     ChipDistributionChart: typeof import('./components/ChipDistributionChart.vue')['default']
     ChipMetricsPanel: typeof import('./components/ChipMetricsPanel.vue')['default']

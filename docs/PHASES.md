@@ -747,6 +747,19 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G19.4 — StockDetail AI 选股 verdict badge（✅ branch `g19.4-stockdetail-pick` `befaef7`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G19.5 docs 明确把 StockDetail 集成跳过了，留作 follow-up。G19.4 补上：用户打开任意股票详情，能直接看到这条股的最新 AI 判定 + "立即生成" / "再生成" 按钮 — 不必跳到 dashboard |
+| 设计 | 新组件 `AIPickBadge.vue`（~150 行）作为 1 个 compact 卡片：action badge（红/绿/灰/默认对应 buy/sell/hold/unknown）+ 4-decimal 置信度 + 模型/provider + 生成时间 + reason + 再生成按钮。空态有 "立即生成" 按钮。prop API 是 `tsCode + data`，emit `'refresh'` 让父组件重新 fetch。StockDetailView 在 盘口 3-cell grid 之后加 1 个 full-width section（4-cell 会在 1024px 断点挤，改成单独 section 更干净）|
+| 关键 commit | `befaef7` |
+| 关联文件 | `frontend/src/components/AIPickBadge.vue` + StockDetailView 修改（import + ref + watch clear + Promise.allSettled 8 calls + 新 section）+ stock-detail.test.ts 加 `@/api/ai_pick` mock（否则测试会走真实网络）|
+| 关键决策 | **action→color mapping 跟 AIPickView 一致**（红=buy, 绿=sell, 灰=hold, 默认=unknown）— 同一份 rule，避免 dashboard 和 StockDetail 颜色不一致。**Empty state 也带"立即生成"按钮** — 让用户不跳 dashboard 也能 trigger。**"再生成" 触发 `emit('refresh')`** 让父组件重新 `loadSnapshot()`，而不是在 badge 内自己 fetch — 保持 fetch 逻辑一处 |
+| 已知遗留 | 无 — 完整闭环：G19.3 cron → G19.1 REST → G19.4 badge，"再生成" → G19.0 service → DB → G19.3 next-day cron 看到 |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`
