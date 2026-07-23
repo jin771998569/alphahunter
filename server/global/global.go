@@ -202,4 +202,11 @@ var (
 	// unavailable; the G20.2 cron 503s in that case (the
 	// scheduler skips registration when nil, see dispatch.go).
 	AH_AUTO_TRADE_SVC *service.AutoTradeService
+
+	// AH_PAPER_TRADE_SVC is the G20.3a read-only analytics
+	// layer powering the /paper-trade dashboard. Depends on
+	// db + PortfolioService. nil when db unavailable; the
+	// /paper-trade/* routes are skipped in that case (see
+	// router/router.go).
+	AH_PAPER_TRADE_SVC *service.PaperTradeService
 )
