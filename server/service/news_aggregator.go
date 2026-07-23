@@ -138,6 +138,34 @@ func scoreSentiment(text string) string {
 	}
 }
 
-// ScoreSentimentForTest exposes scoreSentiment to the test package
-// without making the production API wider.
-func ScoreSentimentForTest(text string) string { return scoreSentiment(text) }
+// ScoreSentiment exposes the G10.6 word-list scorer for
+// reuse by the G21.2 news_sync job (and any future
+// caller that needs sentiment without going through the
+// full aggregator flow). Same signature as the internal
+// scoreSentiment; the public name avoids the awkward
+// "ForTest" suffix for production callers.
+//
+// The old ScoreSentimentForTest alias is kept for
+// backward compatibility with the existing test file
+// (news_aggregator_test.go) — no behavior change.
+func ScoreSentiment(text string) string { return scoreSentiment(text) }
+
+// ScoreSentimentForTest is a backward-compat alias for
+// ScoreSentiment. The original name suggested the
+// function was test-only, but the G21.2 job calls it
+// in production now.
+func ScoreSentimentForTest(text string) string { return ScoreSentiment(text) }
+
+// Providers returns the underlying provider list. Used by the
+// G21.2 news_sync job which needs raw news.News items (not
+// the scored prompt.NewsItem shape) to persist via the G21.0
+// NewsService. Aggregator's RecentNews() returns the prompt
+// shape (PubTime as RFC3339 string, no Summary field) which
+// is the wrong shape for persistence — the G21.2 job fetches
+// directly from the providers and scores + persists in one
+// pass.
+func (a *NewsAggregator) Providers() []news.Provider {
+	out := make([]news.Provider, len(a.providers))
+	copy(out, a.providers)
+	return out
+}
