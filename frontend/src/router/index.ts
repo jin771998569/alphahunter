@@ -111,6 +111,15 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'AI 选股' },
   },
   {
+    // Phase G21.3: 资讯 / 公告流 dashboard. date query param
+    // sets the snapshot; default = today. Per-article card
+    // opens the source URL in a new tab. Backed by /api/v1/news.
+    path: '/news',
+    name: 'news',
+    component: () => import('@/views/NewsView.vue'),
+    meta: { title: '资讯' },
+  },
+  {
     // Phase G14.1: scheduler admin UI — CRUD on the
     // scheduler_jobs table. Auto-refresh + manual Run / Edit /
     // Delete. Backing API: /api/v1/system/scheduler/jobs[/:name].
