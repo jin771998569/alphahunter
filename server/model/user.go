@@ -43,15 +43,28 @@ type Watchlist struct {
 
 func (Watchlist) TableName() string { return "watchlist" }
 
-// Portfolio mirrors the `portfolio` table (5 columns).
+// Portfolio mirrors the `portfolio` table (6 columns).
 //
 // A user can have multiple portfolios (paper-trade, real-trade, etc.).
 // `initial_cash` is the starting bankroll.
+//
+// G20.0: `is_paper` (bool, default 0) marks a portfolio as the
+// "AI 模拟盘" — auto-created on first access by an auto-trade job
+// (G20.2), receives transactions sourced from ai_pick signals
+// (see position_transaction.source / source_pick_id). The UI
+// identifies paper portfolios by the flag; the auto-trade service
+// uses it to find-or-create the right portfolio per user.
+//
+// Composite unique on (user_id, name) is a soft convention enforced
+// at the service layer (G7.3 AddPortfolio checks ErrConflict on dup).
+// Not a DB-level constraint so users can have multiple "real" portfolios
+// with similar names if they really want.
 type Portfolio struct {
 	ID          int64           `gorm:"column:id;primaryKey;autoIncrement"                  json:"id"`
-	UserID      int64           `gorm:"column:user_id;not null"                             json:"user_id"`
+	UserID      int64           `gorm:"column:user_id;not null;index:idx_port_user"          json:"user_id"`
 	Name        string          `gorm:"column:name;size:64;not null"                        json:"name"`
 	InitialCash decimal.Decimal `gorm:"column:initial_cash;type:decimal(20,4);not null"     json:"initial_cash"`
+	IsPaper     bool            `gorm:"column:is_paper;not null;default:0"                  json:"is_paper"`
 	CreatedAt   time.Time       `gorm:"column:created_at;autoCreateTime"                    json:"created_at"`
 }
 
@@ -81,17 +94,29 @@ func (Position) TableName() string { return "position" }
 //        avg_cost 不变（cost basis 保持，方便后续跨 sell 段算）
 // composite index (portfolio_id, ts_code, trans_date) for
 // "give me transactions for (portfolio, stock) chronologically" query。
+//
+// G20.0: `source` (string, default 'manual') marks the trade
+// origin — 'manual' for user-typed trades, 'auto_ai_pick' for
+// trades written by the G20.2 auto-trade cron from ai_pick
+// signals. `source_pick_id` (nullable) is the ai_pick.id that
+// triggered the trade (NULL for manual trades). This lets the
+// UI / analyst correlate "this trade came from this LLM signal"
+// for win-rate analysis ("how often do LLM buy signals actually
+// make money N days later?"). Indexed on (source, trans_date)
+// for "all auto-trades in window X" query — the analyst path.
 type PositionTransaction struct {
-	ID          int64     `gorm:"column:id;primaryKey;autoIncrement"                                                       json:"id"`
-	PortfolioID int64     `gorm:"column:portfolio_id;not null;index:idx_pt_port_code_date,priority:1"                   json:"portfolio_id"`
-	TSCode      string    `gorm:"column:ts_code;size:16;not null;index:idx_pt_port_code_date,priority:2"                 json:"ts_code"`
-	Action      string    `gorm:"column:action;size:8;not null"                                                          json:"action"` // "buy" or "sell"
-	Shares      int       `gorm:"column:shares;not null"                                                                   json:"shares"`
-	Price       decimal.Decimal `gorm:"column:price;type:decimal(12,4);not null"                                           json:"price"`
-	Fee         decimal.Decimal `gorm:"column:fee;type:decimal(12,4);not null;default:0"                                  json:"fee"`
-	TransDate   time.Time `gorm:"column:trans_date;not null;index:idx_pt_port_code_date,priority:3"                     json:"trans_date"`
-	Note        *string   `gorm:"column:note;size:255"                                                                     json:"note,omitempty"`
-	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime"                                                       json:"created_at"`
+	ID           int64           `gorm:"column:id;primaryKey;autoIncrement"                                                       json:"id"`
+	PortfolioID  int64           `gorm:"column:portfolio_id;not null;index:idx_pt_port_code_date,priority:1"                   json:"portfolio_id"`
+	TSCode       string          `gorm:"column:ts_code;size:16;not null;index:idx_pt_port_code_date,priority:2"                 json:"ts_code"`
+	Action       string          `gorm:"column:action;size:8;not null"                                                          json:"action"` // "buy" or "sell"
+	Shares       int             `gorm:"column:shares;not null"                                                                   json:"shares"`
+	Price        decimal.Decimal `gorm:"column:price;type:decimal(12,4);not null"                                                json:"price"`
+	Fee          decimal.Decimal `gorm:"column:fee;type:decimal(12,4);not null;default:0"                                       json:"fee"`
+	TransDate    time.Time       `gorm:"column:trans_date;not null;index:idx_pt_port_code_date,priority:3;index:idx_pt_source_date,priority:2" json:"trans_date"`
+	Source       string          `gorm:"column:source;size:16;not null;default:'manual';index:idx_pt_source_date,priority:1"    json:"source"`
+	SourcePickID *int64          `gorm:"column:source_pick_id"                                                                   json:"source_pick_id,omitempty"`
+	Note         *string         `gorm:"column:note;size:255"                                                                    json:"note,omitempty"`
+	CreatedAt    time.Time       `gorm:"column:created_at;autoCreateTime"                                                       json:"created_at"`
 }
 
 func (PositionTransaction) TableName() string { return "position_transaction" }

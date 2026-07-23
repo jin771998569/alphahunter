@@ -16,12 +16,78 @@ import (
 //
 // 一个 user 可以有多个 portfolio（纸面 / 实盘 / 策略分组等）。
 // initial_cash 是组合的初始资金，单位元（A 股 2 位小数；decimal 避免 float 精度问题）。
+//
+// G20.0: paper-trade concept — the G20.2 auto-trade cron writes
+// to a per-user "AI 模拟盘" portfolio (IsPaper=true) seeded by
+// EnsurePaperPortfolio below. The flag is informational for the
+// UI (badge / filter) and a discriminator for the auto-trade
+// service to find the right portfolio.
 type PortfolioService struct {
 	db *gorm.DB
 }
 
 func NewPortfolioService(db *gorm.DB) *PortfolioService {
 	return &PortfolioService{db: db}
+}
+
+// PaperPortfolioName is the canonical name the auto-trade
+// service uses when seeding a per-user paper portfolio. Fixed
+// string (no localization here) so the find-or-create query
+// is deterministic. The UI labels the portfolio with a
+// localized name (e.g. "📊 AI 模拟盘") derived from the flag,
+// not the name field.
+const PaperPortfolioName = "ai_paper_trade"
+
+// PaperPortfolioInitialCash is the starting bankroll for a freshly
+// seeded paper portfolio. ¥1,000,000 (100 万) is round enough to
+// be unambiguous in tests, large enough to support ~10 positions
+// at typical A-share prices without immediate cash exhaustion.
+// NOT user-configurable in G20.0 — if a different size is needed,
+// the user can edit initial_cash via the existing Update API.
+var PaperPortfolioInitialCash = decimal.NewFromInt(1_000_000)
+
+// EnsurePaperPortfolio returns the user's paper portfolio (IsPaper=true),
+// creating it on first access. Idempotent: safe to call from the
+// G20.2 cron on every tick.
+//
+// Two-step find-or-create in a transaction:
+//  1. SELECT WHERE user_id=? AND is_paper=1 LIMIT 1 (the user has
+//     exactly one paper portfolio by convention — same as the
+//     G7.x "one position per (portfolio, stock)" rule)
+//  2. INSERT if not found
+//
+// Returns the portfolio row. Errors are 500-internal; the caller
+// (cron) should log + skip on failure.
+func (s *PortfolioService) EnsurePaperPortfolio(ctx context.Context, userID int64) (*model.Portfolio, error) {
+	if userID <= 0 {
+		return nil, Wrap("EnsurePaperPortfolio:userID<=0", ErrBadRequest)
+	}
+	var p model.Portfolio
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		findErr := tx.Where("user_id = ? AND is_paper = ?", userID, true).
+			First(&p).Error
+		if findErr == nil {
+			return nil // found, return as-is
+		}
+		if !errors.Is(findErr, gorm.ErrRecordNotFound) {
+			return Wrap(fmt.Sprintf("EnsurePaperPortfolio:find:%v", findErr), ErrInternal)
+		}
+		// not found → create
+		p = model.Portfolio{
+			UserID:      userID,
+			Name:        PaperPortfolioName,
+			InitialCash: PaperPortfolioInitialCash,
+			IsPaper:     true,
+		}
+		if err := tx.Create(&p).Error; err != nil {
+			return Wrap(fmt.Sprintf("EnsurePaperPortfolio:create:%v", err), ErrInternal)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 // List 当前 user 的全部 portfolio，按 id 升序（创建时间）。
