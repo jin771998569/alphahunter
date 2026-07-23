@@ -760,6 +760,58 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G21.0 — 资讯 / 公告流 schema + NewsService（✅ branch `g21-news-flow` `80efa34`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 跟 G19 AI 选股配套的"外部 context"层：每只股票当天 / 近 7 天的资讯 + 公告，让用户不跳财经网站就能扫一遍相关消息 |
+| 设计 | `news` 表 4 类字段：身份（ts_code + source）、内容（title 512 字符 / summary TEXT / url）、分类（sentiment 16 字符 + category 32 字符）、时间（pub_time 索引）。3 个索引：`uk_news_code_source_title`（UNIQUE 天然 dedup）+ `idx_news_code_time`（per-code hot path）+ `idx_news_pub_time`（today's news 全市场扫）。`service.NewsService` 4 个方法：UpsertBatch（ON CONFLICT DO NOTHING 自然 dedup，re-fetch 安全）+ GetByCode（pub_time 范围查询，跟 G19.1 date timezone fix 同模式）+ GetByDate + GetLatestByCode。`FromProviderItem` 转换器从 `news.News` + sentiment + category 拼成 `model.News`，让 service 层不直接依赖 source/news |
+| 关键 commit | `80efa34` |
+| 关联文件 | `server/model/news.go`（含 schema 设计 docstring 详解为什么 natural key 是 `(ts_code, source, title)` 而不是单 `title`） + `server/service/news_service.go` + 11 个 test case |
+| 关键决策 | **自然 key = (ts_code, source, title)** — 同一 source 对同一股票发同标题几乎一定是同一文章 re-fetch；eastmoney 偶尔同一系列二次发会撞 unique，第二次 insert fail → log warn + skip（G21.0 docstring 解释）。**Sentiment 是 string 不是 enum**（DB 不强制三选一，前向兼容 LLM/ML 后续 scorer 扩展）。**Category 是 free-text**（东财有给，但 alpha 不 enforce taxonomy）。**NewsService ≠ NewsAggregator** — 后者（G10.6）返 `prompt.NewsItem`（PubTime 字符串 + 无 Summary），是给 AnalysisService 喂 LLM prompt context 的；前者返 `model.News` 给 G21 dashboard 用。两者 shared `news.Provider` impl 但 service 层各自管不同 stage。**ON CONFLICT DO NOTHING 不 DoUpdates**（G18 depth 同款：re-poll 第一次 canonical row 赢，pub_time 微小变化不覆盖）|
+| 已知遗留 | 11 case test 全过；eastmoney 公开 API 返回的 article 数量取决于市场情绪 + code 热度，安静股票可能 0 条（自然状态，非 bug） |
+
+---
+
+## G21.1 — 资讯 / 公告流 REST API（✅ branch `g21-news-flow` `12aa5af`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G21.0 表 + service 有了，需要 HTTP 入口给前端拉 |
+| 设计 | 3 个端点：GET `/v1/news?date=` / GET `/v1/news/code/:tsCode?days=` / GET `/v1/news/code/:tsCode/latest?limit=`。跟 G19.1 同模式：`mustNewsSvc` + `writeNewsError` 复用；date 解析走 `parseDateQuery` + `startOfTodayUTC()`（range query 字符串字面量避 DSN loc=Local 的 8h trap）。Handler 严格 4xx/5xx：400（bad param）/ 404（empty result）/ 503（svc nil）/ 500（internal）|
+| 关键 commit | `12aa5af` |
+| 关联文件 | `server/api/v1/news.go` + 7 个 test case |
+| 关键决策 | **跟 G19.1 同一套 date timezone 修复**（pub_time 是 datetime 但 query 是 date 粒度 → 走 range query `>= YYYY-MM-DD AND < +1d`）。**404 严格**（empty date 返 404 不返 200 + 空数组，UI 渲染"无数据"空态一致）。**days / limit 在 handler 入口 clamp**（days [1,365] / limit [1,50]），不让 caller 灌巨大数字打 DB。**复用 `service.IsNotFound` / `IsBadRequest`** 错误分类（不是 ad-hoc string match）|
+| 已知遗留 | 7 case test 全过；dev 验证 3 端点都 200/404 切换正常；eastmoney 当天数据要看 G21.2 cron 跑过后才有 |
+
+---
+
+## G21.2 — news_sync cron 驱动（✅ branch `g21-news-flow` `567a7b7`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G21.0 + G21.1 有了，post-close 自动跑批填数据 — 不然用户开 dashboard 永远空 |
+| 设计 | `NewsSync(svc, agg, db, log)` 返 cron closure。`aiPickSyncCodes(db)` 复用 watchlist ∪ `config.Depth.HotCodes` 跟 G18.3 hot tier / G19.3 ai_pick_sync 同源。`agg.Providers()` 拿 raw provider list（不走 RecentNews 因为 prompt.NewsItem 缺 Summary），逐 code 逐 provider 调 `Fetch(ctx, code, since, limit=30)`，sentiment 走 `ScoreSentiment(title + " " + summary)`，再 `FromProviderItem` 拼成 model.News，`UpsertBatch` 一次写。Per-(code, provider) 失败 log warn + continue。`newsSyncTimeout = 5min`（50-200 codes × ~2s/调用 × 1 provider ≈ 100s worst case，留 3x safety margin）|
+| 关键 commit | `567a7b7` |
+| 关联文件 | `server/jobs/news_sync.go` + `news_sync_test.go`（8 case：nil svc / nil agg / empty watchlist / 0 providers / 正常持久化 / per-provider 失败 / 重复跑幂等 / time bound）+ `dispatch.go` 加 `case "news_sync"` + knownJobNames map + `server/config.yaml` 加 `news_sync` entry（`0 0 18 * * 1-5` 18:00 工作日，daily_analysis 18:00 之后，下个交易日 dashboard 直接 fresh）+ `server/service/news_aggregator.go` 加 `Providers() []news.Provider` getter + `ScoreSentiment` 重命名（old `ScoreSentimentForTest` 留 alias）|
+| 关键决策 | **复用 `aiPickSyncCodes` 不另写 set**：跟 G18.3 hot tier / G19.3 ai_pick_sync 同源，未来拆的话一起拆成 `config.News.HotCodes`。**Provider 直连不走 Aggregator**：因为 Aggregator 的 `RecentNews` 返 `prompt.NewsItem`（PubTime 字符串 / 无 Summary），不存。G21.2 走 `Providers()` + 每个 provider `Fetch` + 一次性 ScoreSentiment + FromProviderItem 拼。**Sentiment scoring 在 G21.2 job 内完成**（不依赖 Aggregator 的 score），让 service 层不耦合 Aggregator 内部实现。**`ScoreSentiment` 公开 + `ScoreSentimentForTest` 留 alias**：G10.6 时代叫 ForTest 是因为只 tests 调；G21.2 production 也调，去掉 ForTest 含义不清的后缀。**Per-(code, provider) 失败 = log + continue**：跟 G19.3 ai_pick_sync 同模式，一个 bad upstream 不能挂整 tick。**schedule `0 0 18 * * 1-5`**：跟 daily_analysis 18:00 重叠（fetch 比 analysis 跑得快，但顺序无所谓 — 第二天 dashboard 早 6 点才看，窗口够大）；未来如果 fetch 慢到影响 daily_analysis 上下文里"今天 news"的质量，把 news_sync 提前到 17:00 + daily_analysis 18:00 |
+| 已知遗留 | 8 case test 全过；`knownJobNames` map 之前 G19.3 commit 时漏加 `ai_pick_sync`，G21.2 顺手补上；eastmoney 公开 search API 在这台 network 不可达（跟 G18.1 push2 同限制），dev 验证要 owner 换网络或 `httptest` mock |
+
+---
+
+## G21.3 — 前端资讯 dashboard + StockDetail panel（✅ branch `g21-news-flow` `091633e`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G21.1 端点齐了，前端要可视化。G21.3 同时上 dashboard（`/news` 入口）+ StockDetail 集成（打开任意股票看该 ts_code 的最新 10 条）|
+| 设计 | 4 个文件：(1) `api/news.ts` 3 函数 + 4 response type，(2) `views/NewsView.vue` 日期选择器 + 卡片列表（标题可点开新 tab / 来源 label / 发布时间 / sentiment badge），(3) `components/NewsPanel.vue` compact 列表（sentiment 圆点 + 标题 + 来源 + MM-DD HH:mm），(4) StockDetailView 集成（AI 选股 panel 之后 / L1 grid 之前的 full-width section，"日榜" 链回 dashboard）。API client 跟 G17.5 / G18.5 / G19.2 同模式：`404 → null` 不 throw，handler 端 404 渲染空态 |
+| 关键 commit | `091633e` |
+| 关联文件 | `frontend/src/api/news.ts` + `frontend/src/views/NewsView.vue` + `frontend/src/components/NewsPanel.vue` + `frontend/src/router/index.ts` (`/news` 路由) + `frontend/src/views/StockDetailView.vue` (import + ref + watch clear + Promise.allSettled 9th call `fetchNewsLatestByCode({limit:10})` + 新 section) + `frontend/tests/news.test.ts` (12 case) + `frontend/tests/stock-detail.test.ts` (新增 mock `@/api/news` + NewsPanel stub + 2 新 case 验证 wiring) + 自动生成的 `components.d.ts` |
+| 关键决策 | **Sentiment 配色跟 G19.2 AI 选股 action 一致**：positive=红（`--color-up` A 股惯例）、negative=绿（`--color-down`）、neutral=灰。同一份 rule → dashboard 和 StockDetail 不撕裂。**NewsPanel 位置：AI 选股 panel 之后 / L1 grid 之前**（AI 选股是综合判定，news 是它的"外部 context"层，放在 AI 之前会让 L1 显得突兀）。**Promise.allSettled 9th call 模式**：9 个 fetch 全部并行，单个失败不影响其他；跟 G18.5 / G19.4 同模式。**Title 链接到 source URL 开新 tab**（eastmoney 每条 article 有独立 URL；mock source 返空 url → plain text 无链接）。**URL-encoding 走 `encodeURIComponent`**（虽然 tsCode 没特殊字符，前向防御）|
+| 已知遗留 | 229/229 vitest 全过（214→229，+12 news + 2 stock-detail）；type-check + build + lint 0 errors / 0 新增 warning；G21 完整闭环：G21.2 cron → G21.1 REST → G21.3 dashboard |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`

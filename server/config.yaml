@@ -220,6 +220,16 @@ scheduler:
     - name: "ai_pick_sync"
       spec: "0 30 17 * * 1-5"
       enabled: false  # 默认关 — LLM provider 配好 + watchlist 非空才打开
+    # ---- News / 公告流 daily batch (G21.2) ----
+    # Post-close news + 公告流 persistence. Runs at 18:00
+    # weekdays — AFTER the G10.3 daily_analysis (18:00)
+    # would consume today's news, so fetch is fast (eastmoney
+    # search API is < 2s/call) and the next-day dashboard
+    # starts with fresh news. Skipped cleanly if config.news.enabled
+    # is false (no providers wired).
+    - name: "news_sync"
+      spec: "0 0 18 * * 1-5"
+      enabled: false  # 默认关 — news.enabled=true 后打开
 
 # 新闻聚合（Phase G10.6）
 news:

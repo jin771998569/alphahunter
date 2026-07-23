@@ -51,6 +51,8 @@ var knownJobNames = map[string]struct{}{
 	"large_order_poll_hot": {},
 	"large_order_poll_cold": {},
 	"pankou_housekeep":     {},
+	"ai_pick_sync":         {},
+	"news_sync":            {},
 }
 
 // KnownJobName reports whether the scheduler knows how to run a
@@ -229,6 +231,23 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		}
 		return RunWithLogging(deps.DB, name,
 			AIPickSync(global.AH_AI_PICK_SVC, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "news_sync":
+		// Phase G21.2: post-close daily news + 公告流
+		// persistence. Skips registration when either
+		// the NewsService or the NewsAggregator is nil
+		// (db unavailable, or config.news.enabled=false
+		// → no providers wired).
+		if global.AH_NEWS_SVC == nil {
+			global.AH_LOG.Warn("news_sync: newsSvc nil, skipping registration")
+			return nil, false
+		}
+		if global.AH_NEWS_AGG == nil {
+			global.AH_LOG.Warn("news_sync: newsAgg nil, skipping registration (config.news.enabled=false?)")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			NewsSync(global.AH_NEWS_SVC, global.AH_NEWS_AGG, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "pankou_housekeep":
 		// All three G18 services may be nil; the housekeeping

@@ -184,6 +184,15 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/ai-pick/code/:tsCode", v1.GetAIPickByCodeHandler)
 		apiV1.GET("/ai-pick/code/:tsCode/latest", v1.GetAIPickLatestByCodeHandler)
 
+		// News / 公告流 (Phase G21.1) — news read endpoints.
+		//   /news?date=                       → all news for a date
+		//   /news/code/:tsCode?days=          → history for one code
+		//   /news/code/:tsCode/latest?limit=  → most recent N
+		// The daily batch is done by the G21.2 cron job.
+		apiV1.GET("/news", v1.GetNewsByDateHandler)
+		apiV1.GET("/news/code/:tsCode", v1.GetNewsByCodeHandler)
+		apiV1.GET("/news/code/:tsCode/latest", v1.GetNewsLatestByCodeHandler)
+
 		// Auth (Phase G7.1). Public routes (signup / login) live
 		// outside the auth group; /me requires Auth middleware.
 		// Registered before the auth-required group so the order is

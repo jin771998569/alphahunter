@@ -33,6 +33,7 @@ declare module 'vue' {
     ElTag: typeof import('element-plus/es')['ElTag']
     KLineChart: typeof import('./components/KLineChart.vue')['default']
     LargeOrderStream: typeof import('./components/LargeOrderStream.vue')['default']
+    NewsPanel: typeof import('./components/NewsPanel.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     Sparkline: typeof import('./components/Sparkline.vue')['default']

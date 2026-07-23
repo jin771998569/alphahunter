@@ -16,6 +16,7 @@ import { fetchDepthByCode, type DepthByCodeResp } from '@/api/depth'
 import { fetchLargeOrderByCode, type LargeOrderByCodeResp } from '@/api/large_order'
 import { fetchCancelSignalByCode, type CancelSignalByCodeResp } from '@/api/cancel_signal'
 import { fetchAIPickLatestByCode, type AIPickRow } from '@/api/ai_pick'
+import { fetchNewsLatestByCode, type NewsRow } from '@/api/news'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
@@ -26,6 +27,7 @@ import DepthLadderChart from '@/components/DepthLadderChart.vue'
 import LargeOrderStream from '@/components/LargeOrderStream.vue'
 import CancelSignalBadge from '@/components/CancelSignalBadge.vue'
 import AIPickBadge from '@/components/AIPickBadge.vue'
+import NewsPanel from '@/components/NewsPanel.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -62,6 +64,10 @@ const cancelSignalData = ref<CancelSignalByCodeResp | null>(null)
 // when the API returned 404 (no pick yet) or before the
 // first load. Cleared on code change in the watch handler.
 const aiPickData = ref<AIPickRow | null>(null)
+// G21.3: latest N news / 公告 articles for the current code.
+// null when the API returned 404 (no news yet) or before the
+// first load. Cleared on code change in the watch handler.
+const newsData = ref<NewsRow[] | null>(null)
 
 const ws = useWebSocket(() => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -115,6 +121,7 @@ watch(code, async (next, prev) => {
   largeOrderData.value = null
   cancelSignalData.value = null
   aiPickData.value = null
+  newsData.value = null
   wsError.value = ''
   loadWarnings.value = []
   await loadSnapshot()
@@ -169,6 +176,7 @@ async function loadSnapshot() {
       largeOrderResult,
       cancelSignalResult,
       aiPickResult,
+      newsResult,
     ] = await Promise.allSettled([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
@@ -178,6 +186,7 @@ async function loadSnapshot() {
       fetchLargeOrderByCode(code.value, { minutes: 1440 }),
       fetchCancelSignalByCode(code.value, { minutes: 60 }),
       fetchAIPickLatestByCode(code.value),
+      fetchNewsLatestByCode(code.value, { limit: 10 }),
     ])
 
     if (stockResult.status === 'fulfilled') {
@@ -231,6 +240,16 @@ async function loadSnapshot() {
       aiPickData.value = aiPickResult.value
     } else {
       aiPickData.value = null
+    }
+    // G21.3: news / 公告 articles. fetchNewsLatestByCode
+    // returns null on 404 (no news yet) which the panel
+    // handles via its empty-state branch. silent-fail on
+    // error per the G18.5 / G19.4 pattern (each panel
+    // degrades independently).
+    if (newsResult.status === 'fulfilled') {
+      newsData.value = newsResult.value?.items ?? null
+    } else {
+      newsData.value = null
     }
   } finally {
     loading.value = false
@@ -532,6 +551,31 @@ function formatProfitRatio(value: unknown): string {
           :ts-code="code"
           :data="aiPickData"
           @refresh="loadSnapshot"
+        />
+      </div>
+    </section>
+
+    <!-- G21.3: 资讯 / 公告流 panel. Most recent 10 articles
+         for the current code; links to source in a new tab.
+         Sits between AI 选股 and L1 grid — the news is the
+         "external context" layer the AI signal consumes. -->
+    <section class="panel news-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          资讯 / 公告 · 最新
+        </h2>
+        <router-link
+          :to="{ path: '/news', query: {} }"
+          class="muted link"
+        >
+          日榜 →
+        </router-link>
+      </div>
+      <div class="panel-body">
+        <NewsPanel
+          v-if="code"
+          :ts-code="code"
+          :data="newsData"
         />
       </div>
     </section>

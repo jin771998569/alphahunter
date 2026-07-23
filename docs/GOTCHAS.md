@@ -1481,3 +1481,114 @@ echo: "[mock] Stock code: 600519.SH\nTrade date: 2026-07-22"
 
 **参考**：G19.0 提交 `61d3b29` `parsePickResponse` + `MockConfig.FixedResponse` 文档；G19.1 提交 `36afaae` dev verify 章节「mock LLM 让 action=unknown 是预期行为」；`server/source/llm/mock.go:82-100` Chat 实现 + `server/service/ai_pick_service.go:155-178` 解析 + bad-JSON 持久化逻辑。
 
+---
+
+## G21 NewsService vs NewsAggregator 是 sibling 不复用 —— 同源不同 stage
+
+**陷阱**：G21.0 写 NewsService 时容易想"反正都是 news 相关，复用 G10.6 NewsAggregator 那个 `RecentNews()` 不就行了？"，然后踩一堆类型不对齐的坑。
+
+**两者差异**（同 `news.Provider` impl，但 service 层完全独立）：
+
+| 维度 | `NewsAggregator` (G10.6) | `NewsService` (G21.0) |
+| --- | --- | --- |
+| 消费者 | `AnalysisService` (G10.3) LLM prompt context | G21.3 dashboard + StockDetail panel |
+| 返 shape | `[]prompt.NewsItem` | `[]model.News` |
+| PubTime 类型 | RFC3339 字符串（给 LLM 看） | `time.Time`（DB 原生）|
+| Summary 字段 | **无**（G10.6 provider 都没返这个字段，prompt 也不需要）| **有**（G21 dashboard 卡片要显示）|
+| Sentiment 字段 | 已 score（aggregator 内部算）| **未 score**（service 不重复算，由 sync job 一次性算 + 持久化）|
+| 排序 | newest-first + 截 limit | DB 索引顺序 + 业务 limit |
+| 错误处理 | log warn + continue + dedup in-mem | DB-level ON CONFLICT dedup |
+
+G21.2 news_sync cron 如果走 `Aggregator.RecentNews()` 返的 `prompt.NewsItem`：
+
+```go
+// 看起来很合理，实际 broken
+items, _ := agg.RecentNews(ctx, code, since, 30)
+for _, item := range items {
+    row := model.News{
+        PubTime: ???,  // item.PubTime 是字符串 "2026-07-22T10:00:00Z"
+                       // 要 ParseInLocation + 8h 时区对齐再写 DB
+        Summary: ???,  // item 没有 Summary 字段
+    }
+}
+```
+
+PubTime 要重新 parse，丢失原始精度；Summary 直接是零值，UI 显示空；Sentiment 双重计算（aggregator 算过 + service 跳 by 字段重算）。
+
+**绕开**：
+
+- G21.2 news_sync 直接 `agg.Providers()` 拿 raw provider list + 逐 provider `Fetch(ctx, code, since, 30)` + **自己** `ScoreSentiment` + `FromProviderItem` 拼 `model.News`
+- NewsAggregator / NewsService / news_sync job 三者代码上不互相 import：aggregator 只 import `news.Provider` + `prompt.NewsItem`；service 只 import `model.News` + `gorm`；job 同时 import 两个但不 import 对方的 service 方法
+
+**根治**：schema-driven。两者底层数据同源（`news.News`），但 stage 不同：
+
+- Aggregator stage = "scored items for LLM prompt"（volatile，per-call，丢也无妨）
+- NewsService stage = "persisted rows in DB"（durable，cron-fed，dashboard 消费）
+
+未来如果觉得"两套 News 类型浪费" → 加 `news.Raw` 共享 struct + 两边各自 envelope（aggregator 加 score，service 加 DB 字段）。但目前不痛，不做。
+
+**参考**：G21.0 提交 `80efa34` `service/news_service.go` docstring 顶部；G21.2 提交 `567a7b7` `jobs/news_sync.go:88-138` 走 `agg.Providers()` + 独立 ScoreSentiment；G10.6 提交（`server/service/news_aggregator.go:54-94`）`RecentNews` 返回类型与 NewsService 的差异；`alphahunter/model/news.go:42-49` schema 注释里"same `news.Provider` impls, but services don't share types"。
+
+---
+
+## G21 Sentiment 是 MVP word-list —— 不是真 sentiment
+
+**陷阱**：G21.2 写完 dev 验证，看到 `news.sentiment` 字段 90% 是 `neutral`、剩 10% 偶尔 `positive` / `negative`，以为 sentiment scoring 写挂了。**实际是 21 个 positive + 21 个 negative 中文词词频统计**（`server/service/news_aggregator.go:96-114`），新闻标题通常没有这些词，落到 neutral 是预期。
+
+```go
+var positiveWords = []string{
+    "增长", "上涨", "突破", "盈利", "超预期", "利好", "提升",
+    "新高", "扩张", "中标", "签约", "订单", "回购", "增持",
+    "扭亏", "改善", "增长", "复苏", "受益", "提振",
+}
+// ... negativeWords 21 个
+func scoreSentiment(text string) string {
+    pos, neg := 0, 0
+    for _, w := range positiveWords {
+        if strings.Contains(text, w) { pos++ }
+    }
+    // ... 同 neg
+    switch {
+    case pos > neg: return "positive"
+    case neg > pos: return "negative"
+    default:        return "neutral"
+    }
+}
+```
+
+**局限**：
+
+- **没否定语义**：`"不会增长"` / `"非利好"` / `"扭亏无望"` 全部 positive = "增长" 计 1 分 → 错
+- **没上下文**：`"市场担忧增长能否持续"` → "增长" 触发 + 担忧 = 1 positive（实际是 mixed）
+- **没强度**：长标题多触发几个词就 +1，跟"3 个 positive 词"是同等级，跟真实 sentiment 强度不挂钩
+- **不分行业**：`"产能扩张"` 制造业 positive；钢铁业 `产能扩张` 实际是产能过剩利空。同词不同向
+- **21 个词覆盖太薄**：股市情绪词少说几百，"白马股" / "主力" / "出货" / "洗盘" / "护盘" / "派息" / "除权" / "大宗交易" 都没在表里
+- **G10.6 时代写的 5 年前的 list**，没维护过
+
+**触发条件**：
+
+- dev 跑 G21.2 cron 后看 `news` 表，绝大多数行 `sentiment='neutral'`
+- 极少 `positive` / `negative`，而且没明显规律
+- 用 sentiment 做"利好新闻密度" / "利空新闻密度" 决策 → 数据噪声太大
+
+**alphahunter 影响范围**：
+
+- G21.3 dashboard 的 sentiment badge 颜色 90% 是灰（neutral），用户感觉"配色没用上"
+- 未来 G21.x 想做"利好新闻数" metric / LLM prompt 加 news sentiment 上下文时，**这个 word-list 不够用**
+
+**绕开（短期）**：
+
+- **UI 不要单看 sentiment 颜色**：把 sentiment 当 hint，正面新闻看 title 关键词 + source 权重
+- **scoring 当 "今天有没有触发词" 的弱信号**用，不要当 "这条新闻是利好还是利空" 的强信号
+- **扩展词表**（G21.4 之前可手动加）：`positiveWords` 加 "护盘"/"中标"/"增持"/"回购" 之类高频；`negativeWords` 加 "出货"/"减持"/"套现"/"质押" 之类
+- **词表分类做细**：把制造业 / 消费 / 金融 / 科技的词分开，行业 switch
+
+**根治（架构层 — 中改）**：
+
+- **接 LLM 做 sentiment scoring**：每个 Fetched news 调一次 LLM（`"判断下列新闻标题是利好 / 利空 / 中性：[title]"`），成本约 ¥0.001/title × 30 title × 50 code = ¥1.5/day
+- **接 ML 模型**（如果未来有 finbert 类中文金融 sentiment 模型）：pre-trained → 批量 inference，比 LLM 便宜 100x
+- **混合**：word-list 做 fast path（< 0.1ms / title），低置信度（score ≤ 1）的回退到 LLM
+- **DB schema 不动**：G21.0 故意把 sentiment 留 string 字段，不强制三选一 — 接 LLM/ML 之后直接写新值（前向兼容）
+
+**参考**：G10.6 提交 `news_aggregator.go:96-114` word-list 定义；G21.2 提交 `567a7b7` `news_sync.go:114-115` 在 job 里调 `service.ScoreSentiment`；`server/service/news_aggregator.go:141-157` `ScoreSentiment` 公开函数 + G21.2 commit message 解释重命名原因。
+

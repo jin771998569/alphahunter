@@ -43,6 +43,17 @@ vi.mock('@/api/ai_pick', () => ({
   postAIPickGenerate: vi.fn(),
 }))
 
+// G21.3: news / 公告流 latest-N API. StockDetailView calls
+// fetchNewsLatestByCode in the loadSnapshot parallel fetch;
+// mock it to avoid a real network call. The default mock
+// returns null (no news yet) which exercises the empty-state
+// branch; specific tests can override.
+vi.mock('@/api/news', () => ({
+  fetchNewsLatestByCode: vi.fn().mockResolvedValue(null),
+  fetchNewsByDate: vi.fn(),
+  fetchNewsByCode: vi.fn(),
+}))
+
 vi.mock('@/composables/useWebSocket', async () => {
   const { ref } = await import('vue')
   return {
@@ -125,6 +136,26 @@ vi.mock('@/components/CancelSignalBadge.vue', () => ({
   default: {
     props: ['data', 'minutes'],
     template: '<div data-test="cancel-badge-stub" :data-hasdata="!!data" />',
+  },
+}))
+
+// G19.4: AI 选股 verdict badge stub. AIPickBadge has its own
+// test file (ai_pick.test.ts) for the API + parse details; here
+// we only assert that StockDetailView wires the panel + props.
+vi.mock('@/components/AIPickBadge.vue', () => ({
+  default: {
+    props: ['tsCode', 'data'],
+    template: '<div data-test="ai-pick-badge-stub" :data-tscode="tsCode" :data-hasdata="!!data" />',
+  },
+}))
+
+// G21.3: news / 公告 panel stub. NewsPanel has its own test
+// file (news.test.ts) for the API client; here we only assert
+// that StockDetailView wires the panel + tsCode + data props.
+vi.mock('@/components/NewsPanel.vue', () => ({
+  default: {
+    props: ['tsCode', 'data'],
+    template: '<div data-test="news-panel-stub" :data-tscode="tsCode" :data-len="data ? data.length : 0" />',
   },
 }))
 
@@ -250,6 +281,56 @@ describe('StockDetailView', () => {
     expect(wrapper.text()).toContain('筹码分布')
     expect(wrapper.text()).not.toContain('平均成本')
     expect(wrapper.text()).not.toContain('获利比例')
+    wrapper.unmount()
+  })
+
+  // G21.3: news / 公告 panel wiring. Verifies the panel renders
+  // with the correct tsCode prop, and that fetchNewsLatestByCode
+  // is called with the right limit. Default mock returns null
+  // (no news yet → empty state), so the panel renders 0 rows.
+  it('renders the news panel with the current tsCode and 0 rows when API returns null', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchNewsLatestByCode } = await import('@/api/news')
+    vi.mocked(fetchNewsLatestByCode).mockResolvedValue(null)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(fetchNewsLatestByCode).toHaveBeenCalledWith('600519.SH', { limit: 10 })
+    expect(wrapper.html()).toContain('data-test="news-panel-stub"')
+    expect(wrapper.html()).toContain('data-tscode="600519.SH"')
+    expect(wrapper.html()).toContain('data-len="0"')
+    expect(wrapper.text()).toContain('资讯 / 公告')
+    wrapper.unmount()
+  })
+
+  it('passes news rows through to the panel when API returns data', async () => {
+    mockedRoute.params = { code: '000001.SZ' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '000001.SZ', name: '平安银行', market: 'SZ' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '000001.SZ', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchNewsLatestByCode } = await import('@/api/news')
+    vi.mocked(fetchNewsLatestByCode).mockResolvedValue({
+      ts_code: '000001.SZ',
+      limit: 10,
+      count: 2,
+      items: [
+        { id: 1, ts_code: '000001.SZ', title: 'A', summary: '', url: '', source: 'eastmoney', sentiment: 'positive', category: '', pub_time: '2026-07-22T10:00:00Z', created_at: '2026-07-22T18:00:00Z', updated_at: '2026-07-22T18:00:00Z' },
+        { id: 2, ts_code: '000001.SZ', title: 'B', summary: '', url: '', source: 'eastmoney', sentiment: 'negative', category: '', pub_time: '2026-07-22T09:00:00Z', created_at: '2026-07-22T18:00:00Z', updated_at: '2026-07-22T18:00:00Z' },
+      ],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // data-len = 2 (the panel stub exposes the length)
+    expect(wrapper.html()).toContain('data-len="2"')
+    expect(wrapper.html()).toContain('data-tscode="000001.SZ"')
     wrapper.unmount()
   })
 })
