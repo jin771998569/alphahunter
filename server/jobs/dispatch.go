@@ -53,6 +53,7 @@ var knownJobNames = map[string]struct{}{
 	"pankou_housekeep":     {},
 	"ai_pick_sync":         {},
 	"news_sync":            {},
+	"auto_trade_sync":      {},
 }
 
 // KnownJobName reports whether the scheduler knows how to run a
@@ -248,6 +249,24 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		}
 		return RunWithLogging(deps.DB, name,
 			NewsSync(global.AH_NEWS_SVC, global.AH_NEWS_AGG, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "auto_trade_sync":
+		// Phase G20.2: post-close paper-trade driver. Walks
+		// today's ai_pick rows and converts each to a
+		// position_transaction in the per-user paper portfolio
+		// via AutoTradeService.Execute. Skips registration
+		// when either AutoTradeService or AIPickService is
+		// nil (db unavailable, or LLM providers disabled).
+		if global.AH_AUTO_TRADE_SVC == nil {
+			global.AH_LOG.Warn("auto_trade_sync: autoTradeSvc nil, skipping registration")
+			return nil, false
+		}
+		if global.AH_AI_PICK_SVC == nil {
+			global.AH_LOG.Warn("auto_trade_sync: aiPickSvc nil, skipping registration (llm providers disabled?)")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			AutoTradeSync(global.AH_AUTO_TRADE_SVC, global.AH_AI_PICK_SVC, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "pankou_housekeep":
 		// All three G18 services may be nil; the housekeeping

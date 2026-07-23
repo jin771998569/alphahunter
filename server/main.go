@@ -135,6 +135,19 @@ func main() {
 			zap.String("phase", "G21.0"),
 		)
 	}
+	// G20.1 auto-trade (paper-trade) orchestrator. Depends
+	// on db + PortfolioService + TransactionService. Wired
+	// here so the G20.2 cron can find it via global. nil if
+	// db unavailable at boot — dispatch.go skips cron
+	// registration cleanly in that case.
+	if global.AH_DB != nil {
+		portSvc := service.NewPortfolioService(global.AH_DB)
+		transSvc := service.NewTransactionService(global.AH_DB)
+		global.AH_AUTO_TRADE_SVC = service.NewAutoTradeService(global.AH_DB, portSvc, transSvc, global.AH_LOG)
+		global.AH_LOG.Info("G20 services wired",
+			zap.String("phase", "G20.1"),
+		)
+	}
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()
