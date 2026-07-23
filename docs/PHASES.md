@@ -812,6 +812,60 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G20.0 — paper-trade schema + EnsurePaperPortfolio helper（✅ branch `g20-paper-trade` `3540a52`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G7 portfolio/position/transaction 已实盘交易完整，但 ai_pick 信号（G19.0）落库后没有"模拟盘"承载：分析师想问"LLM 信号到底赚不赚钱"就需要把信号转成 paper trade 跑 N 天对比。G20 在 G7 schema 上 0 新表 2 列微调，让 G20.1 service + G20.2 cron 复用 G7 flow |
+| 设计 | `portfolio.is_paper` (bool default 0)：标识"AI 模拟盘" portfolio。`position_transaction.source` (string default 'manual')：标记 trade 来源 — 'manual'（用户键入）/ 'auto_ai_pick'（G20.2 cron 写）。`position_transaction.source_pick_id` (nullable bigint)：溯源到 `ai_pick.id`，让分析师能 join "这条 trade 是哪个 LLM 信号触发的" 算胜率。2 个新 index：(portfolio.user_id) 让 cron 快扫"有 paper portfolio 的用户"，(position_transaction.source, trans_date) 算"窗口 X 内所有 auto-trade" 的胜率。`service.EnsurePaperPortfolio(userID)` 找-or-create paper portfolio，事务里跑幂等 |
+| 关键 commit | `3540a52` |
+| 关联文件 | `server/model/user.go`（portfolio + position_transaction schema 微调）+ `server/service/portfolio_service.go`（EnsurePaperPortfolio + PaperPortfolioName="ai_paper_trade" + PaperPortfolioInitialCash=¥1,000,000）+ `server/service/transaction_service.go`（RecordRequest 加 Source / SourcePickID，默认 'manual' 兼容 G7.6）|
+| 关键决策 | **0 新表**——复用 G7 portfolio/position/position_transaction，最小侵入。**2 列微调而不是新建 trade 表**——避免 paper + manual 双表 join 麻烦。**`source` 留 unconstrained string**——未来 'auto_fundamental' / 'auto_technical' 不需要 service 改动。**`source_pick_id` 不加 FK**——ai_pick 实际 immutable，FK 只强制 join 没收益（analyst 用 left join 即可）。**Paper portfolio find-or-create 走 `EnsurePaperPortfolio` 事务**——cron 每次 tick 调都安全，幂等。**¥100 万 initial cash 固定**——不是用户可配置，避免 10% 仓位跟"用户改 initial_cash 把 portfolio 跑成 100% 集中"耦合。**AutoMigrate 加列 idempotent**——老行 `is_paper=0` / `source='manual'` / `source_pick_id=NULL` 跟原语义一致 |
+| 已知遗留 | GORM AutoMigrate 不删列（schema 留 expansion 余地）；后续如果要重命名 `source` enum 或加 FK 需写 explicit migration script（G13.1 模式）|
+
+---
+
+## G20.1 — auto-trade service（✅ branch `g20-paper-trade` `26abe61`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G20.0 schema 有了，需要 service 把单条 ai_pick 转成 position_transaction。`AutoTradeService.Execute(pick, userID)` 是单 pick orchestrator，G20.2 cron 扇出到每天所有 pick |
+| 设计 | 5 步 pipeline：(1) dedup 检查 — 同一个 pick_id 二次调用返 Action='duplicate'（cron 自身有 date 粒度 dedup，但 REST `/generate` 可能 re-trigger，service 这层也加 belt-and-suspenders）；(2) action filter — buy/sell 走交易，hold/unknown/空 返 Action='hold'（不写 DB）；(3) `EnsurePaperPortfolio(userID)`；(4) 查 `quote_realtime` 最新 close 作 fill price（缺数据 → skip）；(5a) buy 算 shares = floor(10% × initial_cash / price) 向下取整到 100 股一手（A 股 1 手 = 100 股，¥100/1500=66 股=0 手 → skip）→ `TransactionService.Record({Action: "buy", Source: "auto_ai_pick", SourcePickID: &pick.ID})`；(5b) sell 找 position，无持仓 / shares=0 → skip，否则 Record 全平仓（不部分卖）。`PositionFraction = "0.10"` 固定不开放。`Fee = 0`（paper trade 无摩擦）|
+| 关键 commit | `26abe61` |
+| 关联文件 | `server/service/auto_trade_service.go`（~280 行，含 package doc 解释 why-not-partial-sell / why-fixed-10% / why-no-fee）+ `server/service/auto_trade_service_test.go`（10 case 全 sqlite in-memory）|
+| 关键决策 | **10% 固定仓位**——不让用户改，保证 win-rate 分析"信号质量 vs 仓位效应"不混淆；未来 per-portfolio override。**不部分卖**——sell 信号清仓；部分卖加 round-trip 噪声，分析师看的是方向性 betting 不是仓位管理。**0 手续费**——paper trade 模拟无摩擦；未来 win-rate 分析可以叠 fee/slippage 做实盘对照。**GORM subquery form 取最新 close**（`WHERE snapshot_time = (SELECT MAX(...))`）——规避 G19.1 的 SQLite TIME TEXT round-trip 坑（直接 MAX() over GORM Scan 进 time.Time 返 0）。**`pickIDPtr` 转换 uint64 → *int64**——G20.0 schema 用 nullable bigint 不是 uint64，defensive 返 nil for id=0。**Hold + unknown + 空 action 全归一为 Action="hold"**——ExecuteResult 5 个值（buy/sell/hold/skipped/duplicate），分析师按 Action filter 拿 actionable 交易 |
+| 已知遗留 | 10 case 全过；dev 验证需 owner enable `ai_pick_sync` cron 先跑出 ai_pick 行（mock LLM action='unknown' 也能跑 pipeline，records_affected=0 但 action 计数能看到 hold 分支）；¥100 万 initial cash 不灵活是 design choice（要改走 G7.3 Update API）|
+
+---
+
+## G20.2 — auto_trade_sync cron（✅ branch `g20-paper-trade` `6e5704c`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G20.1 service 有了，需要 post-close 自动跑批把当天所有 ai_pick 转 paper trade |
+| 设计 | `AutoTradeSync(autoSvc, aiSvc, db, log)` 返 cron closure。`AIPickService.GetByDate(today)` 拿当天 picks（G19.1 range query 规避 SQLite TIME round-trip），逐 pick 调 `autoSvc.Execute(pick, userID=1)`。per-pick 失败 log warn + continue。`records_affected = buys + sells`（hold / skipped / duplicate / failure 不改 state 不计入）。`autoTradeSyncTimeout = 2min`（mock LLM ~100ms/Execute × 200 hot codes = 20s，6x safety margin）。schedule `0 30 18 * * 1-5` 工作日，18:30 —— 在 ai_pick_sync 17:30 + daily_analysis 18:00 + news_sync 18:00 之后 30min，让上游 DB writes 落库再消费。`AH_AUTO_TRADE_SVC` global wire，main.go 启动时构造 |
+| 关键 commit | `6e5704c` |
+| 关联文件 | `server/jobs/auto_trade_sync.go`（~180 行含 package doc 解释 5-min 后跑 / 2min timeout / pick.ID=0 skip）+ `server/jobs/auto_trade_sync_test.go`（8 case）+ `server/jobs/dispatch.go` `case "auto_trade_sync"` + knownJobNames map + `server/global/global.go` AH_AUTO_TRADE_SVC + `server/main.go` wire + `server/config.yaml` `0 30 18 * * 1-5` enabled: false |
+| 关键决策 | **消费 ai_pick（不是 watchlist）**——跟 ai_pick_sync 模式对称但语义不同：ai_pick_sync 生成新 picks，auto_trade_sync 消费已生成的 picks。**Hardcode `AutoTradeUserID=1`（G7.8 seed admin）**——多用户 fanout 等 G20.x follow-up（卡在"per-user paper portfolio" 配置 knob + watchlist→portfolio FK mapping）。**2 min timeout**（vs ai_pick_sync 10 min）——consumer 端快，2min 是 6x safety。**`pick.ID=0` defensive skip**——raw SQL insert 绕过 auto-increment 时 Execute dedup 会乱，cron 这层先 skip 记 skipped。**Per-pick failure = log warn + continue**（同 G19.3 / G21.2 sibling pattern）——一个 bad pick 不挂整 tick。**dispatch 加 nil-svc + nil-ai-svc guards**——db 不可用 / LLM 全关时 scheduler 跳过注册 |
+| 已知遗留 | 8 case 全过；G20 完整 backend 闭环：G19.0 ai_pick 生成 → G20.1 Execute 转 paper transaction → G20.2 cron 18:30 自动跑。**G20.3 dashboard 暂未做**（见下面 G20.3 placeholder）；dev 验证手动 `UPDATE scheduler_jobs SET enabled=1 WHERE name='auto_trade_sync'` 即可启用 |
+
+---
+
+## G20.3 — paper-trade dashboard（⏭ deferred — placeholder）
+
+**状态**：留作 follow-up。G20 backend 闭环 G20.0~G20.2 已落地，能跑出 paper transaction 数据；UI 端可走两条路：
+
+| 路线 | 范围 | 何时做 |
+| --- | --- | --- |
+| 轻量（沿用 PortfolioView） | PortfolioView 加 `is_paper` filter / badge / 标记 "AI 模拟盘" portfolio，~30 行 CSS + 1 filter 改动 | G20.0~G20.2 合并后立即做，作为 dashboard 闭环 |
+| 完整（独立 view） | 新建 `/paper-trade` view + 后端 win-rate API（join position_transaction.source='auto_ai_pick' + ai_pick + kline 算 N 日后胜率）+ 总收益曲线 vs 沪深 300 | G20.x 后期，需要 1-2 周分析场景验证 |
+
+G20.0~G20.2 合并后 owner 决定走哪条，再开新 phase。
+
+---
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`
