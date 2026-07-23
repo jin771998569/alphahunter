@@ -695,6 +695,58 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G19.0 — AI 选股 schema + AIPickService（✅ branch `g19-ai-pick` `61d3b29`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18 做完盘口，下一步上 AI 选股 — LLM 生成 buy/sell/hold 信号给 dashboard |
+| 设计 | `ai_pick` 表（ts_code + pick_date 复合索引）存 LLM 调用的全部产物（action/confidence/reason + 模型/provider + token + raw_response 调试用）。`service.AIPickService` 包装 gorm.DB + llm.Manager，跟 G18.3 dispatch 一样 service-only 不依赖 source.Manager |
+| 关键 commit | `61d3b29` |
+| 关联文件 | `server/model/ai_pick.go` `server/service/ai_pick_service.go` + 14 个 test case |
+| 关键决策 | **Action 是 string 不是 enum**（前向兼容 LLM "trim"/"wait_pullback" 这类非标准答案）。**Confidence 是 decimal(5,4)**（0.0000-1.0000）。**ModelName + ProviderName 入库时写死**（模型升级不丢老数据归属）。**RawResponse 存 TEXT 完整 LLM 响应**（审计/调试/模型对比）。**parsePickResponse 容错** ` ```json ``` ` fence 包装（cheap OpenAI clone 不理 JSONMode 也 wrapper）。**Bad-JSON 不报错** — 仍持久化 `action="unknown"` + `confidence=0` + raw_response 完整，审计链不丢。**独立 service 不复用 AnalysisService/ForecastService** — 那俩一个 prose report 一个 ONNX 概率，这个是离散 buy/sell/hold 信号，存 / 读 / UI 路径都不同 |
+| 已知遗留 | 14 case test 全过；模型 prompt 暂只含 ts_code + date，G19.x 可以加 chip / kline / financial context |
+
+---
+
+## G19.1 — AI 选股 REST API + date 列 timezone 修复（✅ branch `g19-ai-pick` `36afaae`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G19.0 有了表 + service，需要 HTTP 入口给前端拉 |
+| 设计 | 4 个端点：GET `/v1/ai-pick?date=` / GET `/v1/ai-pick/code/:tsCode?days=` / GET `/v1/ai-pick/code/:tsCode/latest` / POST `/v1/ai-pick/generate`（body: `{ts_code, as_of}`）。Handler 复用 `mustAIPickSvc` / `writeAIPickError` 模式；错误映射 400/404/503/500 同 G17.4 |
+| 关键 commit | `36afaae` |
+| 关联文件 | `server/api/v1/ai_pick.go` + 8 个 test case |
+| 关键决策 | **date 列 timezone 修复**：DSN `loc=Local` 让 GORM/Go-MySQL-driver 把 DATE 列 round-trip 出来带 `+08:00` suffix，而 UTC POST 写入的也是 `+08:00` 不同表示。直接 `pick_date = ?` 走 GORM 注入 time.Time 比较，绝对时间差 8h 漏掉行。**修法：range query**（`>= YYYY-MM-DD AND < +1d`） + handler default 改 `startOfTodayUTC()`。MySQL 自动把 DATETIME 转 DATE 比较；SQLite 走 lexicographic prefix 比较。**避免 `DATE_FORMAT`**（MySQL 专属，break SQLite test）。**GetLatestByCode 不受影响**（用 pick_time 不是 pick_date，microsecond 精度 + datetime 类型，无 timezone 问题）|
+| 已知遗留 | 9 case test 全过；dev verify 5/5 端点都对；mock LLM 让 action=unknown（真 LLM 配 openai provider 后自动解决） |
+
+---
+
+## G19.2 — 前端 AI 选股 dashboard（✅ branch `g19-ai-pick` `ce2bb2b`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G19.1 端点齐了，前端要可视化 |
+| 设计 | `AIPickView` 页面：日期选择器 + 刷新按钮 + 每条 pick 一张卡（ts_code + action badge + 置信度 + 模型 + 生成时间 + reason + "再生成" 按钮）。空态提示 "G19.3 cron 17:30 自动跑批"。Action badge 颜色：buy=红、sell=绿、hold=灰、unknown=默认 |
+| 关键 commit | `ce2bb2b` |
+| 关联文件 | `frontend/src/api/ai_pick.ts` (135 行) + `frontend/src/views/AIPickView.vue` (210 行) + `frontend/tests/ai_pick.test.ts` (18 cases) + router 注册 `/ai-pick` 路由 |
+| 关键决策 | **同 G18.5 pattern**：API client 共用 toNum helper（避免循环 import），404 → null 不 throw，404 显示空态。**"再生成" 按钮** 让用户手动 re-trigger LLM 不用等 17:30 cron。**mock LLM 让 action=unknown 是预期行为** — 真 LLM 配 openai provider 后 action/confidence 自动 populate，无需改代码 |
+| 已知遗留 | 无 StockDetail panel 集成（计划做 G19.4 但跳过 — dashboard 够用） |
+
+---
+
+## G19.3 — ai_pick_sync cron 驱动（✅ branch `g19-ai-pick` `3a29e17`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G19.2 dashboard 需要数据填充，post-close 17:30 自动跑批 |
+| 设计 | `AIPickSync(svc, db, log)` 返 cron closure。`aiPickSyncCodes` 复用 `hotCodes()`（跟 depth hot tier 同集合，未来可拆）。Per-code 失败 non-fatal（log + skip，job_log 仍记 success-with-N-rows）。`aiPickSyncTimeout = 10min`（50-200 个 watchlist × 5s/real LLM ≈ 250s）|
+| 关键 commit | `3a29e17` |
+| 关联文件 | `server/jobs/ai_pick_sync.go` + 4 个 test case + dispatch.go 注册 + config.yaml `0 30 17 * * 1-5`（17:30 工作日，zt_pool 17:00 + daily_analysis 18:00 中间）|
+| 关键决策 | **Per-code 失败不 fail 整 tick**（一个 LLM 限流 / 临时错误不应该让 49 个好的 pick 全丢）。**aiPickSyncCodes 复用 hotCodes**（watchlist ∪ config.Depth.HotCodes），暂不拆 — G19.x 拆的话加 `config.AIPick.HotCodes` 段。**dev 验证** 5 个 watchlist 码手动 trigger → 5 picks 落库 + job_log success，pipeline 端到端 OK |
+| 已知遗留 | 无 |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`

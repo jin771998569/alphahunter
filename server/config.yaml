@@ -209,6 +209,17 @@ scheduler:
     - name: "snapshot_daily"
       spec: "0 45 16 * * 1-5"
       enabled: false
+    # ---- AI 选股 daily batch (G19.3) ----
+    # Post-close pick run: 17:30 weekdays. Sits between the
+    # G17.3 zt_pool_sync (17:00) and the G10.3 daily_analysis
+    # (18:00) so the daily dashboard has a fresh pick to
+    # render. Sequential per-code LLM call (no fan-out); the
+    # dev mock LLM is essentially instant while a real LLM
+    # at ~5s/call × 50 hot codes ≈ 250s worst case fits the
+    # 10-minute job timeout.
+    - name: "ai_pick_sync"
+      spec: "0 30 17 * * 1-5"
+      enabled: false  # 默认关 — LLM provider 配好 + watchlist 非空才打开
 
 # 新闻聚合（Phase G10.6）
 news:

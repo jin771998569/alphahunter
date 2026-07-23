@@ -101,6 +101,16 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '涨停板' },
   },
   {
+    // Phase G19.2: AI 选股 dashboard. date query param sets
+    // the snapshot; default = today. Per-card "再生成"
+    // button POSTs /v1/ai-pick/generate for the ts_code.
+    // Backed by /api/v1/ai-pick.
+    path: '/ai-pick',
+    name: 'ai-pick',
+    component: () => import('@/views/AIPickView.vue'),
+    meta: { title: 'AI 选股' },
+  },
+  {
     // Phase G14.1: scheduler admin UI — CRUD on the
     // scheduler_jobs table. Auto-refresh + manual Run / Edit /
     // Delete. Backing API: /api/v1/system/scheduler/jobs[/:name].

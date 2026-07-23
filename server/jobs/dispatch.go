@@ -217,6 +217,19 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		return RunWithLogging(deps.DB, name,
 			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
+	case "ai_pick_sync":
+		// Phase G19.3: post-close daily pick batch. Skips
+		// registration when the AIPickService isn't wired
+		// (no LLM providers enabled in config.yaml) so
+		// the scheduler doesn't try to invoke a nil
+		// service.
+		if global.AH_AI_PICK_SVC == nil {
+			global.AH_LOG.Warn("ai_pick_sync: aiPickSvc nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			AIPickSync(global.AH_AI_PICK_SVC, deps.DB, global.AH_LOG), lock, lockTTL), true
+
 	case "pankou_housekeep":
 		// All three G18 services may be nil; the housekeeping
 		// function itself short-circuits when all three are nil

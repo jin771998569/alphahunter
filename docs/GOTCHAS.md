@@ -1377,3 +1377,107 @@ else {
 ## [占位] 更多 gotcha 待 append
 
 新发现直接加在下方，按"陷阱 / 触发条件 / 影响范围 / 修法 / 参考"五段写。
+
+---
+
+## G19 AI 选股 `ai_pick` DATE 列 + DSN loc=Local 一起掉坑：直接 WHERE 比较会差 8 小时
+
+**陷阱**：G19.1 dev verify 时 POST 写一行 pick_date=2026-07-22T00:00:00Z（UTC），GET ?date=2026-07-22 返 404，DB 里确实有这一行。直观看是 timezone 问题，根因比这深一层。
+
+`alphahunter.config.db.dsn` 是 `...?loc=Local`，Go-MySQL-driver 把 MySQL DATE 列读回时给 time.Time 加 `+08:00` 后缀（因为 loc=Local = CST）；但 INSERT 走 GORM，service 传 UTC 时间写进去时序列化出来是 `2026-07-22 00:00:00`（DATE 列无时区）。**读取和写入的 wire format 不对称**：
+
+- INSERT: GORM 把 `time.Time` 按 UTC 序列化成 `2026-07-22 00:00:00+00:00`，driver 把它转成 MySQL DATE `2026-07-22`
+- SELECT: MySQL 返 `2026-07-22`，driver 按 loc=Local 加 `+08:00` 后缀 = `2026-07-22 00:00:00+08:00`
+
+service 用 GORM `Where("pick_date = ?", t)` 时，Go 把 `t`（带 `+08:00` 后缀）传给 driver，driver 在 wire 上序列化时跟 DB 里的 DATE 值比较 — **绝对时间相差 8 小时**（`+08:00` 时间表示的同一时刻比 `+00:00` 表示的早 8h）。所以 `pick_date = 2026-07-22T00:00:00+08:00` 跟 `pick_date = 2026-07-22T00:00:00Z`（被 MySQL 解释为 `2026-07-22 00:00:00+00:00`）不是同一行。
+
+**触发条件**：
+- G19.1 写完服务 + handler 第一次 dev verify
+- 任何 type:date / type:datetime 列在 DSN `loc=Local` 下用 GORM 写 time.Time
+- 把写时区改成 UTC 也不行 — read path 还是 +08:00
+
+**alphahunter 影响范围**：
+- G19 ai_pick 表所有日期查询（GetByDate / GetByCode / GetLatestByCode）
+- 任何后续 Gxx 加 type:date 列的服务 — 同样坑
+- MySQL 是 DSN loc=Local，SQLite 是 in-memory 都受影响
+
+**绕开**：
+
+```go
+// 错的（time.Time 注入 → driver 跟 DATE 比较时差 8h）
+.Where("pick_date = ?", asOf)  // asOf 是 time.Time
+
+// 对的 1: range query + 字符串参数（MySQL/SQLite 都兼容）
+//   MySQL: pick_date >= '2026-07-22' AND pick_date < '2026-07-23'
+//     → DATE vs string 字面量比较，MySQL 自动转 datetime→date
+//   SQLite: 走 lexicographic prefix text 比较
+.Where("pick_date >= ? AND pick_date < ?",
+    startOfDay.Format("2006-01-02"),
+    endOfDay.Format("2006-01-02"),
+)
+
+// 对的 2: 用 DATE_FORMAT (MySQL only — SQLite 会报 no such function)
+.Where("DATE_FORMAT(pick_date, '%Y-%m-%d') = ?", dateStr)
+```
+
+G19.1 用了"对的 1"修法：service 内部把 input 转成 `YYYY-MM-DD` 字符串，range query 两端用字符串。SQLite / MySQL 都吃。
+
+handler default 同步改 `startOfTodayUTC()`（不是 `startOfTodayLocal()`）— 即使 DSN loc=Local，handler 显式传 UTC 后 service 内部再 normalize 一次，杜绝所有 timezone 漂移。
+
+**根治（架构层 refactor — 大改）**：
+- DSN 改 `loc=UTC`，所有 time.Time round-trip 都走 UTC，整个 codebase 不再有 +08:00 后缀漂移。**缺点**：影响所有现存 query（kline / chip / financial / top_list / zt_pool），每个 query 都要验 date 比较还是 datetime 比较。G19.1 阶段不动 — G19.x 留 TODO。
+- 或者：GORM 启用 `NowFunc: func() time.Time { return time.Now().UTC() }` 配 `loc=UTC` 的 DSN，混合模式 — write path UTC，read path 也 UTC，但 mysql connection 还是 +08:00
+- 再或者：所有 type:date 列改成 type:datetime + 半精度字符串（`"2026-07-22"`）独立存，query 永远是字符串比较 — 工程量较大，G19.x 不做
+
+**参考**：G19.1 提交 `36afaae` 完整 dev verify log + 修法 + 后续 fix-up；`server/service/ai_pick_service.go:197-249` GetByDate / GetByCode 范围查询实现；`server/api/v1/ai_pick.go:152-163` startOfTodayUTC 注释 + 用法；相关 G16.7 之前的 "SQLite timezone round-trip" gotcha 是同根问题但表现不同（SQLite 是 datetime ↔ time.Time 内部序列化问题，MySQL 是 DATE 列 round-trip suffix 问题）。
+
+---
+
+## G19 AI 选股 MockLLM 不返 JSON — dev 上 action="unknown" 是预期
+
+**陷阱**：G19.0 / G19.1 写完后 dev verify 看到 ai_pick 表里新行 action='unknown'、confidence=0、reason=''，以为 LLM 调用坏了。**实际是 MockLLM 故意只 echo 用户 prompt，不返 JSON**。
+
+G19.0 service 用 `parsePickResponse` 解析 LLM 响应：
+- 干净的 `{"action":"buy","confidence":0.7,"reason":"..."}` → 正常解析
+- ` ```json ... ``` ` wrapper → 剥掉 fence 再 parse
+- 任意非 JSON 文本（包括 echo 出来的 prompt）→ 报 parse 错，但 **不 fail 整个调用** — 仍然把行持久化：`action='unknown'`、`confidence=0`、raw_response 完整保留
+
+dev 上跑的 `MockConfig.FixedResponse` 留空时，`MockProvider.Chat` 把 EchoPrefix + 用户最后一条 message 当回包：
+```
+echo: "[mock] Stock code: 600519.SH\nTrade date: 2026-07-22"
+```
+
+这个字符串不是 JSON，所以 parse 失败，row 写入但 action='unknown'。**这是预期行为**，不是 bug。
+
+**触发条件**：
+- 第一次 dev 跑 `POST /v1/ai-pick/generate` 或 cron 触发
+- Mock LLM 配在 config.yaml 里（`llm.providers[].type=mock` + `enabled=true` 是默认）
+- 没配 OpenAI-compatible 真 LLM（`type=openai_compatible` + api_key）
+
+**影响范围**：
+- G19 ai_pick 表的 action/confidence 字段全是 'unknown' / 0
+- 前端 `AIPickView` 的 action badge 全是 'unknown'（默认 border）
+- `CancelSignalBadge` (G18) 跟这个无关 — 它根本不用 LLM
+
+**绕开**：
+- **dev 看 dashboard 是否正常**：raw_response 应该有 `[mock] ...` echo 文本；card 显示 "（无理由 — LLM 可能未返回有效 JSON）" 灰字 — 这是预期
+- **真要 LLM 返 JSON**：config.local.yaml 配 openai_compatible provider：
+  ```yaml
+  llm:
+    default_provider: openai_default
+    providers:
+      - name: openai_default
+        type: openai_compatible
+        enabled: true
+        base_url: "https://api.deepseek.com/v1"  # 或 OpenAI / 任何兼容
+        api_key: "sk-..."
+        model: "deepseek-chat"  # 或 gpt-4o-mini
+        timeout: 60
+  ```
+  Mock LLM 是 `enabled=false` / 不写，config 启动就跳过；openai provider 真发请求
+- **CI 跑测试**：service test 已经用 `MockConfig.FixedResponse` 模拟 JSON 响应（`ai_pick_service_test.go` 14 个 case 全过），所以 CI 完全独立
+
+**根治**：无。Mock provider 设计就是 deterministic echo — 它的价值就是 dev 不烧 API quota 又能让 LLM pipeline 跑通。要真 LLM 返 JSON，配真 provider（也是 0 代码改动）。
+
+**参考**：G19.0 提交 `61d3b29` `parsePickResponse` + `MockConfig.FixedResponse` 文档；G19.1 提交 `36afaae` dev verify 章节「mock LLM 让 action=unknown 是预期行为」；`server/source/llm/mock.go:82-100` Chat 实现 + `server/service/ai_pick_service.go:155-178` 解析 + bad-JSON 持久化逻辑。
+

@@ -184,4 +184,9 @@ var (
 	// (not a method — see service/cancel_signal_service.go) so
 	// the G18.3 poller can call it without taking a DB dep.
 	AH_CANCEL_SIGNAL_SVC *service.CancelSignalService
+
+	// AH_AI_PICK_SVC is the AI 选股 persistence + LLM-call
+	// layer (Phase G19.0). Depends on db + llm.Manager —
+	// nil when either is unavailable (handler 503 in that case).
+	AH_AI_PICK_SVC *service.AIPickService
 )

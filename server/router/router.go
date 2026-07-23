@@ -170,6 +170,20 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/large-order/:tsCode", v1.GetLargeOrderByCodeHandler)
 		apiV1.GET("/cancel-signal/:tsCode", v1.GetCancelSignalByCodeHandler)
 
+		// AI 选股 (Phase G19.1) — ai_pick table read + generate.
+		//   /ai-pick?date=                     → all picks for a date
+		//   /ai-pick/code/:tsCode?days=        → history for one code
+		//   /ai-pick/code/:tsCode/latest       → most recent pick
+		//   /ai-pick/generate                  → POST, trigger LLM call
+		// The daily batch is done by the G19.3 cron job; the
+		// /generate endpoint is for the admin UI's manual pick
+		// button and ad-hoc debugging.
+		apiV1.GET("/ai-pick", v1.GetAIPickByDateHandler)
+		apiV1.GET("/ai-pick/generate", v1.GetAIPickByDateHandler) // mirror (in case frontend hits GET first)
+		apiV1.POST("/ai-pick/generate", v1.PostAIPickGenerateHandler)
+		apiV1.GET("/ai-pick/code/:tsCode", v1.GetAIPickByCodeHandler)
+		apiV1.GET("/ai-pick/code/:tsCode/latest", v1.GetAIPickLatestByCodeHandler)
+
 		// Auth (Phase G7.1). Public routes (signup / login) live
 		// outside the auth group; /me requires Auth middleware.
 		// Registered before the auth-required group so the order is
