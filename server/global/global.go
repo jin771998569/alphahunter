@@ -194,4 +194,12 @@ var (
 	// (Phase G21.0). Depends on db only. nil when db is
 	// unavailable; handler 503s in that case.
 	AH_NEWS_SVC *service.NewsService
+
+	// AH_AUTO_TRADE_SVC is the G20.1 paper-trade orchestrator
+	// that turns ai_pick signals into position_transaction rows
+	// in a per-user "AI 模拟盘" portfolio. Depends on db +
+	// PortfolioService + TransactionService. nil when db is
+	// unavailable; the G20.2 cron 503s in that case (the
+	// scheduler skips registration when nil, see dispatch.go).
+	AH_AUTO_TRADE_SVC *service.AutoTradeService
 )

@@ -34,14 +34,22 @@ func NewTransactionService(db *gorm.DB) *TransactionService {
 }
 
 // RecordRequest / RecordResult —— 录一笔 buy / sell。
+//
+// G20.0: Source / SourcePickID added so the G20.2 auto-trade
+// cron can stamp trades with their origin ('auto_ai_pick' +
+// ai_pick.id). User-typed trades (via REST API) leave
+// Source='manual' / SourcePickID=nil — RecordRequest.Source
+// defaults to 'manual' when empty.
 type RecordRequest struct {
-	TSCode    string
-	Action    string // "buy" or "sell"
-	Shares    int
-	Price     decimal.Decimal
-	Fee       decimal.Decimal
-	TransDate time.Time
-	Note      string
+	TSCode       string
+	Action       string // "buy" or "sell"
+	Shares       int
+	Price        decimal.Decimal
+	Fee          decimal.Decimal
+	TransDate    time.Time
+	Note         string
+	Source       string  // "manual" (default) / "auto_ai_pick" / future
+	SourcePickID *int64  // ai_pick.id when Source = "auto_ai_pick"
 }
 
 type RecordResult struct {
@@ -77,6 +85,17 @@ func (s *TransactionService) Record(ctx context.Context, userID, portfolioID int
 	if req.TransDate.IsZero() {
 		req.TransDate = time.Now()
 	}
+	// G20.0: default Source = 'manual' for backward compat with
+	// G7.6 REST callers that don't set it. Whitespace-trim to
+	// avoid 'manual ' / ' auto_ai_pick' sneaking in via hand-built
+	// requests; unknown values are still allowed (column is
+	// unconstrained string) so future 'auto_fundamental' etc. don't
+	// need a service code change — just write the new string.
+	source := strings.ToLower(strings.TrimSpace(req.Source))
+	if source == "" {
+		source = "manual"
+	}
+	req.Source = source
 
 	// portfolio 归属校验（防越权）
 	owns, err := s.portfolioBelongsToUser(ctx, userID, portfolioID)
@@ -147,13 +166,15 @@ func (s *TransactionService) Record(ctx context.Context, userID, portfolioID int
 
 		// 2. 插 transaction log
 		trans := &model.PositionTransaction{
-			PortfolioID: portfolioID,
-			TSCode:      tsCode,
-			Action:      action,
-			Shares:      req.Shares,
-			Price:       req.Price,
-			Fee:         req.Fee,
-			TransDate:   req.TransDate,
+			PortfolioID:  portfolioID,
+			TSCode:       tsCode,
+			Action:       action,
+			Shares:       req.Shares,
+			Price:        req.Price,
+			Fee:          req.Fee,
+			TransDate:    req.TransDate,
+			Source:       req.Source,
+			SourcePickID: req.SourcePickID,
 		}
 		if n := strings.TrimSpace(req.Note); n != "" {
 			trans.Note = &n

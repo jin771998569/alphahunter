@@ -1592,3 +1592,85 @@ func scoreSentiment(text string) string {
 
 **参考**：G10.6 提交 `news_aggregator.go:96-114` word-list 定义；G21.2 提交 `567a7b7` `news_sync.go:114-115` 在 job 里调 `service.ScoreSentiment`；`server/service/news_aggregator.go:141-157` `ScoreSentiment` 公开函数 + G21.2 commit message 解释重命名原因。
 
+---
+
+## G20 `position_transaction.source_pick_id` 不加 FK — ai_pick 实际 immutable，FK 只强制 join 没收益
+
+**陷阱**：G20.0 设计 `position_transaction.source_pick_id` (nullable bigint) 时容易下意识加 `FOREIGN KEY (source_pick_id) REFERENCES ai_pick(id)` ——"数据完整性嘛"。**实际上 FK 在这个场景下零收益**：
+
+- ai_pick 行是 LLM 调用的产物，**immutable by design**（G19.0 docstring 顶部明确 `RawResponse` + `Action` + `Confidence` 写入后不变；G19.5 docs 把这个性质写进 contract）。换言之"ai_pick 行被改了 / 被删了"在 alphahunter 任何已知的 code path 下都不会发生。
+- 强约束的 FK 在 immutable 引用上**唯一的作用**是：阻止 ai_pick 表被人工 SQL 删除（运维 / 调试场景）。而 ai_pick 的"永久日志"性质正是分析师做 win-rate 分析的 ground truth —— 删 ai_pick 意味着丢历史信号。
+- 强约束的 FK 在 mutable 引用上**唯一的作用**是：阻止 transaction.source_pick_id 指向不存在的 ai_pick.id。immutable 引用根本不需要这个保护。
+
+**触发条件**：
+
+- G20.x 想加新 source 类型（'auto_fundamental' / 'auto_technical'），对应 source_pick_id 也要加 FK。**多 source 多 FK = schema 复杂**。
+- 分析师写 JOIN 拿"所有 auto-trade 关联的 ai_pick 信号"——用 `LEFT JOIN ai_pick ON ai_pick.id = position_transaction.source_pick_id WHERE source = 'auto_ai_pick'`，如果 ai_pick.id 跟 source_pick_id 失配，LEFT JOIN 返 NULL 行（让分析师知道"这条 trade 的源 pick 找不到了"）。**有 FK 时这个失配不可能发生**（FK 保证了引用存在），但反过来：FK 强制让运维事故的恢复路径走"DROP CONSTRAINT → DELETE → 重建"，是更重的代价。
+- 跨 schema 迁移（G20.x 后期如果把 ai_pick 移到独立 schema 或 cold storage 归档）—— FK 跨 schema 引用需要 explicit setup，跟 GORM AutoMigrate 冲突。
+
+**alphahunter 影响范围**：
+
+- 未来 G20.3 win-rate analyst JOIN：`SELECT pt.ts_code, pt.action, pt.price, ap.pick_time, ap.confidence, ap.reason FROM position_transaction pt LEFT JOIN ai_pick ap ON ap.id = pt.source_pick_id WHERE pt.source = 'auto_ai_pick' AND pt.trans_date >= ?`
+- LEFT JOIN 返 NULL 行的概率：实际**接近 0**（除非手工 SQL 删了 ai_pick 行），但 schema 留了"软失败"路径
+
+**绕开**：
+
+- 任何对 `position_transaction.source_pick_id` 的查询都用 LEFT JOIN（不是 INNER JOIN），失配行也保留
+- 运维事故恢复（误删 ai_pick 行）时，ad-hoc 写 SQL 修复而不是 alter table 加 FK
+
+**根治（架构层 — 不做）**：
+
+- 加 FK：纯减法（失去 LEFT JOIN 软失败路径 + 加 schema 迁移负担），零收益（ai_pick immutable 已有应用层保护）
+- 加 trigger：BEFORE DELETE ON ai_pick RAISE EXCEPTION（数据库层保护 immutable 性质）——更激进的 immutable 保护路线，需要权衡 query 性能
+
+**参考**：G20.0 提交 `3540a52` model 注释解释"no FK"；`server/model/user.go:84-95` PositionTransaction docstring 明确 source_pick_id 行为；G19.0 提交 `61d3b29` `server/model/ai_pick.go:38-50` ai_pick immutable 性质声明。
+
+---
+
+## G20.1 10% 固定仓位 + 不部分卖 — 简化分析但牺牲了资金利用率
+
+**陷阱**：G20.1 design 时容易想"10% 太死板，让用户配"或者"部分卖让 sell 信号更灵活"。**这两个 flexible option 都污染了 win-rate 分析**。
+
+**10% 固定仓位**的代价：
+- 资金利用率低：5 个 buy signal 同一天到 → 5 × 10% = 50% 部署，剩 50% 闲置。如果用户改 initial_cash 到 ¥5M 想"加速跑" → 5 × ¥500k = ¥2.5M 闲置，跑 1 年的 paper trade 跟 ¥1M 跑半年的 paper trade 等价，浪费时间
+- 大票买不动：¥1M × 10% = ¥100k 仓位，茅台 ¥1500/股 → 666 股 → round down to 600 股 = ¥90k。宁德时代 ¥200 → 500 股 = ¥100k 刚好。**小票（< ¥10）** 1 lot 也要 ¥1k，10% 都买得起；**大票（> ¥1000）** 10% 买不到 1 lot 永远 skip
+- 不会"满仓"：1 个 buy 不会部署 100% 资金 → 跟"等比例模拟真盘"有偏差
+
+**不部分卖**的代价：
+- 一个 sell 信号 = 清仓。如果 buy 时 10% × ¥1M = ¥100k → 1000 股茅台，sell 一次清仓 1000 股 — 一次性 P&L 波动大
+- 真实操盘：很多策略用 partial sell 分批出（先卖 30% 试水，再 30%，最后 40%）。G20.1 完全不模拟这个
+- 单笔 trade 的 realized_pl 跟"全部一次清"绑定，没办法分析"先平一半 + 让另一半飞"是否更优
+
+**为什么还这么做**：
+
+- **Win-rate 分析目标**：分析师想回答"AI 信号方向对不对"，不是"AI 仓位管理好不好"。**信号胜率跟仓位管理正交**——分开测才清楚
+- 仓位自适应会让"信号胜率"统计里混入"仓位效应"（"signal 5 of 10 right, but you made 2x because position sizing worked"）
+- 部分卖会让"单 signal 收益"分布变成 bimodal（清仓 vs partial），统计特征不稳定
+- 简化意味着 G20.2 cron 5min 内跑完 200 hot codes，1min 内跑完 50；复杂化（仓位自适应 + partial sell + 滑点 + 手续费）→ ~1 周工作量
+- 未来 G20.4 可以叠 "假设你按 X 策略做仓位管理" 的 post-hoc analysis 模拟，不需要改 cron 写表路径
+
+**触发条件**：
+
+- 看到 G20 paper trade records_affected < 实际 picks 数量（部分 skip 因为 0 lot）→ 想"调高仓位比例" 之前先想：是不是价太高买不动？初始资金够不够？
+- 看到 G20 单笔 trade realized_pl 一次性 +20% → 想"部分卖能不能 +30%" 之前先想：win-rate 分析依赖"信号方向 × 完整仓位"的简单映射，加 partial sell 让分析变 multi-axis
+
+**alphahunter 影响范围**：
+
+- G20 模拟盘 → 真实信号胜率分析（默认：所有 buy signal → 10% 仓位 → 不部分卖）
+- G20.3 dashboard 展示的"总收益曲线"会跟实盘不同步（实盘仓位自适应 + 真实滑点）—— 这是 **feature 不是 bug**，模拟盘就该是"信号方向"的清晰读数
+- 真实操盘（用户在 broker 端）跟 paper trade 的资金分配不同，但**信号 vs 仓位管理分开测**对长期调优更有价值
+
+**绕开（短期）**：
+
+- 想加仓位灵活：先跑 30 天 G20 默认看 baseline 胜率，再开"varying position"的实验组
+- 想部分卖：同上，跑 baseline 全平 vs 50% 平对比 30 天
+
+**根治（架构层 — 中改）**：
+
+- 加 `auto_trade_strategy` config：固定 4-5 个策略（fixed_fraction / equal_weight / kelly / vol_adjusted / momentum），G20 cron 按 strategy 字段写不同 source（如 'auto_ai_pick_ff' / 'auto_ai_pick_ew'）做 A/B
+- partial sell：trade schema 加 `phase` 列（'main' / 'partial_50' / 'exit'），sell signal 拆成 2-3 笔 partial transaction
+- 都比 G20.1 当前设计贵 3-5x 实施量 + 跨策略分析的统计方法
+
+**参考**：G20.1 提交 `26abe61` package doc 解释 why-fixed-10% / why-no-partial-sell；`server/service/auto_trade_service.go:1-50` + `executeBuy` / `executeSell` 注释；G20.4 docs G20.1 section 关键决策。
+
+

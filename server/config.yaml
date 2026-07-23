@@ -230,6 +230,18 @@ scheduler:
     - name: "news_sync"
       spec: "0 0 18 * * 1-5"
       enabled: false  # 默认关 — news.enabled=true 后打开
+    # ---- AI 模拟盘 auto-trade (G20.2) ----
+    # Post-close driver that converts today's ai_pick rows
+    # into position_transaction entries in the per-user
+    # "AI 模拟盘" portfolio (G20.0/G20.1). Sits AFTER
+    # ai_pick_sync 17:30 (picks must exist) + daily_analysis
+    # 18:00 + news_sync 18:00 — gives all upstream jobs 30min
+    # to settle their DB writes before this consumer reads.
+    # Skipped cleanly if either AutoTradeService or
+    # AIPickService is nil (db / llm unavailable).
+    - name: "auto_trade_sync"
+      spec: "0 30 18 * * 1-5"
+      enabled: false  # 默认关 — LLM 配好 + 打开 ai_pick_sync 后启用
 
 # 新闻聚合（Phase G10.6）
 news:
