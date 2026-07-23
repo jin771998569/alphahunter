@@ -123,6 +123,18 @@ func main() {
 			zap.String("phase", "G19.0"),
 		)
 	}
+	// G21.0 news / 公告流 persistence layer. Depends on
+	// db only (the news.Provider dependencies are injected
+	// by the G21.2 sync job, not at boot — the news
+	// service is a pure persistence layer that doesn't
+	// need to know about eastmoney / sina). Handler 503s
+	// if the service is nil (db unavailable at boot).
+	if global.AH_DB != nil {
+		global.AH_NEWS_SVC = service.NewNewsService(global.AH_DB, global.AH_LOG)
+		global.AH_LOG.Info("G21 services wired",
+			zap.String("phase", "G21.0"),
+		)
+	}
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()

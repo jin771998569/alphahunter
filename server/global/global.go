@@ -189,4 +189,9 @@ var (
 	// layer (Phase G19.0). Depends on db + llm.Manager —
 	// nil when either is unavailable (handler 503 in that case).
 	AH_AI_PICK_SVC *service.AIPickService
+
+	// AH_NEWS_SVC is the news / 公告流 persistence layer
+	// (Phase G21.0). Depends on db only. nil when db is
+	// unavailable; handler 503s in that case.
+	AH_NEWS_SVC *service.NewsService
 )
