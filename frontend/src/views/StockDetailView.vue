@@ -15,6 +15,7 @@ import { fetchChipDistribution, type ChipDistribution } from '@/api/chip'
 import { fetchDepthByCode, type DepthByCodeResp } from '@/api/depth'
 import { fetchLargeOrderByCode, type LargeOrderByCodeResp } from '@/api/large_order'
 import { fetchCancelSignalByCode, type CancelSignalByCodeResp } from '@/api/cancel_signal'
+import { fetchAIPickLatestByCode, type AIPickRow } from '@/api/ai_pick'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
@@ -24,6 +25,7 @@ import ZtPoolByCodePanel from '@/components/ZtPoolByCodePanel.vue'
 import DepthLadderChart from '@/components/DepthLadderChart.vue'
 import LargeOrderStream from '@/components/LargeOrderStream.vue'
 import CancelSignalBadge from '@/components/CancelSignalBadge.vue'
+import AIPickBadge from '@/components/AIPickBadge.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -56,6 +58,10 @@ const chipData = ref<ChipDistribution | null>(null)
 const depthData = ref<DepthByCodeResp | null>(null)
 const largeOrderData = ref<LargeOrderByCodeResp | null>(null)
 const cancelSignalData = ref<CancelSignalByCodeResp | null>(null)
+// G19.4: latest AI 选股 verdict for the current code. null
+// when the API returned 404 (no pick yet) or before the
+// first load. Cleared on code change in the watch handler.
+const aiPickData = ref<AIPickRow | null>(null)
 
 const ws = useWebSocket(() => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -108,6 +114,7 @@ watch(code, async (next, prev) => {
   depthData.value = null
   largeOrderData.value = null
   cancelSignalData.value = null
+  aiPickData.value = null
   wsError.value = ''
   loadWarnings.value = []
   await loadSnapshot()
@@ -161,6 +168,7 @@ async function loadSnapshot() {
       depthResult,
       largeOrderResult,
       cancelSignalResult,
+      aiPickResult,
     ] = await Promise.allSettled([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
@@ -169,6 +177,7 @@ async function loadSnapshot() {
       fetchDepthByCode(code.value),
       fetchLargeOrderByCode(code.value, { minutes: 1440 }),
       fetchCancelSignalByCode(code.value, { minutes: 60 }),
+      fetchAIPickLatestByCode(code.value),
     ])
 
     if (stockResult.status === 'fulfilled') {
@@ -212,6 +221,16 @@ async function loadSnapshot() {
       cancelSignalData.value = cancelSignalResult.value
     } else {
       cancelSignalData.value = null
+    }
+    // G19.4: latest AI verdict. fetchAIPickLatestByCode
+    // returns null on 404 (no pick yet for this code) which
+    // is the "no signal yet" case the badge handles via its
+    // empty-state branch. silent-fail on error per the G18.5
+    // pattern (each panel degrades independently).
+    if (aiPickResult.status === 'fulfilled') {
+      aiPickData.value = aiPickResult.value
+    } else {
+      aiPickData.value = null
     }
   } finally {
     loading.value = false
@@ -494,6 +513,26 @@ function formatProfitRatio(value: unknown): string {
             :minutes="60"
           />
         </div>
+      </div>
+    </section>
+
+    <!-- G19.4: AI 选股 latest verdict. Compact single-row
+         section below the 盘口 3-cell grid (which already
+         maxes out at 1024px breakpoint). -->
+    <section class="panel ai-pick-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          AI 选股 · 最新
+        </h2>
+        <span class="muted">LLM buy / sell / hold 判定</span>
+      </div>
+      <div class="panel-body">
+        <AIPickBadge
+          v-if="code"
+          :ts-code="code"
+          :data="aiPickData"
+          @refresh="loadSnapshot"
+        />
       </div>
     </section>
 

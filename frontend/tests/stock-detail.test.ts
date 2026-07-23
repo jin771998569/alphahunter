@@ -34,6 +34,15 @@ vi.mock('@/api/cancel_signal', () => ({
   fetchCancelSignalByCode: vi.fn(),
 }))
 
+// G19.4: AI 选股 latest-pick API. StockDetailView calls
+// fetchAIPickLatestByCode in the loadSnapshot parallel
+// fetch; without the mock, the test would hit a real
+// network and fail.
+vi.mock('@/api/ai_pick', () => ({
+  fetchAIPickLatestByCode: vi.fn(),
+  postAIPickGenerate: vi.fn(),
+}))
+
 vi.mock('@/composables/useWebSocket', async () => {
   const { ref } = await import('vue')
   return {
