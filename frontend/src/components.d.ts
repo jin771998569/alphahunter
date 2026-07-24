@@ -9,6 +9,7 @@ declare module 'vue' {
   export interface GlobalComponents {
     AIPickBadge: typeof import('./components/AIPickBadge.vue')['default']
     CancelSignalBadge: typeof import('./components/CancelSignalBadge.vue')['default']
+    CancelSignalBarChart: typeof import('./components/CancelSignalBarChart.vue')['default']
     ChipDistributionChart: typeof import('./components/ChipDistributionChart.vue')['default']
     ChipMetricsPanel: typeof import('./components/ChipMetricsPanel.vue')['default']
     DepthLadderChart: typeof import('./components/DepthLadderChart.vue')['default']

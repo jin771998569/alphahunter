@@ -27,6 +27,7 @@ import ZtPoolByCodePanel from '@/components/ZtPoolByCodePanel.vue'
 import DepthLadderChart from '@/components/DepthLadderChart.vue'
 import LargeOrderStream from '@/components/LargeOrderStream.vue'
 import CancelSignalBadge from '@/components/CancelSignalBadge.vue'
+import CancelSignalBarChart from '@/components/CancelSignalBarChart.vue'
 import AIPickBadge from '@/components/AIPickBadge.vue'
 import NewsPanel from '@/components/NewsPanel.vue'
 import ImbalancePanel from '@/components/ImbalancePanel.vue'
@@ -557,6 +558,16 @@ function formatProfitRatio(value: unknown): string {
             v-if="code"
             :data="cancelSignalData"
             :minutes="60"
+          />
+          <!-- G18.11a: 5-minute bucket histogram below the
+               badge. The badge gives the count summary;
+               the chart gives the temporal pattern. Both
+               share the same data prop so no extra fetch. -->
+          <CancelSignalBarChart
+            v-if="code"
+            :data="cancelSignalData"
+            :bucket-minutes="5"
+            :height="160"
           />
         </div>
       </div>

@@ -148,6 +148,18 @@ vi.mock('@/components/CancelSignalBadge.vue', () => ({
   },
 }))
 
+// G18.11a: cancel-signal bar chart (撤单柱状图) — uses
+// vue-echarts which doesn't play well with jsdom, so we
+// stub it. The bucketing logic is unit-tested in
+// cancel-signal.test.ts; here we only assert that
+// StockDetailView wires the panel + data prop.
+vi.mock('@/components/CancelSignalBarChart.vue', () => ({
+  default: {
+    props: ['data', 'bucketMinutes', 'height'],
+    template: '<div data-test="cancel-bar-chart-stub" :data-hasdata="!!(data && data.items && data.items.length)" :data-bucket="bucketMinutes" />',
+  },
+}))
+
 // G19.4: AI 选股 verdict badge stub. AIPickBadge has its own
 // test file (ai_pick.test.ts) for the API + parse details; here
 // we only assert that StockDetailView wires the panel + props.
@@ -428,6 +440,64 @@ describe('StockDetailView', () => {
     const spMatch = html.match(/data-test="spread-panel-stub"[^>]*data-len="(\d+)"/)
     expect(imbMatch?.[1]).toBe('1')
     expect(spMatch?.[1]).toBe('2')
+    wrapper.unmount()
+  })
+
+  // G18.11a: 撤单柱状图 panel. The bar chart is mounted
+  // alongside the G18.5 badge in the same 盘口 cell, sharing
+  // the same data prop (no extra fetch). We only assert
+  // that the chart stub is rendered with the right
+  // bucket_minutes and that data is forwarded.
+  it('renders the G18.11a cancel-signal bar chart with 5-minute buckets and no data on null', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchCancelSignalByCode } = await import('@/api/cancel_signal')
+    vi.mocked(fetchCancelSignalByCode).mockResolvedValue(null)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // The bar chart stub should be in the DOM with the
+    // configured bucket size and "no data" state.
+    expect(wrapper.html()).toContain('data-test="cancel-bar-chart-stub"')
+    expect(wrapper.html()).toContain('data-bucket="5"')
+    expect(wrapper.html()).toContain('data-hasdata="false"')
+    // The badge stub should still be there too.
+    expect(wrapper.html()).toContain('data-test="cancel-badge-stub"')
+    wrapper.unmount()
+  })
+
+  it('passes cancel-signal rows through to the bar chart when API returns data', async () => {
+    mockedRoute.params = { code: '000001.SZ' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '000001.SZ', name: '平安银行', market: 'SZ' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '000001.SZ', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchCancelSignalByCode } = await import('@/api/cancel_signal')
+    vi.mocked(fetchCancelSignalByCode).mockResolvedValue({
+      ts_code: '000001.SZ',
+      minutes: 60,
+      count: 3,
+      items: [
+        { id: 1, ts_code: '000001.SZ', signal_time: '2026-07-22T10:25:00Z', side: 'buy', level: 1, price: '10.00', volume_before: '200', volume_after: '50', volume_drop: '150', signal_type: 'rapid_drop', created_at: '2026-07-22T10:25:00Z' },
+        { id: 2, ts_code: '000001.SZ', signal_time: '2026-07-22T10:25:30Z', side: 'sell', level: 2, price: '10.05', volume_before: '300', volume_after: '0', volume_drop: '300', signal_type: 'sudden_clear', created_at: '2026-07-22T10:25:30Z' },
+        { id: 3, ts_code: '000001.SZ', signal_time: '2026-07-22T10:11:00Z', side: 'buy', level: 1, price: '10.00', volume_before: '100', volume_after: '20', volume_drop: '80', signal_type: 'rapid_drop', created_at: '2026-07-22T10:11:00Z' },
+      ],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Both badge and bar chart should see the same data.
+    const html = wrapper.html()
+    expect(html).toContain('data-test="cancel-badge-stub"')
+    expect(html).toContain('data-test="cancel-bar-chart-stub"')
+    expect(html).toContain('data-hasdata="true"')
+    // bucket_minutes was forwarded
+    expect(html).toContain('data-bucket="5"')
     wrapper.unmount()
   })
 })
