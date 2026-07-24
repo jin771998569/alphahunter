@@ -1759,5 +1759,112 @@ if len(klines) == 0 {
 
 **参考**：G20.3a 提交 `aa9ef77` `service/paper_trade_service.go:317-334` `benchKline` 静默返回 + 注释 "no kline data"; `PaperTrade.EquityCurve:345-348` 调用方 `log.Warn` 但 bench 缺失不 fail; `api/v1/paper_trade.go:96-100` 200 always 返 points（可能全 0）。
 
+---
+
+## G18.10 depth_snapshot 没有 bid1/ask1 列 —— L1 价格在 (side='buy'/'sell', level=1) 的 `price` 列
+
+**陷阱**：G18.10a 第一次草稿写 spread.Compute 时下意识假设 depth_snapshot 有 `bid1` + `ask1` 两列（"L1 单独存多正常"），结果编译过、test 跑出 "no such column: bid1" 才发现。
+
+**G18.0 schema 实际情况**（`server/model/depth_snapshot.go:37-47`）：
+
+```go
+type DepthSnapshot struct {
+    TSCode       string
+    SnapshotTime time.Time
+    Side         string            // "buy" / "sell"
+    Level        int               // 1, 2, 3, ...
+    Price        decimal.Decimal   // ← L1 价格在这里
+    Volume       decimal.Decimal
+    OrderCount   int
+    CreatedAt    time.Time
+}
+```
+
+`Side='buy' AND Level=1` 那一行的 `Price` 字段就是 L1 bid；`Side='sell' AND Level=1` 那一行的 `Price` 字段就是 L1 ask。**没有 `bid1` / `ask1` 列**。Volume + OrderCount 是该档位的总单数（不是 L1 专属）。
+
+**为什么这么设计**：
+
+- 公开源 eastmoney / akshare 都把 L1 bid/ask 当成"L1 档位的两个 side"返回，不是单独的 bid1/ask1 字段
+- schema 跟着源格式走：源用 (side, level) 二元组 + price + volume 表示一个档位
+- 想要 L1 mid 价？查 `side='buy' AND level=1` 的 Price + `side='sell' AND level=1` 的 Price，average 即可
+- 加 bid1/ask1 列会 redundant（跟 `side='buy'/'sell' AND level=1` 的 Price 重复）又让所有 INSERT/SELECT 多一次 NULL 处理
+
+**陷阱触发条件**：
+
+- G18.10a spread.Compute 第一次草稿：
+  ```go
+  SELECT bid1, ask1 FROM depth_snapshot WHERE ts_code = ? AND level = 1
+  ```
+  编译过（schema 解析没问题），test 报 "no such column: bid1"
+- 未来 G18.x follow-up 要做"top-of-book microstructure"分析时：直接读 level=1 的两个 side row
+- 数据迁移 / cross-table 关联时：记住这字段命名
+
+**alphahunter 影响范围**：
+
+- `service/extra_signals_service.go:242-258` spread.Compute 用嵌套子查询拿 bid1/ask1：
+  ```sql
+  SELECT
+    (SELECT price FROM depth_snapshot WHERE ts_code = ? AND side = 'buy' AND level = 1 ...) AS bid1,
+    (SELECT price FROM depth_snapshot WHERE ts_code = ? AND side = 'sell' AND level = 1 ...) AS ask1
+  ```
+- 任何 "L1 mid / L1 spread / top-of-book imbalance" 的 SQL 都得用 `side IN ('buy', 'sell') AND level = 1` 然后 group by side
+- depth_panel / depth_chart 前端组件（图、买卖档位）都按 (side, level) 二元组理解
+
+**绕开**：
+
+- 写任何新 spread / order-book microstructure SQL 时，**第一句"depth_snapshot 有 bid1/ask1 列吗"先看 schema**：没有，要从 `side='buy' AND level=1` 和 `side='sell' AND level=1` 的 `Price` 字段读
+- 在 service 层封装一个 `getL1BestBidAsk(ctx, db, tsCode, snapshotTime) (bid, ask, err)` helper —— G18.10a 第一次没封装，结果 spread.Compute 写了 18 行嵌套 SQL；G18.x follow-up 应该把这个抽出来
+
+**根治（架构层 — 不做）**：
+
+- 加 `bid1` / `ask1` 列：需要 ALTER TABLE + migration script + 处理 NULL（部分 snapshot 缺某 side）+ AutoMigrate 不支持列 drop。代价远超收益
+- 改 schema 用 `kind ENUM('bid1','ask1','bid2','ask2',...)`：更糟，lose 了 (side, level) 二元组的 extendability
+- 保留现状：原 schema 跟源格式一致，查询稍微多一两句 SQL 但语义清晰
+
+**参考**：G18.0 提交 `f08f00c` `server/model/depth_snapshot.go:14-46` 注释解释 source format mapping；G18.10a 提交 `c634534` `service/extra_signals_service.go:241-258` nested SELECT 实际查询；`tests/extra_signals_service_test.go` `setL1Prices` helper 演示 test-side 写法。
+
+---
+
+## G18.10 spread_signal crossed/locked book 没 model —— bid≥ask 是独立 anomaly
+
+**陷阱**：G18.10a spread.Compute 写边界条件时考虑了一个 case：bid >= ask 时 spread = `(ask - bid) / mid` 变成 ≤ 0。**"negative spread" 没物理意义**——这意味着 L1 订单簿 crossed（bidder 愿意买 ≥ asker 愿意卖）或 locked（bid = ask）：
+
+- **Crossed book**：bid 100.05 > ask 100.00，意味着 L1 应该在 100.00~100.05 之间撮合。理论上不会持续，因为一旦出现就触发撮合把价格推到 100.05。但实际可能因为延迟 / 数据源 / 节流等原因短暂出现
+- **Locked book**：bid 100.00 = ask 100.00，价差是 0。常见于高波动 / 暂停 / 节前
+
+**G18.10 处理**：spread.Compute 检测到 bid ≥ ask 时返 `Action='below_threshold'` + note `"crossed/locked book: bid=... ask=..."`，**不写 spread_signal 也不报错**。
+
+**为什么不 model**：
+
+- 跟 spread widening 不同的 anomaly 类别——spread 关心"流动性"（价格离散度），crossed/locked 关心"市场状态"（撮合是否发生）
+- 公开源数据质量差异：eastmoney / akshare 偶尔返 crossed book（feed 延迟）；这跟"spread 突然扩大"是两个不同信号，不该混到 spread_widening 里
+- 单独 model 一个 "book_lock" 或 "book_cross" 信号需要新的表 + cron + endpoint + panel，工程量比 spread_widening 大
+- 现在 below_threshold + note 让 operator 看得到异常（log warn + UI 显式渲染），但不在 cron 里噪
+
+**陷阱触发条件**：
+
+- Operator 看到 spread_signal 表长时间没新行 → 怀疑 cron 没跑或 data 不更新 → **实际上 crossed/locked book 在 dev / 公开源常态存在**（不是 bug）
+- "spread 是 0 的日子" 通常意味着 locked book（高波动 / 暂停），不是 "spread 算法错了"
+- G18.x follow-up 加 book_lock 信号时不要把 locked book 当 spread_widening 算（语义污染）
+
+**alphahunter 影响范围**：
+
+- `service/extra_signals_service.go:268-273` crossed/locked check + below_threshold return
+- `tests/extra_signals_service_test.go:TestSpread_CrossedBook` 验证：bid=100, ask=99 时返 below_threshold（不写 row）
+
+**绕开**：
+
+- 排查 spread_signal 空时：先看 `quote_realtime.bid1 / ask1` 是不是真正常（如果 quote_realtime 也 crossed/locked，源数据问题；如果 quote 正常但 spread 算出来 0，是 cancel_signal / large_order 缺的 deeper 问题）
+- Operator-facing 提示：UI 渲染 spread row 缺失时显式说"可能是 crossed/locked book 或 cron 未跑"（未来 G18.x follow-up：panel 加 "spread signal empty" hint）
+
+**根治（架构层 — 视情况）**：
+
+- 加 `book_lock` 信号：表 `book_lock_signal`（ts_code, signal_time, lock_type, duration_seconds），spread.Compute 检到 bid ≥ ask 时额外写一行；新 cron `book_lock_sync`（10s tick，hot tier）；新 endpoint `GET /v1/book-lock/:tsCode?minutes=`；新 panel `BookLockPanel`（StockDetail 加一列）。约 1-2 commit
+- 升级 spread_signal schema 加 `book_state ENUM('normal','crossed','locked')`：不需要新表新 cron 但需改 schema + service + UI 颜色
+- 都不痛不痒，目前 below_threshold + note 够用
+
+**参考**：G18.10a 提交 `c634534` `service/extra_signals_service.go:268-273` crossed/locked check + below_threshold；`tests/extra_signals_service_test.go:TestSpread_CrossedBook` test case；G18.0 提交 `f08f00c` depth_snapshot schema 注释解释 source format mapping（crossed book 是公开源常态）。
+
+
 
 
