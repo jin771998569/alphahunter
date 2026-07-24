@@ -34,6 +34,7 @@ declare module 'vue' {
     ElTag: typeof import('element-plus/es')['ElTag']
     ImbalancePanel: typeof import('./components/ImbalancePanel.vue')['default']
     KLineChart: typeof import('./components/KLineChart.vue')['default']
+    LargeOrderSideFlow: typeof import('./components/LargeOrderSideFlow.vue')['default']
     LargeOrderStream: typeof import('./components/LargeOrderStream.vue')['default']
     NewsPanel: typeof import('./components/NewsPanel.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']

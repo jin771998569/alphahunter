@@ -26,6 +26,7 @@ import TopListByCodePanel from '@/components/TopListByCodePanel.vue'
 import ZtPoolByCodePanel from '@/components/ZtPoolByCodePanel.vue'
 import DepthLadderChart from '@/components/DepthLadderChart.vue'
 import LargeOrderStream from '@/components/LargeOrderStream.vue'
+import LargeOrderSideFlow from '@/components/LargeOrderSideFlow.vue'
 import CancelSignalBadge from '@/components/CancelSignalBadge.vue'
 import CancelSignalBarChart from '@/components/CancelSignalBarChart.vue'
 import AIPickBadge from '@/components/AIPickBadge.vue'
@@ -197,7 +198,7 @@ async function loadSnapshot() {
       fetchKLine(code.value, { freq: 'daily', limit: 120 }),
       fetchChipDistribution(code.value),
       fetchDepthByCode(code.value),
-      fetchLargeOrderByCode(code.value, { minutes: 1440 }),
+      fetchLargeOrderByCode(code.value, { minutes: 1440 * 14 }),
       fetchCancelSignalByCode(code.value, { minutes: 60 }),
       fetchAIPickLatestByCode(code.value),
       fetchNewsLatestByCode(code.value, { limit: 10 }),
@@ -548,6 +549,18 @@ function formatProfitRatio(value: unknown): string {
             v-if="code"
             :data="largeOrderData"
             :days="1"
+          />
+          <!-- G18.11b: side-flow stacked bar (buy vs sell
+               per day) over a 14-day window. Complements
+               the stream (per-day-per-tier detail) by
+               aggregating the same data by side. Net
+               flow row at the top of the bar component
+               shows the actionable signal. -->
+          <LargeOrderSideFlow
+            v-if="code"
+            :data="largeOrderData"
+            :days-ago="14"
+            :height="180"
           />
         </div>
         <div class="pankou-cell">

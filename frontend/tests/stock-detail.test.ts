@@ -137,7 +137,18 @@ vi.mock('@/components/DepthLadderChart.vue', () => ({
 vi.mock('@/components/LargeOrderStream.vue', () => ({
   default: {
     props: ['data', 'days'],
-    template: '<div data-test="lo-stream-stub" :data-hasdata="!!data" />',
+    template: '<div data-test="lo-stream-stub" :data-hasdata="!!data" :data-days="days" />',
+  },
+}))
+
+// G18.11b: 大单 side-flow bar chart — uses vue-echarts so we
+// stub it. The aggregation logic is unit-tested in
+// large-order.test.ts; here we only assert StockDetailView
+// wires the panel + data + daysAgo props.
+vi.mock('@/components/LargeOrderSideFlow.vue', () => ({
+  default: {
+    props: ['data', 'daysAgo', 'height'],
+    template: '<div data-test="lo-side-flow-stub" :data-hasdata="!!(data && data.items && data.items.length)" :data-daysago="daysAgo" />',
   },
 }))
 
@@ -498,6 +509,65 @@ describe('StockDetailView', () => {
     expect(html).toContain('data-hasdata="true"')
     // bucket_minutes was forwarded
     expect(html).toContain('data-bucket="5"')
+    wrapper.unmount()
+  })
+
+  // G18.11b: 大单 side-flow bar chart. The parent's
+  // fetch window is bumped from 1 day (minutes: 1440) to
+  // 14 days (minutes: 1440 * 14) so the bar has enough
+  // data to draw a meaningful trend. The LargeOrderStream
+  // is unchanged in behavior — its `days="1"` prop still
+  // means "today only" because G18.11b also fixed the
+  // `days` prop to actually filter.
+  it('bumps large-order fetch window to 14 days and wires the side-flow bar chart', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchLargeOrderByCode } = await import('@/api/large_order')
+    vi.mocked(fetchLargeOrderByCode).mockResolvedValue(null)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // 14 days = 1440 * 14 = 20160 minutes
+    expect(fetchLargeOrderByCode).toHaveBeenCalledWith('600519.SH', { minutes: 20160 })
+    // Stream keeps today only
+    const streamMatch = wrapper.html().match(/data-test="lo-stream-stub"[^>]*data-days="(\d+)"/)
+    expect(streamMatch?.[1]).toBe('1')
+    // Bar uses the full 14-day window
+    const barMatch = wrapper.html().match(/data-test="lo-side-flow-stub"[^>]*data-daysago="(\d+)"/)
+    expect(barMatch?.[1]).toBe('14')
+    wrapper.unmount()
+  })
+
+  it('passes large-order rows through to both the stream and the side-flow bar', async () => {
+    mockedRoute.params = { code: '000001.SZ' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '000001.SZ', name: '平安银行', market: 'SZ' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '000001.SZ', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchLargeOrderByCode } = await import('@/api/large_order')
+    vi.mocked(fetchLargeOrderByCode).mockResolvedValue({
+      ts_code: '000001.SZ',
+      days: 14,
+      count: 2,
+      items: [
+        { id: 1, ts_code: '000001.SZ', trade_time: '2026-07-22', side: 'buy', price: '0', volume: '0', amount: '10000000', tier: '5m', order_type: '主力', created_at: '2026-07-22', updated_at: '2026-07-22' },
+        { id: 2, ts_code: '000001.SZ', trade_time: '2026-07-21', side: 'sell', price: '0', volume: '0', amount: '3000000', tier: '1m', order_type: '大单', created_at: '2026-07-21', updated_at: '2026-07-21' },
+      ],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const html = wrapper.html()
+    expect(html).toContain('data-test="lo-stream-stub"')
+    expect(html).toContain('data-test="lo-side-flow-stub"')
+    // Both panels see data
+    expect(html.match(/data-test="lo-stream-stub"[^>]*data-hasdata="true"/)).toBeTruthy()
+    expect(html.match(/data-test="lo-side-flow-stub"[^>]*data-hasdata="true"/)).toBeTruthy()
     wrapper.unmount()
   })
 })
