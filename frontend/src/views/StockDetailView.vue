@@ -80,6 +80,49 @@ const newsData = ref<NewsRow[] | null>(null)
 const imbalanceData = ref<ImbalanceRow[] | null>(null)
 const spreadData = ref<SpreadSignalRow[] | null>(null)
 
+// G18.11c: 盘口 panel period selector (1m / 5m / 15m).
+// Controls the cancel-signal fetch window and the bar
+// chart's bucket size. Default '5m' matches the prior
+// hard-coded behavior (60min window, 5min buckets) so
+// existing users see no change on first load.
+const pankouPeriod = ref<'1m' | '5m' | '15m'>('5m')
+
+/** Cancel-signal fetch window (minutes) by period. Wider
+ *  windows for longer periods so the bar count stays
+ *  consistent (≈12 bars for the common cases). */
+const cancelSignalMinutes = computed(() => {
+  if (pankouPeriod.value === '1m') return 30
+  if (pankouPeriod.value === '5m') return 60
+  return 120 // '15m'
+})
+
+/** Cancel-signal bar chart bucket size (minutes) by
+ *  period. Smaller buckets = more bars = finer temporal
+ *  resolution. */
+const cancelBarBucketMinutes = computed(() => {
+  if (pankouPeriod.value === '1m') return 1
+  if (pankouPeriod.value === '5m') return 5
+  return 15 // '15m'
+})
+
+/** Human-readable window label for the badge / cell head. */
+const cancelSignalWindowLabel = computed(() => {
+  const m = cancelSignalMinutes.value
+  if (m < 60) return `近 ${m} 分钟`
+  if (m < 1440) return `近 ${m / 60} 小时`
+  return `近 ${m / 1440} 天`
+})
+
+/** Radio options for the 盘口 period selector. The label
+ *  is the visible button text; the value is the period
+ *  token. Adding a 30m tier is a future option (would
+ *  pair with a 30min bucket and 4h window). */
+const pankouPeriodOptions: ReadonlyArray<{ value: '1m' | '5m' | '15m'; label: string }> = [
+  { value: '1m', label: '1m' },
+  { value: '5m', label: '5m' },
+  { value: '15m', label: '15m' },
+]
+
 const ws = useWebSocket(() => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${protocol}//${window.location.host}/ws/market`
@@ -187,7 +230,6 @@ async function loadSnapshot() {
       chipResult,
       depthResult,
       largeOrderResult,
-      cancelSignalResult,
       aiPickResult,
       newsResult,
       imbalanceResult,
@@ -199,12 +241,18 @@ async function loadSnapshot() {
       fetchChipDistribution(code.value),
       fetchDepthByCode(code.value),
       fetchLargeOrderByCode(code.value, { minutes: 1440 * 14 }),
-      fetchCancelSignalByCode(code.value, { minutes: 60 }),
       fetchAIPickLatestByCode(code.value),
       fetchNewsLatestByCode(code.value, { limit: 10 }),
       fetchImbalanceByCode(code.value, { minutes: 60 }),
       fetchSpreadSignalByCode(code.value, { minutes: 60 }),
     ])
+
+    // G18.11c: cancel signal is fetched separately (via
+    // reloadCancelSignal) so the period watch can re-fire
+    // just this fetch without reloading the whole snapshot.
+    // Initial load calls reloadCancelSignal too — single
+    // code path keeps the data flow symmetric.
+    await reloadCancelSignal()
 
     if (stockResult.status === 'fulfilled') {
       detail.value = stockResult.value
@@ -243,11 +291,6 @@ async function loadSnapshot() {
     } else {
       largeOrderData.value = null
     }
-    if (cancelSignalResult.status === 'fulfilled') {
-      cancelSignalData.value = cancelSignalResult.value
-    } else {
-      cancelSignalData.value = null
-    }
     // G19.4: latest AI verdict. fetchAIPickLatestByCode
     // returns null on 404 (no pick yet for this code) which
     // is the "no signal yet" case the badge handles via its
@@ -284,6 +327,42 @@ async function loadSnapshot() {
     loading.value = false
   }
 }
+
+/**
+ * Re-fetch cancel-signal data using the current period's
+ * window. G18.11c split this out of loadSnapshot so the
+ * period watch can re-fire just this fetch without
+ * reloading the whole snapshot (depth, kline, large_order,
+ * etc. don't depend on the period selector).
+ */
+async function reloadCancelSignal() {
+  if (!code.value) {
+    cancelSignalData.value = null
+    return
+  }
+  try {
+    const result = await fetchCancelSignalByCode(code.value, {
+      minutes: cancelSignalMinutes.value,
+    })
+    cancelSignalData.value = result
+  } catch {
+    // silent-fail per the G18.5 / G19.4 pattern: a
+    // panel-level error just leaves the data null and
+    // the component shows its own empty state.
+    cancelSignalData.value = null
+  }
+}
+
+/**
+ * G18.11c: 盘口 period switch. Only refetches cancel signal
+ * (depth is a snapshot, large_order is daily-aggregated;
+ * neither depends on the period). The bar chart's bucket
+ * size is bound to a computed so it updates reactively
+ * without a re-fetch.
+ */
+watch(pankouPeriod, () => {
+  void reloadCancelSignal()
+})
 
 function subscribe(tsCode: string) {
   if (!tsCode) return
@@ -528,7 +607,29 @@ function formatProfitRatio(value: unknown): string {
         <h2 class="panel-title">
           盘口 · 实时
         </h2>
-        <span class="muted">十档 / 大单 / 撤单代理</span>
+        <!-- G18.11c: 跨周期切换 (1m / 5m / 15m). 控制
+             cancel-signal 的 fetch 窗口 + bar chart 的
+             bucket size. depth 是 snapshot, large_order
+             是 daily-aggregated, 跟 period 无关.
+             Period + subtitle are grouped on the right
+             so the period radio doesn't end up centered
+             between the title and subtitle. -->
+        <div class="panel-head-right">
+          <el-radio-group
+            v-model="pankouPeriod"
+            size="small"
+            class="period-group"
+            data-testid="pankou-period-group"
+          >
+            <el-radio-button
+              v-for="p in pankouPeriodOptions"
+              :key="p.value"
+              :value="p.value"
+              :label="p.label"
+            />
+          </el-radio-group>
+          <span class="muted">十档 / 大单 / 撤单代理</span>
+        </div>
       </div>
       <div class="panel-body pankou-grid">
         <div class="pankou-cell">
@@ -565,21 +666,24 @@ function formatProfitRatio(value: unknown): string {
         </div>
         <div class="pankou-cell">
           <div class="cell-head">
-            撤单代理 · 近 60 分钟
+            撤单代理 · {{ cancelSignalWindowLabel }}
           </div>
           <CancelSignalBadge
             v-if="code"
             :data="cancelSignalData"
-            :minutes="60"
+            :minutes="cancelSignalMinutes"
           />
-          <!-- G18.11a: 5-minute bucket histogram below the
-               badge. The badge gives the count summary;
-               the chart gives the temporal pattern. Both
-               share the same data prop so no extra fetch. -->
+          <!-- G18.11a: bucket histogram below the badge.
+               G18.11c: bucket size is now bound to the
+               period selector (1m/5m/15m → 1/5/15 min
+               bucket). The badge gives the count
+               summary; the chart gives the temporal
+               pattern. Both share the same data prop
+               so no extra fetch. -->
           <CancelSignalBarChart
             v-if="code"
             :data="cancelSignalData"
-            :bucket-minutes="5"
+            :bucket-minutes="cancelBarBucketMinutes"
             :height="160"
           />
         </div>
@@ -955,6 +1059,24 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   justify-content: space-between;
   padding: var(--space-4) var(--space-5);
   border-bottom: 1px solid var(--border-secondary);
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+/* G18.11c: 盘口 period radio group sits between the title
+   and the subtitle. Uses el-radio-button's compact
+   segmented-control look so it doesn't compete with the
+   panel title. panel-head-right groups the period +
+   subtitle so the radio doesn't end up centered. */
+.panel-head-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.period-group :deep(.el-radio-button__inner) {
+  padding: 4px 12px;
+  font-size: var(--font-xs);
 }
 .panel-title {
   font-size: var(--font-md);
