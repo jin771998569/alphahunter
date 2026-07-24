@@ -227,6 +227,23 @@ function mountView() {
           props: ['title'],
           template: '<div class="alert-stub">{{ title }}</div>',
         },
+        // G18.11c: 盘口 period radio group. Stub the
+        // components so jsdom doesn't choke on the
+        // unplugin-vue-components resolution path.
+        // el-radio-group uses v-model under the hood
+        // (modelValue + update:modelValue event), so we
+        // render as a <select> with a @change that emits
+        // the v-model update — vue-test-utils' setValue
+        // works against <select> elements natively.
+        'el-radio-group': {
+          props: ['modelValue'],
+          emits: ['update:modelValue'],
+          template: '<select data-test="el-radio-group-stub" :data-value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>',
+        },
+        'el-radio-button': {
+          props: ['value', 'label'],
+          template: '<option data-test="el-radio-button-stub" :value="value">{{ label }}</option>',
+        },
       },
     },
   })
@@ -568,6 +585,111 @@ describe('StockDetailView', () => {
     // Both panels see data
     expect(html.match(/data-test="lo-stream-stub"[^>]*data-hasdata="true"/)).toBeTruthy()
     expect(html.match(/data-test="lo-side-flow-stub"[^>]*data-hasdata="true"/)).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  // G18.11c: 盘口 period radio group. Default is '5m'
+  // (matches the prior hard-coded behavior, so existing
+  // users see no change on first load).
+  it('renders the 盘口 period radio group with default 5m and three options', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const html = wrapper.html()
+    // The radio group stub exposes the current modelValue.
+    expect(html).toMatch(/data-test="el-radio-group-stub" data-value="5m"/)
+    // Three radio buttons (1m, 5m, 15m) with the right values.
+    const buttons = html.match(/data-test="el-radio-button-stub" value="(\d+m)"/g) ?? []
+    expect(buttons).toHaveLength(3)
+    expect(buttons.join(',')).toContain('value="1m"')
+    expect(buttons.join(',')).toContain('value="5m"')
+    expect(buttons.join(',')).toContain('value="15m"')
+    wrapper.unmount()
+  })
+
+  it('fetches cancel-signal with the default-5m window (60 minutes) on initial load', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchCancelSignalByCode } = await import('@/api/cancel_signal')
+    vi.mocked(fetchCancelSignalByCode).mockResolvedValue(null)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Default 5m → 60min window, exactly once on initial load.
+    expect(vi.mocked(fetchCancelSignalByCode)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(fetchCancelSignalByCode)).toHaveBeenLastCalledWith('600519.SH', { minutes: 60 })
+    wrapper.unmount()
+  })
+
+  it('refetches cancel-signal with a new window when the period changes', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchCancelSignalByCode } = await import('@/api/cancel_signal')
+    vi.mocked(fetchCancelSignalByCode).mockResolvedValue(null)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Switch to '1m' (30min window) and '15m' (120min window)
+    // in sequence. Each switch should re-fire the cancel
+    // signal fetch with the matching minutes.
+    const radioGroup = wrapper.find('[data-test="el-radio-group-stub"]')
+    // The stub doesn't fully emulate v-model wiring, so
+    // we set pankouPeriod directly via the component's
+    // exposed state. We do this by finding the radio
+    // group and triggering a change with the new value.
+    await radioGroup.setValue('1m')
+    await flushPromises()
+    expect(vi.mocked(fetchCancelSignalByCode)).toHaveBeenLastCalledWith('600519.SH', { minutes: 30 })
+
+    await radioGroup.setValue('15m')
+    await flushPromises()
+    expect(vi.mocked(fetchCancelSignalByCode)).toHaveBeenLastCalledWith('600519.SH', { minutes: 120 })
+
+    // And back to 5m (60min window).
+    await radioGroup.setValue('5m')
+    await flushPromises()
+    expect(vi.mocked(fetchCancelSignalByCode)).toHaveBeenLastCalledWith('600519.SH', { minutes: 60 })
+
+    // 1 initial + 3 changes = 4 calls total
+    expect(vi.mocked(fetchCancelSignalByCode)).toHaveBeenCalledTimes(4)
+    wrapper.unmount()
+  })
+
+  it('passes the period-aware bucket size to the cancel-signal bar chart', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Default 5m → bucket=5
+    expect(wrapper.html()).toMatch(/data-test="cancel-bar-chart-stub"[^>]*data-bucket="5"/)
+
+    // Switch to 1m → bucket=1
+    const radioGroup = wrapper.find('[data-test="el-radio-group-stub"]')
+    await radioGroup.setValue('1m')
+    await flushPromises()
+    expect(wrapper.html()).toMatch(/data-test="cancel-bar-chart-stub"[^>]*data-bucket="1"/)
+
+    // Switch to 15m → bucket=15
+    await radioGroup.setValue('15m')
+    await flushPromises()
+    expect(wrapper.html()).toMatch(/data-test="cancel-bar-chart-stub"[^>]*data-bucket="15"/)
     wrapper.unmount()
   })
 })
