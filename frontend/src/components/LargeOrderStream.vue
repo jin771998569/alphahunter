@@ -54,7 +54,13 @@ const groups = computed<GroupedDate[]>(() => {
     out.push({ date, rows, net })
   }
   out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
-  return out
+  // G18.11b: `days` prop now actually filters to the latest
+  // N distinct dates. Previously the prop was cosmetic (only
+  // used in the heading). With the parent now fetching 14
+  // days of data, the stream needs to filter to keep the
+  // cell compact — the new G18.11b bar chart uses the full
+  // 14-day window for the side-flow aggregate.
+  return out.slice(0, Math.max(1, props.days))
 })
 
 const hasData = computed(() => groups.value.length > 0)
