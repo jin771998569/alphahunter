@@ -55,7 +55,7 @@ func extraSignalsTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 		global.AH_SPREAD_SVC = oldSp
 	})
 	global.AH_IMBALANCE_SVC = service.NewOrderBookImbalanceService(db, zap.NewNop())
-	global.AH_SPREAD_SVC = service.NewSpreadSignalService(db, zap.NewNop())
+	global.AH_SPREAD_SVC = service.NewSpreadSignalService(db, zap.NewNop(), 0)
 
 	apiV1 := r.Group("/api/v1")
 	apiV1.Use(func(c *gin.Context) {
@@ -196,7 +196,7 @@ func TestExtraSignals_NoUserID(t *testing.T) {
 		global.AH_SPREAD_SVC = oldSp
 	})
 	global.AH_IMBALANCE_SVC = service.NewOrderBookImbalanceService(db, zap.NewNop())
-	global.AH_SPREAD_SVC = service.NewSpreadSignalService(db, zap.NewNop())
+	global.AH_SPREAD_SVC = service.NewSpreadSignalService(db, zap.NewNop(), 0)
 	apiV1 := r.Group("/api/v1")
 	// NB: no user_id middleware — handler should 401.
 	apiV1.GET("/orderbook-imbalance/:tsCode", GetOrderBookImbalanceByCodeHandler)

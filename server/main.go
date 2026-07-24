@@ -166,7 +166,7 @@ func main() {
 	// cleanly via the dispatch guard when both are nil.
 	if global.AH_DB != nil {
 		global.AH_IMBALANCE_SVC = service.NewOrderBookImbalanceService(global.AH_DB, global.AH_LOG)
-		global.AH_SPREAD_SVC = service.NewSpreadSignalService(global.AH_DB, global.AH_LOG)
+		global.AH_SPREAD_SVC = service.NewSpreadSignalService(global.AH_DB, global.AH_LOG, global.AH_CONFIG.PankouConfig.SpreadWindow)
 		global.AH_LOG.Info("G18.10 services wired",
 			zap.String("phase", "G18.10a"),
 		)

@@ -392,3 +392,16 @@ pankou_retention:
   depth_retention: 1h
   cancel_retention: 24h
   large_order_retention: 720h  # 30 天 = 30 * 24h
+
+# G20.3 cleanup: pankou_config 调 G18.10 派生信号参数
+# (原来 hardcoded 在 extra_signals_service.go). 当前只
+# 暴露 spread_window (spread_widening 的 rolling baseline);
+# 其它参数 (imbalance_threshold / dedup_seconds) 还是 const,
+# G18.x follow-up 视情况再 config 化.
+#
+# 设 < 1m 会被 NewSpreadSignalService fallback 到 5m (跟
+# hardcoded default 一致). 0 = 用 default.
+#   调小 (e.g. 2m) → 更敏感, 信号更频繁
+#   调大 (e.g. 15m) → baseline 更平滑, 减少假信号
+pankou_config:
+  spread_window: 5m

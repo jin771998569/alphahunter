@@ -60,7 +60,15 @@ const SpreadWideningRatio = "1.5"
 // baseline is computed over. 5 minutes is enough to
 // smooth out single-tick noise without lagging real
 // liquidity changes.
-const SpreadWindowMinutes = 5
+//
+// G20.3 cleanup: was a package const, now a per-service
+// field. Operator can tune via `pankou_config.spread_window`
+// in config.yaml (yaml: `5m`, parsed as time.Duration)
+// without code changes. Default 5m preserves G18.10a
+// behavior. The const is kept as the default value used
+// by NewSpreadSignalService (so tests that don't set
+// config get the old behavior).
+const defaultSpreadWindow = 5 * time.Minute
 
 // ImbalanceDedupSeconds is the lookback window for the
 // "is this signal already in the table" dedup check.
@@ -222,16 +230,35 @@ func (s *OrderBookImbalanceService) GetByCode(ctx context.Context, tsCode string
 }
 
 // SpreadSignalService computes spread-widening events.
+//
+// G20.3 cleanup: Window is the rolling baseline duration.
+// Was a package const (SpreadWindowMinutes = 5); now a
+// per-service field that operators can tune via
+// pankou_config.spread_window in config.yaml. The const
+// default-spread_window above is the package-level
+// fallback used when no config is wired.
 type SpreadSignalService struct {
-	db *gorm.DB
+	db  *gorm.DB
 	log *zap.Logger
+	// Window is the rolling baseline duration. Clamped
+	// to >= 1m in NewSpreadSignalService so we always
+	// get a meaningful baseline. Exported so main.go can
+	// set it after construction; not safe to mutate
+	// after the cron starts.
+	Window time.Duration
 }
 
-func NewSpreadSignalService(db *gorm.DB, log *zap.Logger) *SpreadSignalService {
+// NewSpreadSignalService wires the service with a
+// caller-supplied window. Pass 0 to fall back to the
+// default (defaultSpreadWindow = 5m).
+func NewSpreadSignalService(db *gorm.DB, log *zap.Logger, window time.Duration) *SpreadSignalService {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &SpreadSignalService{db: db, log: log}
+	if window < time.Minute {
+		window = defaultSpreadWindow
+	}
+	return &SpreadSignalService{db: db, log: log, Window: window}
 }
 
 // Compute reads the latest depth_snapshot for tsCode,
@@ -294,7 +321,7 @@ func (s *SpreadSignalService) Compute(ctx context.Context, tsCode string, signal
 	err = s.db.WithContext(ctx).Model(&model.DepthSnapshot{}).
 		Where("ts_code = ? AND side = 'buy' AND level = 1", tsCode).
 		Where("snapshot_time >= ? AND snapshot_time < ?",
-			signalTime.Add(-time.Duration(SpreadWindowMinutes)*time.Minute),
+			signalTime.Add(-s.Window),
 			signalTime).
 		Distinct("snapshot_time").
 		Order("snapshot_time ASC").
@@ -308,7 +335,7 @@ func (s *SpreadSignalService) Compute(ctx context.Context, tsCode string, signal
 	if len(snapshotTimes) < 3 {
 		return ComputeResult{
 			Action: "below_threshold",
-			Note:   fmt.Sprintf("insufficient history: %d snapshot(s) in last %dm", len(snapshotTimes), SpreadWindowMinutes),
+			Note:   fmt.Sprintf("insufficient history: %d snapshot(s) in last %s", len(snapshotTimes), s.Window),
 		}, nil
 	}
 	// Fetch bid+ask for each snapshot_time, compute
@@ -394,7 +421,7 @@ func (s *SpreadSignalService) Compute(ctx context.Context, tsCode string, signal
 		BaselineSpreadPct: baseline,
 		Ratio:             ratio,
 		SignalType:        model.SpreadSignalWidening,
-		WindowMinutes:     SpreadWindowMinutes,
+		WindowMinutes:     int(s.Window.Minutes()),
 	}
 	if err := s.db.WithContext(ctx).Create(row).Error; err != nil {
 		return ComputeResult{}, Wrap(fmt.Sprintf("spread.Compute:insert:%v", err), ErrInternal)

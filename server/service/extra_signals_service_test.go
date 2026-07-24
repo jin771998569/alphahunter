@@ -92,7 +92,7 @@ func newImbalanceSvc(t *testing.T, db *gorm.DB) *OrderBookImbalanceService {
 
 func newSpreadSvc(t *testing.T, db *gorm.DB) *SpreadSignalService {
 	t.Helper()
-	return NewSpreadSignalService(db, zap.NewNop())
+	return NewSpreadSignalService(db, zap.NewNop(), 0)
 }
 
 func TestImbalance_BuyExtreme(t *testing.T) {
@@ -379,5 +379,33 @@ func TestSpread_InsufficientHistory(t *testing.T) {
 	}
 	if res.Action != "below_threshold" {
 		t.Errorf("Action = %q, want below_threshold (insufficient history)", res.Action)
+	}
+}
+
+// G20.3 cleanup: NewSpreadSignalService accepts an
+// operator-configurable spread baseline window. Verify:
+//   - 0 (or < 1m) falls back to the 5m default
+//   - explicit value is honored
+//   - 1m floor is enforced (anything below 1m → 5m)
+func TestNewSpreadSignalService_WindowDefaults(t *testing.T) {
+	db := extraSignalsTestDB(t)
+	cases := []struct {
+		name     string
+		input    time.Duration
+		expected time.Duration
+	}{
+		{"zero → 5m default", 0, 5 * time.Minute},
+		{"below 1m → 5m default", 30 * time.Second, 5 * time.Minute},
+		{"exact 1m → 1m", 1 * time.Minute, 1 * time.Minute},
+		{"explicit 10m → 10m", 10 * time.Minute, 10 * time.Minute},
+		{"explicit 15m → 15m", 15 * time.Minute, 15 * time.Minute},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc := NewSpreadSignalService(db, zap.NewNop(), c.input)
+			if svc.Window != c.expected {
+				t.Errorf("Window = %s, want %s (input %s)", svc.Window, c.expected, c.input)
+			}
+		})
 	}
 }

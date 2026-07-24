@@ -184,6 +184,31 @@ type PankouRetention struct {
 	LargeOrderRetention time.Duration `mapstructure:"large_order_retention"`
 }
 
+// PankouConfig block (G20.3 cleanup). Configures the
+// G18.10 derived-signal computation parameters that
+// were hardcoded in the G18.10a service layer:
+//
+//   - SpreadWindow: the rolling baseline duration the
+//     spread_widening signal uses. Default 5m (preserves
+//     the G18.10a behavior). Operator can tune down
+//     (e.g. 2m) for a more reactive signal or up (e.g.
+//     15m) for a smoother baseline.
+//
+// Override pattern: set in config.yaml's `pankou_config:`
+// block; the value is read at boot via global.AH_CONFIG
+// and passed to NewSpreadSignalService. No re-deploy
+// needed for tuning — just a config edit + restart.
+//
+// Validation: a value < 1m is rejected by
+// NewSpreadSignalService (falls back to 5m). 0 = use
+// the default. Same "no auto-fallback once operator
+// wires the block" rule as PankouRetention — if you
+// write `spread_window: 30s` you get the 5m fallback
+// and a log warn at boot (TODO: add the warn).
+type PankouConfig struct {
+	SpreadWindow time.Duration `mapstructure:"spread_window"`
+}
+
 // WS block (Phase G13.2). Tunes the WebSocket market-data hub.
 //
 // Hub is built unconditionally at boot when WS.Enabled is true (no
@@ -285,4 +310,5 @@ type Config struct {
 	Metrics       Metrics       `mapstructure:"metrics"`
 	Depth         Depth         `mapstructure:"depth"`
 	PankouRetention PankouRetention `mapstructure:"pankou_retention"`
+	PankouConfig    PankouConfig    `mapstructure:"pankou_config"`
 }
