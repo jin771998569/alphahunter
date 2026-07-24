@@ -279,7 +279,7 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			return nil, false
 		}
 		return RunWithLogging(deps.DB, name,
-			PankouHousekeep(global.AH_DEPTH_SVC, global.AH_LARGE_ORDER_SVC, global.AH_CANCEL_SIGNAL_SVC, global.AH_LOG), lock, lockTTL), true
+			PankouHousekeep(global.AH_DEPTH_SVC, global.AH_LARGE_ORDER_SVC, global.AH_CANCEL_SIGNAL_SVC, global.AH_CONFIG.PankouRetention, global.AH_LOG), lock, lockTTL), true
 
 	default:
 		return nil, false
