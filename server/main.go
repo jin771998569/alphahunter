@@ -159,6 +159,18 @@ func main() {
 			zap.String("phase", "G20.3a"),
 		)
 	}
+	// G18.10 order-book imbalance + spread signal compute
+	// services. Both are pure read-then-write on
+	// depth_snapshot rows; nil if db unavailable. The
+	// G18.10 extra_signals_sync cron skips registration
+	// cleanly via the dispatch guard when both are nil.
+	if global.AH_DB != nil {
+		global.AH_IMBALANCE_SVC = service.NewOrderBookImbalanceService(global.AH_DB, global.AH_LOG)
+		global.AH_SPREAD_SVC = service.NewSpreadSignalService(global.AH_DB, global.AH_LOG)
+		global.AH_LOG.Info("G18.10 services wired",
+			zap.String("phase", "G18.10a"),
+		)
+	}
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()
