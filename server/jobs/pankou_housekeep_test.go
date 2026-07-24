@@ -9,6 +9,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"alphahunter/config"
 	"alphahunter/model"
 	"alphahunter/service"
 )
@@ -27,6 +28,21 @@ func pankouHousekeepTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db
+}
+
+// defaultRetention is the G18.8 hardcoded equivalent —
+// passed into the PankouHousekeep calls below to keep the
+// existing "1h/24h/30d" semantics under test, mirroring
+// the pre-G18.9 cron behavior. The new G18.9 test cases
+// (`TestPankouHousekeep_CustomRetention_OverridesDefault`,
+// `TestPankouHousekeep_ZeroRetentionSkipsTable`) exercise
+// the config-driven path with non-default values.
+func defaultRetention() config.PankouRetention {
+	return config.PankouRetention{
+		DepthRetention:      1 * time.Hour,
+		CancelRetention:     24 * time.Hour,
+		LargeOrderRetention: 30 * 24 * time.Hour,
+	}
 }
 
 func depthRowForHK(tsCode string, snapshotTime time.Time, side string, level int, price, vol string) model.DepthSnapshot {
@@ -56,7 +72,7 @@ func cancelSignalRowForHK(tsCode string, signalTime time.Time, side string, leve
 }
 
 func TestPankouHousekeep_AllServicesNilErrors(t *testing.T) {
-	job := PankouHousekeep(nil, nil, nil, zap.NewNop())
+	job := PankouHousekeep(nil, nil, nil, defaultRetention(), zap.NewNop())
 	if _, err := job(); err == nil {
 		t.Fatal("expected error when all services nil")
 	}
@@ -77,7 +93,7 @@ func TestPankouHousekeep_DepthPrunesOldRows(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	job := PankouHousekeep(depthSvc, nil, nil, zap.NewNop())
+	job := PankouHousekeep(depthSvc, nil, nil, defaultRetention(), zap.NewNop())
 	deleted, err := job()
 	if err != nil {
 		t.Fatalf("job: %v", err)
@@ -111,7 +127,7 @@ func TestPankouHousekeep_LargeOrderPrunes30dOld(t *testing.T) {
 		t.Fatalf("seed curr: %v", err)
 	}
 
-	job := PankouHousekeep(nil, loSvc, nil, zap.NewNop())
+	job := PankouHousekeep(nil, loSvc, nil, defaultRetention(), zap.NewNop())
 	deleted, err := job()
 	if err != nil {
 		t.Fatalf("job: %v", err)
@@ -141,7 +157,7 @@ func TestPankouHousekeep_CancelSignalPrunes24hOld(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	job := PankouHousekeep(nil, nil, cancelSvc, zap.NewNop())
+	job := PankouHousekeep(nil, nil, cancelSvc, defaultRetention(), zap.NewNop())
 	deleted, err := job()
 	if err != nil {
 		t.Fatalf("job: %v", err)
@@ -174,7 +190,7 @@ func TestPankouHousekeep_AllThree(t *testing.T) {
 		cancelSignalRowForHK("X.SH", now.Add(-25*time.Hour), "buy", 1, "rapid_drop"),
 	})
 
-	job := PankouHousekeep(depthSvc, loSvc, cancelSvc, zap.NewNop())
+	job := PankouHousekeep(depthSvc, loSvc, cancelSvc, defaultRetention(), zap.NewNop())
 	deleted, err := job()
 	if err != nil {
 		t.Fatalf("job: %v", err)
@@ -184,9 +200,9 @@ func TestPankouHousekeep_AllThree(t *testing.T) {
 	}
 }
 
-func TestPankouRetentionCutoffs(t *testing.T) {
+func TestPankouRetentionCutoffs_Default(t *testing.T) {
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
-	got := pankouRetentionCutoffs(now)
+	got := pankouRetentionCutoffs(defaultRetention(), now)
 	wantDepth := now.Add(-1 * time.Hour)
 	wantCancel := now.Add(-24 * time.Hour)
 	wantLO := now.Add(-30 * 24 * time.Hour)
@@ -198,5 +214,78 @@ func TestPankouRetentionCutoffs(t *testing.T) {
 	}
 	if !got.largeOrderCutoff.Equal(wantLO) {
 		t.Errorf("large_order cutoff = %s, want %s", got.largeOrderCutoff, wantLO)
+	}
+}
+
+// G18.9 new: a custom depth retention (say 30m) prunes a
+// row that's still inside the G18.8 default 1h window.
+func TestPankouHousekeep_CustomRetention_OverridesDefault(t *testing.T) {
+	db := pankouHousekeepTestDB(t)
+	depthSvc := service.NewDepthService(db, zap.NewNop())
+
+	now := time.Now()
+	// 45 minutes old — inside the 1h default but outside
+	// the 30m custom retention. Should be pruned.
+	oldish := now.Add(-45 * time.Minute)
+	// 5 minutes old — inside any retention.
+	fresh := now.Add(-5 * time.Minute)
+
+	if err := depthSvc.InsertBatch(t.Context(), []model.DepthSnapshot{
+		depthRowForHK("X.SH", oldish, "buy", 1, "1.00", "100"),
+		depthRowForHK("X.SH", fresh, "buy", 1, "1.00", "100"),
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// 30m retention — stricter than the 1h default.
+	custom := config.PankouRetention{
+		DepthRetention: 30 * time.Minute,
+	}
+	job := PankouHousekeep(depthSvc, nil, nil, custom, zap.NewNop())
+	deleted, err := job()
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	if deleted != 1 {
+		t.Errorf("deleted = %d, want 1 (45m-old row pruned by 30m custom)", deleted)
+	}
+	var remaining int64
+	db.Model(&model.DepthSnapshot{}).Count(&remaining)
+	if remaining != 1 {
+		t.Errorf("remaining = %d, want 1 (only the 5m-fresh row)", remaining)
+	}
+}
+
+// G18.9 new: a 0 retention for one table means "skip that
+// table" rather than "wipe everything". The cron logs a
+// warn and leaves rows in place.
+func TestPankouHousekeep_ZeroRetentionSkipsTable(t *testing.T) {
+	db := pankouHousekeepTestDB(t)
+	depthSvc := service.NewDepthService(db, zap.NewNop())
+
+	now := time.Now()
+	old := now.Add(-10 * time.Hour) // would normally be pruned at 1h
+
+	if err := depthSvc.InsertBatch(t.Context(), []model.DepthSnapshot{
+		depthRowForHK("X.SH", old, "buy", 1, "1.00", "100"),
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	zeroDepth := config.PankouRetention{
+		DepthRetention: 0, // operator typo'd — don't wipe
+	}
+	job := PankouHousekeep(depthSvc, nil, nil, zeroDepth, zap.NewNop())
+	deleted, err := job()
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	if deleted != 0 {
+		t.Errorf("deleted = %d, want 0 (zero retention = skip table)", deleted)
+	}
+	var remaining int64
+	db.Model(&model.DepthSnapshot{}).Count(&remaining)
+	if remaining != 1 {
+		t.Errorf("remaining = %d, want 1 (zero-retention skipped the table)", remaining)
 	}
 }

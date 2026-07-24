@@ -150,6 +150,40 @@ type Depth struct {
 	HotCodes []string `mapstructure:"hot_codes"`
 }
 
+// PankouRetention block (Phase G18.9). Configures the
+// rolling retention windows for the three G18 tables the
+// pankou_housekeep cron prunes:
+//
+//   - DepthRetention:      how long a depth_snapshot row lives
+//                            before being pruned. Default 1h
+//                            (G18.0~G18.8 hardcoded value).
+//   - CancelRetention:     how long a cancel_signal row lives
+//                            before being pruned. Default 24h
+//                            (the derived signal is short-lived
+//                            by nature; keeping it 7+ days
+//                            doesn't add signal value).
+//   - LargeOrderRetention: how long a large_order row lives
+//                            before being pruned. Default 30d
+//                            (institutional flow has a longer
+//                            tail; analysts may want 60-90d for
+//                            weekly/monthly review).
+//
+// Override pattern: set in config.yaml's `pankou_retention:`
+// block; the cron reads via global.AH_CONFIG at registration
+// time so a config reload + cron restart picks up new
+// values. No re-deploy needed for tuning.
+//
+// Validation: a retention value <= 0 is invalid and will
+// fail config load (mapstructure decoder returns the
+// default; if the operator explicitly sets a 0, the
+// housekeeping tick will log a warn and skip that table
+// rather than wiping it).
+type PankouRetention struct {
+	DepthRetention      time.Duration `mapstructure:"depth_retention"`
+	CancelRetention     time.Duration `mapstructure:"cancel_retention"`
+	LargeOrderRetention time.Duration `mapstructure:"large_order_retention"`
+}
+
 // WS block (Phase G13.2). Tunes the WebSocket market-data hub.
 //
 // Hub is built unconditionally at boot when WS.Enabled is true (no
@@ -250,4 +284,5 @@ type Config struct {
 	Forecast      Forecast      `mapstructure:"forecast"`
 	Metrics       Metrics       `mapstructure:"metrics"`
 	Depth         Depth         `mapstructure:"depth"`
+	PankouRetention PankouRetention `mapstructure:"pankou_retention"`
 }

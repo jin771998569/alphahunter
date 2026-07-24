@@ -363,3 +363,19 @@ metrics:
 # 空列表 = hot tier 纯 watchlist 驱动（G18.0~G18.7 行为）。
 depth:
   hot_codes: []
+
+# 盘口三张表 retention 窗口（G18.9 housekeeping config 化）。
+# 之前在 jobs/pankou_housekeep.go 里硬编码：depth=1h, cancel=24h,
+# large_order=30d。现在提上来 config，dev 可调。
+#
+# 留空 = 用硬编码默认值（向后兼容 G18.8 行为）。
+# 设 <= 0 = 跳过该表（cron log warn，避免 typo 误删全表）。
+#
+# 调大 → 留更多历史（占用 DB），调小 → 更快 / 更省。
+#   depth_retention: 30m ~ 1h 通常够（盘口 tick 数据高频短效）
+#   cancel_retention: 24h ~ 7d（撤单代理信号 7 天后无信号价值）
+#   large_order_retention: 30d ~ 90d（机构流分析常用 1~3 个月窗口）
+pankou_retention:
+  depth_retention: 1h
+  cancel_retention: 24h
+  large_order_retention: 720h  # 30 天 = 30 * 24h

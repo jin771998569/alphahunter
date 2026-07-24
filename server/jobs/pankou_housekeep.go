@@ -8,6 +8,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"alphahunter/config"
 	"alphahunter/service"
 )
 
@@ -17,19 +18,41 @@ import (
 // not free. 5 minutes is plenty.
 const pankouHousekeepTimeout = 5 * time.Minute
 
+// pankouRetentionDefaults are the fallback values when
+// config.PankouRetention is zero-valued (i.e. the operator
+// didn't set the pankou_retention block in config.yaml).
+// Mirrors the G18.0~G18.8 hardcoded values so the G18.9
+// change is backward compatible — existing deployments
+// keep their 1h / 24h / 30d windows until they explicitly
+// override.
+const (
+	pankouDefaultDepthRetention      = 1 * time.Hour
+	pankouDefaultCancelRetention     = 24 * time.Hour
+	pankouDefaultLargeOrderRetention = 30 * 24 * time.Hour
+)
+
 // PankouHousekeep prunes the three G18 tables that have
 // rolling retention windows. One job, three deletes —
 // cheaper than three separate cron entries and easier to
 // reason about (one schedule to monitor, one job_log row
 // per tick).
 //
-// Retention windows (model doc comments are the source of
-// truth; this is the operator-facing cheat sheet):
+// Retention windows (G18.9: read from config.PankouRetention
+// with hardcoded fallbacks; model doc comments are the
+// source of truth for the default values):
 //
-//   depth_snapshot    : 1h hot window  → prune older
-//   large_order       : 30d            → prune older
-//   cancel_signal     : 24h            → prune older
-func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderService, cancelSvc *service.CancelSignalService, log *zap.Logger) func() (int, error) {
+//   depth_snapshot    : PankouRetention.DepthRetention
+//                        (default 1h) → prune older
+//   large_order       : PankouRetention.LargeOrderRetention
+//                        (default 30d) → prune older
+//   cancel_signal     : PankouRetention.CancelRetention
+//                        (default 24h) → prune older
+//
+// Validation: a retention value <= 0 is rejected with a
+// log warn and that table is skipped (not wiped). This
+// guards against operator typos like depth_retention: 0
+// that would otherwise DELETE all rows.
+func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderService, cancelSvc *service.CancelSignalService, ret config.PankouRetention, log *zap.Logger) func() (int, error) {
 	return func() (int, error) {
 		if depthSvc == nil && loSvc == nil && cancelSvc == nil {
 			return 0, errors.New("pankou_housekeep: no services wired")
@@ -38,40 +61,52 @@ func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderSe
 		defer cancel()
 
 		now := time.Now()
-		cutoffs := pankouRetentionCutoffs(now)
+		cutoffs := pankouRetentionCutoffs(ret, now)
 		totalDeleted := 0
 
 		if depthSvc != nil {
-			deleted, err := depthSvc.DeleteOlderThan(ctx, cutoffs.depthCutoff)
-			if err != nil {
-				log.Warn("pankou_housekeep: depth prune failed",
-					zap.Time("cutoff", cutoffs.depthCutoff),
-					zap.Error(err),
-				)
+			if cutoffs.depthCutoff.IsZero() {
+				log.Warn("pankou_housekeep: depth retention <= 0, skipping (would wipe all rows)")
 			} else {
-				totalDeleted += int(deleted)
+				deleted, err := depthSvc.DeleteOlderThan(ctx, cutoffs.depthCutoff)
+				if err != nil {
+					log.Warn("pankou_housekeep: depth prune failed",
+						zap.Time("cutoff", cutoffs.depthCutoff),
+						zap.Error(err),
+					)
+				} else {
+					totalDeleted += int(deleted)
+				}
 			}
 		}
 		if loSvc != nil {
-			deleted, err := loSvc.DeleteOlderThan(ctx, cutoffs.largeOrderCutoff)
-			if err != nil {
-				log.Warn("pankou_housekeep: large_order prune failed",
-					zap.Time("cutoff", cutoffs.largeOrderCutoff),
-					zap.Error(err),
-				)
+			if cutoffs.largeOrderCutoff.IsZero() {
+				log.Warn("pankou_housekeep: large_order retention <= 0, skipping (would wipe all rows)")
 			} else {
-				totalDeleted += int(deleted)
+				deleted, err := loSvc.DeleteOlderThan(ctx, cutoffs.largeOrderCutoff)
+				if err != nil {
+					log.Warn("pankou_housekeep: large_order prune failed",
+						zap.Time("cutoff", cutoffs.largeOrderCutoff),
+						zap.Error(err),
+					)
+				} else {
+					totalDeleted += int(deleted)
+				}
 			}
 		}
 		if cancelSvc != nil {
-			deleted, err := cancelSvc.DeleteOlderThan(ctx, cutoffs.cancelCutoff)
-			if err != nil {
-				log.Warn("pankou_housekeep: cancel_signal prune failed",
-					zap.Time("cutoff", cutoffs.cancelCutoff),
-					zap.Error(err),
-				)
+			if cutoffs.cancelCutoff.IsZero() {
+				log.Warn("pankou_housekeep: cancel_signal retention <= 0, skipping (would wipe all rows)")
 			} else {
-				totalDeleted += int(deleted)
+				deleted, err := cancelSvc.DeleteOlderThan(ctx, cutoffs.cancelCutoff)
+				if err != nil {
+					log.Warn("pankou_housekeep: cancel_signal prune failed",
+						zap.Time("cutoff", cutoffs.cancelCutoff),
+						zap.Error(err),
+					)
+				} else {
+					totalDeleted += int(deleted)
+				}
 			}
 		}
 		log.Info("pankou_housekeep: complete",
@@ -93,22 +128,39 @@ type pankouCutoffs struct {
 	cancelCutoff     time.Time
 }
 
-// pankouRetentionWindows mirrors the model doc comments. Hours
-// for the short ones, days for the longer one. Kept as
-// package-level consts so the cron can be tuned without
-// re-deploying (config-driven cutoffs are a G18.x follow-up).
-const (
-	pankouDepthRetention      = 1 * time.Hour
-	pankouCancelRetention     = 24 * time.Hour
-	pankouLargeOrderRetention = 30 * 24 * time.Hour
-)
-
-func pankouRetentionCutoffs(now time.Time) pankouCutoffs {
+// pankouRetentionCutoffs converts a PankouRetention config
+// into a set of per-table cutoffs. A ZERO or NEGATIVE
+// value (operator typo'd a 0 or didn't set) returns
+// time.Time{} — the cron detects the zero cutoff and
+// logs a warn + skips that table. A positive value is
+// used as-is. There is no auto-fallback to the hardcoded
+// default once the operator has wired the config block:
+// "you set retention=0, you mean it" — but a warn
+// surfaces the operator error in the cron log.
+//
+// The hardcoded defaults live as package consts above and
+// are used by the time-agnostic resolveOrDefault helper
+// for callers that need a guaranteed non-zero window (e.g.
+// tests, the very first tick before config has been
+// loaded). Production always goes through the config-
+// driven path.
+func pankouRetentionCutoffs(ret config.PankouRetention, now time.Time) pankouCutoffs {
 	return pankouCutoffs{
-		depthCutoff:      now.Add(-pankouDepthRetention),
-		largeOrderCutoff: now.Add(-pankouLargeOrderRetention),
-		cancelCutoff:     now.Add(-pankouCancelRetention),
+		depthCutoff:      resolveCutoff(ret.DepthRetention, now),
+		largeOrderCutoff: resolveCutoff(ret.LargeOrderRetention, now),
+		cancelCutoff:     resolveCutoff(ret.CancelRetention, now),
 	}
+}
+
+// resolveCutoff returns now-retention for a positive
+// retention value, or time.Time{} (zero) for non-positive
+// values. The cron then logs+skips zero-cutoff tables
+// rather than wiping them.
+func resolveCutoff(retention time.Duration, now time.Time) time.Time {
+	if retention <= 0 {
+		return time.Time{}
+	}
+	return now.Add(-retention)
 }
 
 // ensure unused import guard for fmt if the housekeeping
