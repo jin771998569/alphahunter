@@ -17,6 +17,7 @@ import { fetchLargeOrderByCode, type LargeOrderByCodeResp } from '@/api/large_or
 import { fetchCancelSignalByCode, type CancelSignalByCodeResp } from '@/api/cancel_signal'
 import { fetchAIPickLatestByCode, type AIPickRow } from '@/api/ai_pick'
 import { fetchNewsLatestByCode, type NewsRow } from '@/api/news'
+import { fetchImbalanceByCode, fetchSpreadSignalByCode, type ImbalanceRow, type SpreadSignalRow } from '@/api/extra_signals'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
@@ -28,6 +29,8 @@ import LargeOrderStream from '@/components/LargeOrderStream.vue'
 import CancelSignalBadge from '@/components/CancelSignalBadge.vue'
 import AIPickBadge from '@/components/AIPickBadge.vue'
 import NewsPanel from '@/components/NewsPanel.vue'
+import ImbalancePanel from '@/components/ImbalancePanel.vue'
+import SpreadSignalPanel from '@/components/SpreadSignalPanel.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -68,6 +71,12 @@ const aiPickData = ref<AIPickRow | null>(null)
 // null when the API returned 404 (no news yet) or before the
 // first load. Cleared on code change in the watch handler.
 const newsData = ref<NewsRow[] | null>(null)
+// G18.10: order-book imbalance + spread-widening signals for
+// the current code. null when the API returned 404 (no
+// signals yet) or before the first load. Cleared on code
+// change in the watch handler.
+const imbalanceData = ref<ImbalanceRow[] | null>(null)
+const spreadData = ref<SpreadSignalRow[] | null>(null)
 
 const ws = useWebSocket(() => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -122,6 +131,8 @@ watch(code, async (next, prev) => {
   cancelSignalData.value = null
   aiPickData.value = null
   newsData.value = null
+  imbalanceData.value = null
+  spreadData.value = null
   wsError.value = ''
   loadWarnings.value = []
   await loadSnapshot()
@@ -177,6 +188,8 @@ async function loadSnapshot() {
       cancelSignalResult,
       aiPickResult,
       newsResult,
+      imbalanceResult,
+      spreadResult,
     ] = await Promise.allSettled([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
@@ -187,6 +200,8 @@ async function loadSnapshot() {
       fetchCancelSignalByCode(code.value, { minutes: 60 }),
       fetchAIPickLatestByCode(code.value),
       fetchNewsLatestByCode(code.value, { limit: 10 }),
+      fetchImbalanceByCode(code.value, { minutes: 60 }),
+      fetchSpreadSignalByCode(code.value, { minutes: 60 }),
     ])
 
     if (stockResult.status === 'fulfilled') {
@@ -250,6 +265,18 @@ async function loadSnapshot() {
       newsData.value = newsResult.value?.items ?? null
     } else {
       newsData.value = null
+    }
+    // G18.10: imbalance + spread signals. Same
+    // silent-fail-on-error pattern as the other panels.
+    if (imbalanceResult.status === 'fulfilled') {
+      imbalanceData.value = imbalanceResult.value?.items ?? null
+    } else {
+      imbalanceData.value = null
+    }
+    if (spreadResult.status === 'fulfilled') {
+      spreadData.value = spreadResult.value?.items ?? null
+    } else {
+      spreadData.value = null
     }
   } finally {
     loading.value = false
@@ -552,6 +579,42 @@ function formatProfitRatio(value: unknown): string {
           :data="aiPickData"
           @refresh="loadSnapshot"
         />
+      </div>
+    </section>
+
+    <!-- G18.10: order-book imbalance + spread-widening
+         signals. Two stacked compact panels (imbalance on
+         top, spread below) — same panel chrome as the
+         AI 选股 section above. Each panel uses its own
+         component to keep the parent template focused. -->
+    <section class="panel extra-signals-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          派生信号 · 订单簿
+        </h2>
+        <span class="muted">不平衡 / 价差扩大 · 近 60 分钟</span>
+      </div>
+      <div class="panel-body extra-signals-grid">
+        <div class="extra-signal-cell">
+          <div class="cell-head">
+            订单簿不平衡
+          </div>
+          <ImbalancePanel
+            v-if="code"
+            :ts-code="code"
+            :data="imbalanceData"
+          />
+        </div>
+        <div class="extra-signal-cell">
+          <div class="cell-head">
+            L1 价差扩大
+          </div>
+          <SpreadSignalPanel
+            v-if="code"
+            :ts-code="code"
+            :data="spreadData"
+          />
+        </div>
       </div>
     </section>
 
@@ -901,6 +964,34 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
 }
 @media (max-width: 1024px) {
   .pankou-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* G18.10: 派生信号 grid (imbalance + spread) — 2 columns,
+   stacks to 1 column on small screens. Same chrome as
+   the G18.5 盘口 3-cell grid (sister layout). */
+.extra-signals-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+.extra-signal-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+.cell-head {
+  font-size: var(--font-sm);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+@media (max-width: 1024px) {
+  .extra-signals-grid {
     grid-template-columns: 1fr;
   }
 }

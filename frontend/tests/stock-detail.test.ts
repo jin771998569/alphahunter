@@ -54,6 +54,15 @@ vi.mock('@/api/news', () => ({
   fetchNewsByCode: vi.fn(),
 }))
 
+// G18.10: order-book imbalance + spread signal APIs.
+// Both default to null (no signals yet) so the
+// component-level empty state renders. Specific tests
+// can override to assert wiring.
+vi.mock('@/api/extra_signals', () => ({
+  fetchImbalanceByCode: vi.fn().mockResolvedValue(null),
+  fetchSpreadSignalByCode: vi.fn().mockResolvedValue(null),
+}))
+
 vi.mock('@/composables/useWebSocket', async () => {
   const { ref } = await import('vue')
   return {
@@ -156,6 +165,23 @@ vi.mock('@/components/NewsPanel.vue', () => ({
   default: {
     props: ['tsCode', 'data'],
     template: '<div data-test="news-panel-stub" :data-tscode="tsCode" :data-len="data ? data.length : 0" />',
+  },
+}))
+
+// G18.10: imbalance + spread panel stubs. Each has its
+// own test file (extra_signals.test.ts) for the API
+// client; here we only assert that StockDetailView wires
+// the panel + tsCode + data props.
+vi.mock('@/components/ImbalancePanel.vue', () => ({
+  default: {
+    props: ['tsCode', 'data'],
+    template: '<div data-test="imbalance-panel-stub" :data-tscode="tsCode" :data-len="data ? data.length : 0" />',
+  },
+}))
+vi.mock('@/components/SpreadSignalPanel.vue', () => ({
+  default: {
+    props: ['tsCode', 'data'],
+    template: '<div data-test="spread-panel-stub" :data-tscode="tsCode" :data-len="data ? data.length : 0" />',
   },
 }))
 
@@ -331,6 +357,77 @@ describe('StockDetailView', () => {
     // data-len = 2 (the panel stub exposes the length)
     expect(wrapper.html()).toContain('data-len="2"')
     expect(wrapper.html()).toContain('data-tscode="000001.SZ"')
+    wrapper.unmount()
+  })
+
+  // G18.10: order-book imbalance + spread signal wiring.
+  // Verifies both panels are mounted with the right
+  // tsCode + 0-row data on the default-mock path
+  // (no signals yet).
+  it('renders the G18.10 imbalance and spread panels with 0 rows on null', async () => {
+    mockedRoute.params = { code: '600519.SH' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '600519.SH', name: '贵州茅台', market: 'SH' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchImbalanceByCode, fetchSpreadSignalByCode } = await import('@/api/extra_signals')
+    vi.mocked(fetchImbalanceByCode).mockResolvedValue(null)
+    vi.mocked(fetchSpreadSignalByCode).mockResolvedValue(null)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(fetchImbalanceByCode).toHaveBeenCalledWith('600519.SH', { minutes: 60 })
+    expect(fetchSpreadSignalByCode).toHaveBeenCalledWith('600519.SH', { minutes: 60 })
+    expect(wrapper.html()).toContain('data-test="imbalance-panel-stub"')
+    expect(wrapper.html()).toContain('data-test="spread-panel-stub"')
+    expect(wrapper.html()).toContain('data-tscode="600519.SH"')
+    // 0 rows on null
+    expect(wrapper.html()).toContain('data-len="0"')
+    wrapper.unmount()
+  })
+
+  it('passes imbalance + spread rows through to the panels when API returns data', async () => {
+    mockedRoute.params = { code: '000001.SZ' }
+    vi.mocked(fetchStockDetail).mockResolvedValue({ ts_code: '000001.SZ', name: '平安银行', market: 'SZ' } as never)
+    vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
+    vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '000001.SZ', freq: 'daily', adj: 'qfq', points: [] } as never)
+
+    const { fetchImbalanceByCode, fetchSpreadSignalByCode } = await import('@/api/extra_signals')
+    vi.mocked(fetchImbalanceByCode).mockResolvedValue({
+      ts_code: '000001.SZ',
+      minutes: 60,
+      count: 1,
+      items: [
+        { id: 1, ts_code: '000001.SZ', signal_time: '2026-07-22T10:00:00Z', bid_total: '1000', ask_total: '100', imbalance_pct: '0.8182', signal_type: 'imbalance_buy_extreme', levels_used: 5, created_at: '2026-07-22T10:00:00Z' },
+      ],
+    })
+    vi.mocked(fetchSpreadSignalByCode).mockResolvedValue({
+      ts_code: '000001.SZ',
+      minutes: 60,
+      count: 2,
+      items: [
+        { id: 1, ts_code: '000001.SZ', signal_time: '2026-07-22T10:00:00Z', bid1: '100', ask1: '102', curr_spread_pct: '0.02', baseline_spread_pct: '0.001', ratio: '20', signal_type: 'spread_widening', window_minutes: 5, created_at: '2026-07-22T10:00:00Z' },
+        { id: 2, ts_code: '000001.SZ', signal_time: '2026-07-22T10:01:00Z', bid1: '100', ask1: '101.5', curr_spread_pct: '0.015', baseline_spread_pct: '0.001', ratio: '15', signal_type: 'spread_widening', window_minutes: 5, created_at: '2026-07-22T10:01:00Z' },
+      ],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Imbalance panel sees 1 row, spread panel sees 2.
+    // The stub template uses data-len for the row count.
+    const html = wrapper.html()
+    // Both panels share the same data-tscode attribute on
+    // the same element (only one of each kind per page);
+    // use a per-panel selector via data-test.
+    expect(html).toContain('data-test="imbalance-panel-stub"')
+    expect(html).toContain('data-test="spread-panel-stub"')
+    // Verify row counts via the data-len attr on each.
+    const imbMatch = html.match(/data-test="imbalance-panel-stub"[^>]*data-len="(\d+)"/)
+    const spMatch = html.match(/data-test="spread-panel-stub"[^>]*data-len="(\d+)"/)
+    expect(imbMatch?.[1]).toBe('1')
+    expect(spMatch?.[1]).toBe('2')
     wrapper.unmount()
   })
 })
