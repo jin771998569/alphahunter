@@ -1865,6 +1865,106 @@ type DepthSnapshot struct {
 
 **参考**：G18.10a 提交 `c634534` `service/extra_signals_service.go:268-273` crossed/locked check + below_threshold；`tests/extra_signals_service_test.go:TestSpread_CrossedBook` test case；G18.0 提交 `f08f00c` depth_snapshot schema 注释解释 source format mapping（crossed book 是公开源常态）。
 
+---
+
+## G18.11 large_order `price` 永远是 0 —— daily-aggregated per tier，per-fill 数据没暴露
+
+**陷阱**：G18.11b 第一次收到 user spec "大单按价位汇总"时下意识按字面理解（"按 price level 汇总成 view"），结果看 `server/source/akshare/large_order.go:184` 才发现 `Price: decimal.Zero` 是 hardcoded 的——eastmoney 公开端点不返 per-fill 数据。
+
+**实际情况**（`server/source/akshare/large_order.go:160-195`）：
+
+```go
+func parseFundFlowRows(tsCode string, tradeDate time.Time, data map[string]any) ([]model.LargeOrder, error) {
+    // ...
+    for _, t := range fundFlowTiers {
+        // ...net 跟 amount 都不带 price
+        rows = append(rows, model.LargeOrder{
+            TSCode:    tsCode,
+            TradeTime: tradeDate,
+            Side:      inferSideFromNet(net),
+            Price:     decimal.Zero,        // ← 永远是 0
+            Volume:    decimal.Zero,        // ← 也永远是 0
+            Amount:    amount,              // 唯一有效字段
+            Tier:      tier,
+            OrderType: t.label,
+        })
+    }
+}
+```
+
+**为什么这么设计**：
+
+- eastmoney `push2his` 端点的 stock_fund_flow 字段（f51-f64）只返 per-tier 净额 + 成交额，**没有 per-fill 详情**（无价格、无逐笔）
+- akshare 的 `stock_individual_fund_flow` 是 daily aggregate wrapper，每天每 tier 一行
+- 想要 per-fill 数据需要 `资金明细` 端点（券商 Level-2 数据），公开源不暴露
+- G18.0 schema 留了 `price` / `volume` 字段是 forward-looking：等 G18.x 加 per-fill source 时直接填
+
+**陷阱触发条件**：
+
+- G18.11b 第一次草稿：想按 price level 汇总成 bar chart，data 里全是 0
+- 任何"按价位"分析需求：当前 schema 不支持
+- Operator 看到 large_order 表里 `price=0` 不一定是 bug（公开源常态），但要看是不是 source path 异常
+
+**alphahunter 影响范围**：
+
+- `server/model/large_order.go:34-46` schema 的 `price` / `volume` 字段在 daily-aggregate path 永远是 0
+- `server/source/akshare/large_order.go:184-185` hardcode 0（带注释解释 source 没数据）
+- `frontend/src/components/LargeOrderStream.vue` 不会显示 price/volume（它只显示 amount + tier + side）
+- **"按价位汇总"在当前 data shape 不成立**
+
+**绕开**：
+
+- 任何"大单维度"汇总需求先看 schema 实际有数据的字段：`ts_code` / `trade_time` (date) / `side` (buy/sell) / `tier` / `order_type` / `amount` —— 没有 price/volume
+- G18.11b 重新诠释成"按 side 汇总"（owner-confirmed）
+- G18.x 想做"按价位"先要 per-fill source 接入（东财资金明细 + 实时拉取，~3-5 commit 工作量）
+
+**根治（架构层 — 视情况）**：
+
+- 加 per-fill source（东财资金明细）→ schema 现有字段直接用，cron 拉逐笔，service 加新方法处理逐笔 vs 聚合双数据源—— 工作量大但解锁 per-fill 全部能力
+- 加 `price_avg decimal(12,4)` 列到 large_order 表，akshare source 改用 `quote_realtime.latest` 填入——能拿到 daily average price（不是 per-fill），但能支撑"按价段汇总"
+- 都不痛不痒，目前 daily-aggregate per side 维度已够用
+
+**参考**：G18.0 提交（schema 加 price/volume 字段为 forward-looking）`server/model/large_order.go:39-40`；G18.1 提交（akshare source）`server/source/akshare/large_order.go:184-185` hardcode 0 + 注释；G18.11b 提交 `9ee0c8d` 决定走 side 维度而非价位。
+
+---
+
+## G18.11 period 切换器只影响 cancel signal —— depth / large_order 跟 period 无关
+
+**陷阱**：G18.11c 第一次写盘口 panel 顶部 period radio 时下意识想"这 panel 下的所有 cell 都该跟着 period 变"——但实际上 depth 和 large_order 的 data shape 决定了它们跟 period 完全无关。
+
+**为什么**：
+
+- **depth（十档深度）**：`fetchDepthByCode` 返的是**最新 snapshot**（20 行：2 side × 10 level），**不是时间序列**。Period 聚合会改 ladder 语义（每个 level 变成 N 个 snapshot 的平均/最大/求和），跟现有 G18.5 `DepthLadderChart` 的"实时档位快照"展示模式冲突。需要单独的 `DepthProfile` 视图（按 price level 看 volume 分布 over time），是 G18.x follow-up
+- **large_order**：源是 `daily-aggregated per tier`，每行代表"今天 主力/大单/中单/小单 的总成交"。Period 是分钟/小时级别，daily-aggregated 数据**没有 minute-level 粒度可聚合**。G18.11b 已经 bump 窗口到 14d，period 在 large_order 这边没意义
+- **extra_signals（imbalance / spread）**：cron 10s tick 写，理论上可以按 period 聚合（30s 1min/150s 5min...），但 G18.10 才刚做完，先稳一波不引入 period 维度。等 G18.x follow-up
+- **cancel_signal**：每事件一行，10s tick 写，**完美适配** period 聚合（按 minute/hour bucket 切）。G18.11a 的 bucketing 函数 + G18.11c 的 radio 切换器 + period watch 完整链路
+
+**陷阱触发条件**：
+
+- G18.11c 第一次草稿：想让所有 panel 在 period 切换时都重新 fetch，结果发现 depth/large_order 没合适的 endpoint 接受 period 参数
+- User 看 period radio 时可能误以为它影响整个 3-cell 盘口，实际只有最右 cell（cancel signal）跟着变
+- G18.x 想加 depth period 聚合时需要新 endpoint（`/v1/depth/profile?period=5m`）+ 新组件，跟当前 radio 是分开的 UX
+
+**alphahunter 影响范围**：
+
+- `frontend/src/views/StockDetailView.vue` period watch 只触发 `reloadCancelSignal()`，不调用 depth/large_order refetch
+- `frontend/src/components/CancelSignalBadge` / `CancelSignalBarChart` 的 `minutes` / `bucketMinutes` 跟 period 联动
+- `frontend/src/components/DepthLadderChart` / `LargeOrderStream` / `LargeOrderSideFlow` 完全无视 period
+
+**绕开**：
+
+- 看 period 切换效果时：只看盘口 cell 最右一列（撤单代理），其它两列不响应
+- 想给 depth 加 period 维度：G18.x follow-up（`DepthProfile.vue` + 新 endpoint + 不在当前 radio 范围）
+- 想给 large_order 加 period 维度：先要 per-fill source 接入（见前一个 gotcha）
+
+**根治（架构层 — 视情况）**：
+
+- 给 period radio 加 tooltip 说明"仅影响撤单代理视图"——避免 user 误以为影响整个盘口
+- 拆成 2 个 radio（depth period + cancel-signal period）—— 但增加 UI 复杂度
+- 维持现状（period radio 仅 cancel signal）—— 简单但 user 可能困惑
+
+**参考**：G18.11c 提交 `1cb68b5` `frontend/src/views/StockDetailView.vue` period watch 只 refetch cancel signal；G18.5 提交（depth ladder）`frontend/src/components/DepthLadderChart.vue` 注释说明是 snapshot 不是时间序列；G18.11b 提交（large_order）`9ee0c8d` bump 窗口但无 period 联动。
+
 
 
 
