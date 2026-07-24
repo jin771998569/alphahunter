@@ -52,6 +52,19 @@ const dayOptions = [
 ]
 const days = ref<number>(30)
 
+// G20.3 ext: min confidence filter. 0 = no filter (default).
+// The analyst uses this to ask "do high-confidence picks
+// actually win more?" — picking 0.7 from the dropdown
+// re-fetches win-rate and equity-curve with the filter.
+const confidenceOptions = [
+  { label: '全部', value: 0 },
+  { label: '≥ 0.5', value: 0.5 },
+  { label: '≥ 0.6', value: 0.6 },
+  { label: '≥ 0.7', value: 0.7 },
+  { label: '≥ 0.8', value: 0.8 },
+]
+const minConfidence = ref<number>(0)
+
 const summary = ref<PaperTradeSummary | null>(null)
 const winRate = ref<WinRateReport | null>(null)
 const equity = ref<EquityPoint[]>([])
@@ -208,8 +221,8 @@ async function load() {
   try {
     const [s, w, e] = await Promise.allSettled([
       fetchPaperTradeSummary(),
-      fetchPaperTradeWinRate(days.value),
-      fetchPaperTradeEquityCurve(days.value),
+      fetchPaperTradeWinRate(days.value, minConfidence.value),
+      fetchPaperTradeEquityCurve(days.value, minConfidence.value),
     ])
     if (s.status === 'fulfilled') {
       summary.value = s.value
@@ -237,6 +250,15 @@ watch(days, () => {
   load()
 })
 
+// G20.3 ext: confidence filter change refetches win-rate
+// and equity-curve (summary is not affected — current
+// portfolio state is independent of historical signal
+// confidence). Same fire-and-forget pattern as the days
+// watcher.
+watch(minConfidence, () => {
+  load()
+})
+
 onMounted(load)
 </script>
 
@@ -259,6 +281,24 @@ onMounted(load)
         >
           {{ opt.label }}
         </button>
+      </div>
+      <!-- G20.3 ext: 信心阈值过滤. 0 = 不过滤; ≥ 0.5 / 0.6 / 0.7 / 0.8
+           过滤掉低信心 auto-trade signals. 改变会触发 win-rate
+           和 equity-curve 重新 fetch. -->
+      <div class="confidence-filter">
+        <span class="filter-label">信心阈值</span>
+        <div class="confidence-switcher">
+          <button
+            v-for="opt in confidenceOptions"
+            :key="opt.value"
+            :class="['conf-btn', { active: minConfidence === opt.value }]"
+            data-testid="confidence-btn"
+            :data-value="opt.value"
+            @click="minConfidence = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
       </div>
       <button :disabled="loading" class="refresh-btn" @click="load">
         {{ loading ? '加载中…' : '刷新' }}
@@ -438,6 +478,43 @@ onMounted(load)
 .refresh-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* G20.3 ext: confidence filter (信心阈值). Same visual
+   shape as the days switcher so the control row reads as
+   "time × confidence" filters. */
+.confidence-filter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.filter-label {
+  font-size: var(--font-xs);
+  color: var(--text-tertiary);
+}
+.confidence-switcher {
+  display: inline-flex;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.conf-btn {
+  padding: var(--space-1) var(--space-2);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+  transition: all 0.15s;
+}
+.conf-btn:hover {
+  background: var(--bg-tertiary, var(--bg-primary));
+  color: var(--text-primary);
+}
+.conf-btn.active {
+  background: var(--brand);
+  color: white;
 }
 .error-banner {
   padding: var(--space-3);
