@@ -45,6 +45,7 @@ func MigrateAll(db *gorm.DB) error {
 		&TopList{}, &ZtPool{},
 		// Market depth / large order / cancel signal (G18.0)
 		&DepthSnapshot{}, &LargeOrder{}, &CancelSignal{},
+		&OrderBookImbalance{}, &SpreadSignal{},
 		// AI stock picks (G19.0) — LLM-generated buy/sell/hold
 		// signals with confidence + reason + raw response.
 		&AIPick{},

@@ -170,6 +170,16 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/large-order/:tsCode", v1.GetLargeOrderByCodeHandler)
 		apiV1.GET("/cancel-signal/:tsCode", v1.GetCancelSignalByCodeHandler)
 
+		// G18.10 extra signals (orderbook imbalance + spread
+		// widening) — same shape as cancel-signal:
+		//   /orderbook-imbalance/:tsCode?minutes= → extreme buy/sell
+		//   /spread-signal/:tsCode?minutes=        → widening events
+		// Backing service: G18.10a OrderBookImbalanceService +
+		// SpreadSignalService. No write paths; the
+		// extra_signals_sync cron writes the data.
+		apiV1.GET("/orderbook-imbalance/:tsCode", v1.GetOrderBookImbalanceByCodeHandler)
+		apiV1.GET("/spread-signal/:tsCode", v1.GetSpreadSignalByCodeHandler)
+
 		// AI 选股 (Phase G19.1) — ai_pick table read + generate.
 		//   /ai-pick?date=                     → all picks for a date
 		//   /ai-pick/code/:tsCode?days=        → history for one code

@@ -242,6 +242,19 @@ scheduler:
     - name: "auto_trade_sync"
       spec: "0 30 18 * * 1-5"
       enabled: false  # 默认关 — LLM 配好 + 打开 ai_pick_sync 后启用
+    # ---- Order-book imbalance + spread signal (G18.10) ----
+    # Reads from depth_snapshot (written by depth_poll_hot
+    # at 10s tick). Computes two derived signals per code:
+    #   - imbalance: |bid - ask| / (bid + ask) >= 0.7
+    #     → orderbook_imbalance row
+    #   - spread:    curr_spread / baseline_spread >= 1.5x
+    #     → spread_signal row
+    # 10s tick aligned with depth_poll_hot so the signals
+    # read fresh data. Skipped cleanly if both signal
+    # services are nil.
+    - name: "extra_signals_sync"
+      spec: "*/10 * * * * *"
+      enabled: false  # 默认关 — depth_poll_hot 启用后再打开
 
 # 新闻聚合（Phase G10.6）
 news:

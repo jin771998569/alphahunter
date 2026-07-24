@@ -54,6 +54,7 @@ var knownJobNames = map[string]struct{}{
 	"ai_pick_sync":         {},
 	"news_sync":            {},
 	"auto_trade_sync":      {},
+	"extra_signals_sync":   {},
 }
 
 // KnownJobName reports whether the scheduler knows how to run a
@@ -280,6 +281,20 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		}
 		return RunWithLogging(deps.DB, name,
 			PankouHousekeep(global.AH_DEPTH_SVC, global.AH_LARGE_ORDER_SVC, global.AH_CANCEL_SIGNAL_SVC, global.AH_CONFIG.PankouRetention, global.AH_LOG), lock, lockTTL), true
+
+	case "extra_signals_sync":
+		// Phase G18.10: compute order-book imbalance +
+		// spread-widening signals from the depth_snapshot
+		// table (written by depth_poll_hot every 10s). Skips
+		// registration when both services are nil. The
+		// signal cron walks the same hot-code set as
+		// depth_poll_hot so it has fresh data to read.
+		if global.AH_IMBALANCE_SVC == nil && global.AH_SPREAD_SVC == nil {
+			global.AH_LOG.Warn("extra_signals_sync: no signal services wired, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			ExtraSignalsSync(global.AH_IMBALANCE_SVC, global.AH_SPREAD_SVC, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	default:
 		return nil, false

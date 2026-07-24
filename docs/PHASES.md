@@ -877,6 +877,43 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G18.10a — order-book imbalance + spread signal 后端（✅ branch `g18.10-extra-signals` `c634534`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.0~G18.5 把 depth_snapshot / large_order / cancel_signal 三个"派生信号"做完了。G18.10 加 2 个新的派生信号在已有 depth_snapshot 上：order-book imbalance（买卖盘不对称）+ spread widening（L1 价差突扩）。给 StockDetail 盘口 panel 增加"派生信号"维度 |
+| 设计 | `orderbook_imbalance` + `spread_signal` 两张新表（同 (ts_code, signal_time) 复合索引）。`OrderBookImbalanceService.Compute` 在 hot tier snapshot 上算 |bid-ask|/(bid+ask)，≥0.7 触发 `imbalance_buy_extreme`/`imbalance_sell_extreme`；30s dedup window 防 10s tick 重复。`SpreadSignalService.Compute` 在 L1 价（side='buy'/'sell', level=1 的 `price` 列）上算 curr_spread / 5min baseline，≥1.5x 触发 `spread_widening`；≥3 snapshots floor 防噪声。两者都 `extra_signals_sync` cron 10s tick 跑（跟 depth_poll_hot 对齐读最新数据） |
+| 关键 commit | `c634534` |
+| 关联文件 | `server/model/orderbook_imbalance.go` + `server/model/spread_signal.go`（schema + well-known signal type consts）+ `server/service/extra_signals_service.go`（2 service + 12 case test）+ `server/jobs/extra_signals_sync.go`（cron closure）+ dispatch + global + main + config.yaml `*/10 * * * * *` enabled: false |
+| 关键决策 | **depth_snapshot 没有 bid1/ask1 列** —— L1 价格存在 (side='buy'/'sell', level=1) 的 `price` 列；spread service 第一次草稿用 bid1/ask1 编译通过但 test "no such column: bid1" 抓出，改为两条嵌套 SELECT 子查询。**30s dedup for imbalance**——10s tick 防止连续 snapshot spam 重复 row。**5min baseline + ≥3 snapshots floor**——1-2 snapshots 是噪声。**Crossed/locked book (bid≥ask) → below_threshold note**——独立 anomaly，G18.10 暂不 model。**10s tick aligned with depth_poll_hot**——信号读 hot tier 刚写的 row；hot 关闭时 cron 静默 no-op。**复用 G18.3 hotCodes()**——同 watchlist ∪ config.Depth.HotCodes 集合 |
+| 已知遗留 | 12 case test 全过；crossed/locked book 没 model（G18.x follow-up）；spread_window 5min 没 config 化（G18.x follow-up）；"data too stale" warn 缺失（hot 关闭时静默 no-op 没告警） |
+
+---
+
+## G18.10b — extra signals REST endpoints（✅ branch `g18.10-extra-signals` `fb38de7`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.10a 后端有了，需要 HTTP 入口给前端拉 |
+| 设计 | 2 endpoint 镜像 G18.4 cancel-signal：`GET /v1/orderbook-imbalance/:tsCode?minutes=` + `GET /v1/spread-signal/:tsCode?minutes=`。minutes default 60，clamp [1, 1440]（24h 匹配 signal 表 retention）。404 on empty（不是 200 + 全零）；400 on bad minutes；401 on no user；503 on svc nil。Service 层 GetByCode 用 time.Time since（primitive），handler 算 minutes→since（HTTP 层） |
+| 关键 commit | `fb38de7` |
+| 关联文件 | `server/api/v1/extra_signals.go`（2 handler + 4 helper）+ `server/service/extra_signals_service.go` 加 GetByCode（service + spread 各自一个）+ `server/router/router.go` 2 routes + 6 case test |
+| 关键决策 | **404 on empty** 跟 cancel-signal 一致（干净"无数据"空态不是 200 + 空数组）。**user_id 检查放最前**——第一版忘加 guard，test `TestExtraSignals_NoUserID` 抓出 401→404 错误，加 `c.GetInt64(middleware.CtxUserID)` 早返 401。**Separate mustImbalanceSvc / mustSpreadSvc**——两 service 可独立 nil（如未来 G18.x deprecate 一个），各 handler 独立 nil-check。**handler-level windowing (vs service-level)**——service 拿 time.Time since，handler 算 minutes → since；service 保 primitive，HTTP 层管 int minutes |
+| 已知遗留 | 6 case test 全过；crossed/locked book 没暴露（不是当前 scope） |
+
+---
+
+## G18.10c — extra signals StockDetail panels（✅ branch `g18.10-extra-signals` 待定）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.10b 端点齐了，前端要在 StockDetail 盘口 panel 加 2 个新派生信号展示 |
+| 设计 | 2 个新 Vue 组件：`ImbalancePanel.vue`（buy_extreme 红 / sell_extreme 绿边条 + 类型 badge + imbalance% + bid/ask volumes + 时间）+ `SpreadSignalPanel.vue`（按 ratio 分色，5x+ 红 extreme / 1.5-5x 橙 mild）。StockDetailView 集成：新增 `imbalanceData` + `spreadData` ref、Promise.allSettled 11th+12th calls、clear-on-code-change、2 列 grid section（位置：AI 选股 panel 之后 / L1 grid 之前）。`api/extra_signals.ts` 2 fetch function + 4 response type |
+| 关键 commit | 待定 |
+| 关联文件 | `frontend/src/api/extra_signals.ts` + 2 个 component + `frontend/src/views/StockDetailView.vue` + 2 test 文件 |
+| 关键决策 | **2 列 grid（不是 1 wide panel）**——imbalance 和 spread 概念不同（tilted book vs thin book），分析师想并排比较；desktop 1fr 1fr / <1024px stack。**Spread 比率分色**——1.5x 阈值是"fire"不是"alarm"，5x+ 才是"extreme"红；1.5-5x 橙"mild"。**位置：AI 选股 panel 之后 / L1 grid 之前**——跟"信号层"成组（G19.4 AI 选股是"LLM 觉得"，G18.10 是"order book 实测"）。**配色跨 dashboard 一致**——红=A 股 up convention（G19.2 / G18.5 同色板）。**Stub template 复用 NewsPanel 模式**——`data-len` 暴露行数给 stock-detail test 验 |
+| 已知遗留 | 257/257 vitest 全过（244→257，+11 extra_signals + 2 stock-detail）；build + lint 0 errors；2 vue/max-attributes-per-line warnings 跟其他 view 同风格 |
+
 ---
 
 ## 维护说明

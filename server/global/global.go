@@ -209,4 +209,15 @@ var (
 	// /paper-trade/* routes are skipped in that case (see
 	// router/router.go).
 	AH_PAPER_TRADE_SVC *service.PaperTradeService
+
+	// AH_IMBALANCE_SVC is the G18.10 order-book-imbalance
+	// signal compute layer. Reads from depth_snapshot,
+	// writes to orderbook_imbalance. nil when db unavailable
+	// (the G18.10 extra_signals_sync cron skips registration
+	// cleanly via the dispatch guard).
+	AH_IMBALANCE_SVC *service.OrderBookImbalanceService
+
+	// AH_SPREAD_SVC is the G18.10 spread-widening signal
+	// compute layer. Same nil-handling as AH_IMBALANCE_SVC.
+	AH_SPREAD_SVC *service.SpreadSignalService
 )
