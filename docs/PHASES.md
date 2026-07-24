@@ -916,6 +916,45 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G18.11a — cancel-signal bar chart（撤单柱状图）（✅ branch `g18.11-cancel-bar` `f6c9576`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.5 的 `CancelSignalBadge` 给的是 count summary（"主力撤单 N / 封单清空 M"），但分析师看不到时间模式——是集中在某个 5min flash cancel，还是零散在 1h 整个窗口？需要 bar chart 让"哪个 5min 撤单最多"一目了然 |
+| 设计 | 新组件 `CancelSignalBarChart`（ECharts stacked bar）：x = 5min bucket（HH:MM 本地时），y = count，stack = signal_type（rapid_drop + sudden_clear）。纯 client-side bucketing（无新 backend endpoint）——60min × 5min = 12 buckets JS 算免费；数据已在 `cancelSignalData` prop 里。纯函数 `bucketCancelSignals(items, {bucket_minutes, window_minutes, now})` 拆出在 `utils/cancel_signal_buckets.ts` 方便 unit test。StockDetailView 整合：盘口 cell 改"badge + bar 上下堆叠"——badge 给 summary，bar 给 temporal pattern，共用同一 data prop |
+| 关键 commit | `f6c9576` |
+| 关联文件 | `frontend/src/utils/cancel_signal_buckets.ts`（~120 行纯函数 + 9 case test）+ `frontend/src/components/CancelSignalBarChart.vue`（~225 行 ECharts 组件 + 1 wiring test）+ `frontend/src/views/StockDetailView.vue` 改 cell + 1 wiring test + `frontend/tests/cancel-signal.test.ts` 9 case |
+| 关键决策 | **Client-side bucketing（无新 endpoint）**——12 bars 在 JS 里算免费，avoid 新 service + handler + 6+ case test。**排除 partial current bucket**——now=10:30 时 10:30-10:35 是不完整窗口（含 0s 数据），不计入；保持所有可见 bar 都是完整 5min 窗口，高度可对比。**Stacked bar by signal_type**（不是 single bar）——sudden_clear（队列清零）比 rapid_drop（≥30% 跌）严重，stacked 展示成分。**配色 rapid_drop=橙 (--warning) / sudden_clear=红 (--color-danger)**——warning/danger 跟 G18.5 badge 一致，区分"alert"和"danger"。**Bucket start 用 UTC minute boundary**（floor(now/bucketMs)*bucketMs）——保证同一个 instant 永远落同一个 bucket，不论何时调用 |
+| 已知遗留 | 268/268 vitest 全过（257→268，+9 bucketing + 2 stock-detail wiring）；build + lint 0 errors on new files；frontend build size 略增（+~10K for ECharts bar chart reimport） |
+
+---
+
+## G18.11b — large-order side-flow bar（按买卖方向汇总）（✅ branch `g18.11-cancel-bar` `9ee0c8d`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.5 `LargeOrderStream` 给的是 per-day-per-tier 详情（主力/大单/中单/小单每天 4 行），但缺"按 side 汇总的趋势"视图——大单资金整体在 buy 还是 sell？哪天翻转？需要 stacked bar 让 buy/sell 净流向一目了然 |
+| 设计 | 新组件 `LargeOrderSideFlow`（ECharts stacked bar + 净额 row）：x = 日期（MM-DD），y = amount（万元），stack = side（buy 红 / sell 绿）；上方一行 净额 row：末日 净额 + 窗口 净额（这两是 actionable signal）。纯函数 `aggregateLargeOrderByDate(items, {daysAgo, today})` 拆出在 `utils/large_order_aggregates.ts` 方便 unit test。父组件 `fetchLargeOrderByCode` 窗口从 1d (`minutes: 1440`) 升到 14d (`minutes: 1440 * 14`)，让 bar 有足够数据画趋势。`LargeOrderStream` 的 `days` prop 从 cosmetic 改成实际 filter（1 行 `out.slice(0, props.days)`），保持 cell 紧凑 |
+| 关键 commit | `9ee0c8d` |
+| 关联文件 | `frontend/src/utils/large_order_aggregates.ts`（~170 行 + 12 case test）+ `frontend/src/components/LargeOrderSideFlow.vue`（~275 行 + 2 wiring test）+ `frontend/src/components/LargeOrderStream.vue` 1 行改 days prop 为实际 filter + `frontend/src/views/StockDetailView.vue` bump 窗口 + 加组件 + 2 wiring test |
+| 关键决策 | **"按价位汇总" 重新诠释为"按买卖方向汇总"**——large_order 源是 daily-aggregated per tier（`Price: decimal.Zero` 在 `source/akshare/large_order.go:184` hardcoded，eastmoney 公开端点不返 per-fill），字面"价位"在当前 data shape 不成立。owner-confirmed 改 side 维度。**Per-fill 源（东财资金明细）留 G18.x follow-up**。**Bump 窗口到 14d 不是 30d**——14d = 2 周，captures 周 cycle；30d 是 retention cap 但 bars 太密。**Stream filter（不是 split cell）**——保持 3-cell 盘口 grid；`days` prop 从 cosmetic 改实际 filter 1 行改动。**Stack 颜色: buy=--up (A 股红) / sell=--down (A 股绿)**，净额正=红、负=绿——跟 G19.2 / G18.10 同色板。**buy_data 正数 / sell_data 负数** stacked（ECharts stack math 需符号一致），tooltip 格式化时都按正数展示。**净额 row 在 bar 上方**——净额是 actionable signal，bar 是趋势；row 在前让用户不用 hover 就能看到 |
+| 已知遗留 | 282/282 vitest 全过（268→282，+14：12 large-order aggregation + 2 stock-detail wiring）；build + lint 0 errors on changed files；**单元格视觉高度变化**（14d window → 12-bar chart 180px），整体 page scroll 略增 |
+
+---
+
+## G18.11c — 盘口 panel 跨周期 1m/5m/15m 切换（✅ branch `g18.11c-pankou-period` `1cb68b5`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.11a 撤单 bar chart 写死了 5min bucket × 60min window，但分析师在不同时间尺度下关注点不同：盘中实时想看 1min 细颗粒，午后复盘想看 15min 汇总。需要 period 切换器让用户自选时间分辨率 |
+| 设计 | 盘口 panel 头部加 `<el-radio-group>` 1m/5m/15m 三档，默认 5m（跟原 hard-coded 行为一致，存量用户零感知）。`pankouPeriod` ref + 3 computed（`cancelSignalMinutes` / `cancelBarBucketMinutes` / `cancelSignalWindowLabel`）从 period 派生 fetch + display 参数。**只影响 cancel signal**——depth 是 snapshot 不是时间序列，large_order 是 daily-aggregated 无 period 概念，都跟 period 无关。period 切换时只 refetch cancel signal，不动其他 panel（拆 `reloadCancelSignal()` 出 `loadSnapshot`）|
+| 关键 commit | `1cb68b5` |
+| 关联文件 | `frontend/src/views/StockDetailView.vue`（pankouPeriod ref + 3 computed + reloadCancelSignal + watch + radio group + panel-head-right 容器 + 4 wiring test）|
+| 关键决策 | **Period 周期表**：1m → 30min × 1min bucket (30 bars) / 5m → 60min × 5min bucket (12 bars) / 15m → 120min × 15min bucket (8 bars)——窗口跟着 bucket 缩放让 bar 数大致稳定在 8-30 范围，避免 1m 模式 60 bar 太密 / 15m 模式 4 bar 太稀。**只影响 cancel signal（不全局）**——depth/large_order 不动；period 看起来"panel-level"但实际只 refetch cancel signal，其它 panel 状态保持。**reloadCancelSignal 拆出**——从 loadSnapshot 单独抽出，让 period watch 可只 refetch cancel signal；不重新 fetch kline/depth/large_order/news/ai_pick 等不相关数据。**panel-head-right 容器**包 radio + subtitle——避免 3-item flex space-between 把 radio 挤中间。**Default 5m**——跟原 hard-coded 行为一致，存量用户零感知；切 1m/15m 都是渐进切换。**Stub el-radio-group 改 select element**——vue-test-utils 的 `setValue()` 只对 input/select/textarea 工作，原 `<div>` stub 报 "cannot be called on DIV" |
+| 已知遗留 | 286/286 vitest 全过（282→286，+4 stock-detail wiring）；build + lint 0 errors；**depth period aggregation**（按周期聚合 depth snapshots → 显示 volume profile over time）留 G18.x follow-up；**extra_signals period**（imbalance / spread 也想按周期聚合）留 G18.x |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`
