@@ -1965,6 +1965,117 @@ func parseFundFlowRows(tsCode string, tradeDate time.Time, data map[string]any) 
 
 **参考**：G18.11c 提交 `1cb68b5` `frontend/src/views/StockDetailView.vue` period watch 只 refetch cancel signal；G18.5 提交（depth ladder）`frontend/src/components/DepthLadderChart.vue` 注释说明是 snapshot 不是时间序列；G18.11b 提交（large_order）`9ee0c8d` bump 窗口但无 period 联动。
 
+---
+
+## G20.3 ext paper-trade filter 用 subquery（不是 JOIN）—— 保持 ORDER BY plan 稳定
+
+**陷阱**：G20.3 ext 加 min_confidence filter 时，第一版用 `JOIN ai_pick ON position_transaction.source_pick_id = ai_pick.id WHERE ai_pick.confidence >= ?` 思路写 SQL。但这样改会让 ORDER BY 计划的 column 顺序变化（多表 JOIN 之后 planner 选 index 策略不同），SQLite 和 MySQL 的执行计划都变得更难预测。
+
+**alphahunter 的实际选择**（`server/service/paper_trade_service.go:218-235`）：
+
+```sql
+SELECT pt.action, pt.ts_code, pt.price AS entry_price, pt.trans_date
+FROM position_transaction pt
+WHERE pt.portfolio_id = ?                -- 单表 WHERE，ORDER BY 锁定
+  AND pt.source = 'auto_ai_pick'
+  AND pt.source_pick_id IS NOT NULL
+  AND pt.source_pick_id IN (              -- subquery filter
+    SELECT id FROM ai_pick WHERE confidence >= ?
+  )
+ORDER BY pt.source_pick_id ASC, pt.trans_date ASC
+```
+
+**为什么选 subquery 不选 JOIN**：
+
+- subquery 形式下，planner 仍然把 `position_transaction` 当主表，`(portfolio_id, source, source_pick_id)` 的复合索引能直接覆盖 WHERE + ORDER BY，不需要重新评估多表 join order
+- JOIN 形式下，planner 看到 `ai_pick` 表参与 WHERE，会考虑先扫 `ai_pick` 再 join `position_transaction`，execution plan 不可控
+- SQLite 和 MySQL 对 subquery 形式表现一致（都做 IN 半连接优化）；对 JOIN 形式 planner 差异大
+
+**陷阱触发条件**：
+
+- 任何"按 X 过滤同时保持 Y 排序"的 SQL 需求：先考虑 subquery WHERE，再考虑 JOIN
+- 性能敏感场景：subquery 形式可以保证走主表索引，JOIN 形式可能让 planner 选错 path
+- 跨 DB 兼容性需求：subquery 比 JOIN 在 SQLite/MySQL/PostgreSQL 之间更可移植
+
+**alphahunter 影响范围**：
+
+- `service/paper_trade_service.go:218-235`（WinRate）
+- `service/paper_trade_service.go:388-398`（EquityCurve 用 `NOT (... IN (...))` 反向 NOT EXISTS 形式）
+- 任何未来要加 "filter auto-trades by X" 的 SQL 都按 subquery 模式
+
+**绕开**：
+
+- 写带 filter + 排序的 SQL 时，**第一版用 subquery 不用 JOIN**——能跑通后再看 query plan 决定是否要 JOIN 优化
+- 验证：`EXPLAIN` 你的 SQL，确认 subquery 走了半连接优化（MySQL `EXPLAIN` 看 `type=ref` + `possible_keys` 命中；SQLite `EXPLAIN QUERY PLAN` 看 `SEARCH ... USING INDEX`）
+- 不要 join 后再用 `DISTINCT` 去重——distinct 是 plan killer
+
+**根治（架构层 — 视情况）**：
+
+- 改用 LEFT JOIN + IS NULL 反连接模式（MySQL 老 DBA 偏好）——但 plan 同样难控
+- 把 `source_pick_id` 加 `INDEX` + `confidence` 加 composite index——subquery 更快但 schema 复杂
+- 维持现状：subquery 形式 + 现有 index 已覆盖
+
+**参考**：G20.3 ext 提交 `348b9bd` `server/service/paper_trade_service.go:218-235` 实际 SQL；MySQL 8 docs "Optimizing Subqueries with Semijoin Transformations"；G18.10a 提交（同样 subquery 模式用于 cancel_signal 30s dedup）`service/extra_signals_service.go:147`。
+
+---
+
+## G20.3 cleanup go-sqlite3 MAX(snapshot_time) 返 string 不 time.Time —— 用 ORDER BY + LIMIT 1 代替
+
+**陷阱**：G20.3 cleanup b 写 `checkStaleHotData` 时下意识用 `SELECT MAX(snapshot_time) FROM depth_snapshot` 配 `var t time.Time; db.Raw(...).Scan(&t)`。MySQL 上 work，go-sqlite3 driver 上 fail，错误信息：
+
+```
+sql: Scan error on column index 0, name "MAX(snapshot_time)":
+  unsupported Scan, storing driver.Value type string
+  into type *time.Time
+```
+
+测试环境（sqlite in-memory）爆，生产环境（MySQL）silent pass。两边行为不一致，**测试不能 catch 真实 bug**。
+
+**根因**：go-sqlite3 driver 返回的 MAX() aggregate 是 `string` 类型（`"2026-07-24 16:30:29.251374+08:00"`），GORM 的 Scan 不知道怎么把 string 转 time.Time（它对 REAL table column 有 converter，对 aggregate 表达式没有）。MySQL driver 返 `time.Time` 直接，所以 MySQL 上 work。
+
+**alphahunter 的实际选择**（`server/jobs/extra_signals_sync.go:171-188`）：
+
+```go
+// 不用 MAX()，用 ORDER BY + LIMIT 1
+err := db.Raw(`
+    SELECT snapshot_time FROM depth_snapshot
+    ORDER BY snapshot_time DESC LIMIT 1
+`).Scan(&rows).Error
+```
+
+**为什么 work**：
+
+- `snapshot_time` 这里是 REAL table column，driver 有正确的 `time.Time` converter
+- MySQL planner 看到 `ORDER BY snapshot_time DESC LIMIT 1` + 有 `(ts_code, snapshot_time)` 索引 → 直接走 backwards index scan，性能跟 MAX() 等价
+- SQLite planner 同理
+- 跨 backend 一致
+
+**陷阱触发条件**：
+
+- 任何在测试用 sqlite / 生产用 MySQL 的项目，**扫 aggregate 表达式到 time.Time 都是 footgun**
+- 类似的 aggregate 还有 `MIN() / COUNT() / SUM()` of timestamps —— 全部要小心
+- 不仅是 time.Time，扫 aggregate 到 `decimal.Decimal` / `int64` 也可能有同样的 driver 差异
+
+**alphahunter 影响范围**：
+
+- `server/jobs/extra_signals_sync.go:171-188`（checkStaleHotData）
+- 任何未来写 `SELECT MAX(some_time_col)` 到 `var t time.Time` 的代码
+
+**绕开**：
+
+- 写扫 time.Time 的 SQL 时，**先看 column 是 real column 还是 aggregate**：
+  - real column → 任何 backend 都能 Scan
+  - aggregate → 用 `ORDER BY ... LIMIT 1` 子查询形式（`SELECT col FROM (SELECT col FROM t ORDER BY col DESC LIMIT 1) AS x`），scan 仍走 real column 路径
+- 或者：scan 到 `string` 然后 `time.Parse(...)`——但跨 backend string 格式可能不同
+- 或者：用 ORM 的 `db.Model(&Model{}).Select("MAX(col)").Scan(&result)` 而不是 Raw——GORM 走 Model 路径会用 column tag 推断 type
+
+**根治（架构层 — 视情况）**：
+
+- 写一个通用 helper `maxTimeFromDB(ctx, db, table, col) (time.Time, error)` 内部用 `ORDER BY DESC LIMIT 1` —— 复用避免下次再踩
+- 给 sqlite driver 装 custom time converter（注册 `time.Time` 的 Scanner）——可以但维护成本
+- 维持现状（用 ORDER BY 代替 MAX）——跨 backend 一致 + 零额外依赖
+
+**参考**：G20.3 cleanup 提交 `203107b` `server/jobs/extra_signals_sync.go:171-188` ORDER BY 形式；G18.10a 提交（同样在 sqlite + MySQL 都 work 的多列 struct scan 模式）`service/extra_signals_service.go:141-150`；go-sqlite3 issue #395 "Driver returns string for time columns when scanning aggregates"。
 
 
 
