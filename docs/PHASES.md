@@ -877,6 +877,45 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G20.3 ext — paper-trade min_confidence filter（✅ branch `g20.3-ext-confidence` `348b9bd`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G20.3a/b dashboard 显示全量 ai_pick 信号，但分析师要问"高信心子集胜率是不是更好"。需要一个按 `ai_pick.confidence` 阈值过滤的入口，让 win-rate + equity-curve 能切换"全量" vs "≥ 0.5/0.6/0.7/0.8" |
+| 设计 | 后端 `WinRate` / `EquityCurve` 加 `minConfidence decimal.Decimal` 参数，clamp [0, 1]（0 = 不过滤）。WinRate 用 subquery `WHERE source_pick_id IN (SELECT id FROM ai_pick WHERE confidence >= ?)`；EquityCurve 用 `NOT (source='auto_ai_pick' AND source_pick_id IS NOT NULL AND source_pick_id IN (SELECT id FROM ai_pick WHERE confidence < ?))` 保留 manual trades。前端 PaperTradeView 加 5 按钮 segmented control（全部 / ≥ 0.5 / 0.6 / 0.7 / 0.8），watch 触发 reload。Equity-curve 响应 body 新增 `min_confidence` echo 方便 UI 验证 |
+| 关键 commit | `348b9bd` |
+| 关联文件 | `server/service/paper_trade_service.go`（2 method signature 改 + SQL 过滤 + countTransInCurve helper）+ `server/api/v1/paper_trade.go`（`parseOptionalConfidence` helper + 2 handler 改）+ `frontend/src/api/paper_trade.ts`（2 fetch 加 minConfidence 参数）+ `frontend/src/views/PaperTradeView.vue`（confidenceOptions + 5 按钮 + watch reload + CSS）+ `frontend/tests/paper_trade.test.ts`（+4 case）+ `server/service/paper_trade_service_test.go`（+3 case）|
+| 关键决策 | **Subquery filter（不是 JOIN）**——保持 ORDER BY plan 稳定，SQLite + MySQL 行为一致；JOIN 会让 ORDER BY 计划变复杂。**NOT clause for EquityCurve（不是 positive WHERE）**——保留 manual trades（`source != 'auto_ai_pick'`）不参与过滤；3-way 条件更易错。**Summary 不动**——当前 portfolio value 是当前状态，跟历史 signal confidence 无关；混在一起会污染头条 P&L 数字。**0 = 不过滤，0.5/0.6/0.7/0.8 = 4 档**——4 个 tiered threshold 给"我信不信 AI 高信心判断"对比；0.1 步长滑块太碎。**Echo `min_confidence` 在响应 body**——UI 验 filter 是否正确应用，方便 debug "我选了 0.7 但点数是 0 是不是 filter 把数据滤光了"。**服务端 clamp [0,1] 静默**——跟 days clamp 风格一致；handler 只 400 on non-numeric |
+| 已知遗留 | 24/24 backend pass + 290/290 vitest pass（282→290，+4 paper_trade API cases + 4 stock_detail wiring, 实际后端 3 cases，前端 4 cases）；operator-facing 文档待写（G20.3 ext docs）|
+
+---
+
+## G20.3 cleanup a — spread_window 5min config 化（✅ branch `g20.3-ext-cleanup` `effb4df`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.10a `SpreadWindowMinutes = 5` 是 package const hardcoded，G18.10a PHASES 列为遗留。operator 不能调。把它从 const 改 service field + config block，调参不需重编译 |
+| 设计 | 新增 `PankouConfig` struct（`mapstructure:"pankou_config"`，跟 G18.9 `PankouRetention` 同模式），含 `SpreadWindow time.Duration` 字段。`NewSpreadSignalService(db, log, window)` 第三个参数；0 / < 1m → fallback 5m default。`global.AH_CONFIG.PankouConfig.SpreadWindow` 在 main.go boot 时 wire。yaml `pankou_config: spread_window: 5m` 默认值 |
+| 关键 commit | `effb4df` |
+| 关联文件 | `server/config/config.go`（+`PankouConfig` struct + 字段 + AppConfig 一行）+ `server/config.yaml`（+6 行 yaml block + 注释）+ `server/service/extra_signals_service.go`（const → struct field + 3 usage sites 改 `s.Window`）+ `server/main.go`（NewSpreadSignalService 加 window arg）+ 3 test 文件的 constructor 调用更新 + `server/service/extra_signals_service_test.go`（+5 sub-cases: 0 / sub-minute / 1m floor / 2m / 10m / 15m）|
+| 关键决策 | **Per-service field（不是 setter / 不是 constructor 闭包）**——跟现有 struct 字段一致，main.go 写一次、cron 读多次，零 thread-safety 顾虑。**0 / < 1m → 5m default**——跟 PankouRetention 的 "explicit 0 = log warn" 风格一致但**不** skip table（5m 是 well-known good default）。**Field exported (Window) 不是 SetWindow()**——构造后写一次，方法封装零收益。**新 `PankouConfig` block 不是 extend Depth / PankouRetention**——depth 是 raw feed（own concern），pankou_retention 是 housekeeping（own concern），signal parameters 是第三 concern。**imbalance_threshold / dedup_seconds 不一起 config 化**——本次 scope 只 spread_window，其它 G18.x follow-up 视情况再 config 化（避免一个 commit 改太多 param） |
+| 已知遗留 | 24/24 backend pass + 5 new sub-cases；operator-facing 文档待写；其它 G18.10a const 仍 hardcoded（`ImbalanceThreshold` / `SpreadWideningRatio` / `ImbalanceDedupSeconds`）|
+
+---
+
+## G20.3 cleanup b — extra_signals_sync data-too-stale warn（✅ branch `g20.3-ext-cleanup` `203107b`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.10a cron 在 hot tier (depth_poll_hot) 关闭/卡住时静默 no-op，log "complete" 配 `no_data=len(codes)` 让 operator 没法区分"市场健康"和"hot tier 死了没数据"。需要 surface 这个 gap 为 warn |
+| 设计 | `extraSignalsSyncTimeout = 2*time.Minute`（已有），加 `extraSignalsStaleThreshold = 60*time.Second`（hot tier 10s tick，6 ticks 静默 = clearly abnormal）。`checkStaleHotData(ctx, db, now)` helper：query `SELECT snapshot_time FROM depth_snapshot ORDER BY snapshot_time DESC LIMIT 1`，compare against now，返 (stale, latest, age)。Empty table → not stale（cold start）；query error → not stale（cron-level error logging 处理）。Cron tick 头部插入 `if stale: log.Warn(...)` 带 age / latest / hot_codes count |
+| 关键 commit | `203107b` |
+| 关联文件 | `server/jobs/extra_signals_sync.go`（+`extraSignalsStaleThreshold` const + `checkStaleHotData` helper + warn 插入 cron closure）+ `server/jobs/extra_signals_sync_test.go`（新文件，5 sub-cases: empty / 10s / 120s / 59s / 61s 边界）|
+| 关键决策 | **60s threshold (不是 30s / 120s)**——30s 离 10s tick 太近（一个 slow tick 就 warn），120s 太松（90s gap 看不见）。**Warn 级别 (不是 error)**——signals 仍 computed；error 会 block cron + 丢 records_affected 计数。**不 fail cron on query error**——DB hiccup 不该 surface 为 "stale data"；cron-level error logging 处理。**ORDER BY + LIMIT 1 代替 MAX(snapshot_time)**——go-sqlite3 driver 把 MAX() aggregate 返 string 不 time.Time（详细见下面 GOTCHAS），但 real column 走 struct scan 路径能正确转换；MySQL planner 对两者都走同一条 backwards index scan，零 perf 差。**Empty table ≠ stale**——cold start 不能误报，否则 boot 阶段就 spam warn。**Per-test tmp file sqlite 不用 :memory: cache=shared**——避免并行 test suite 之间的 in-memory db 共享问题 |
+| 已知遗留 | 24/24 backend pass + 5 new sub-cases；threshold 60s 写死（不 config 化——threshold 调整是 operation policy，not user tunable；G18.x follow-up 视情况再加）|
+
+---
+
 ## G18.10a — order-book imbalance + spread signal 后端（✅ branch `g18.10-extra-signals` `c634534`）
 
 | 项 | 内容 |
