@@ -140,3 +140,32 @@ describe('fetchPaperTradeEquityCurve', () => {
     expect(await fetchPaperTradeEquityCurve(30)).toBeNull()
   })
 })
+
+// G20.3 ext: min_confidence query param forwarding.
+describe('fetchPaperTradeWinRate with minConfidence', () => {
+  it('omits min_confidence when not provided or 0', async () => {
+    mockedHttpGet.mockResolvedValue({ data: { days: 5, total_signals: 0, wins: 0, losses: 0, holds: 0, win_rate: '0', avg_pnl_pct: '0', by_action: {} } })
+    await fetchPaperTradeWinRate(5)
+    expect(mockedHttpGet).toHaveBeenLastCalledWith('/v1/paper-trade/win-rate', { params: { days: 5 } })
+    await fetchPaperTradeWinRate(5, 0)
+    expect(mockedHttpGet).toHaveBeenLastCalledWith('/v1/paper-trade/win-rate', { params: { days: 5 } })
+  })
+  it('forwards min_confidence when > 0', async () => {
+    mockedHttpGet.mockResolvedValue({ data: { days: 5, total_signals: 0, wins: 0, losses: 0, holds: 0, win_rate: '0', avg_pnl_pct: '0', by_action: {} } })
+    await fetchPaperTradeWinRate(5, 0.7)
+    expect(mockedHttpGet).toHaveBeenLastCalledWith('/v1/paper-trade/win-rate', { params: { days: 5, min_confidence: 0.7 } })
+  })
+})
+
+describe('fetchPaperTradeEquityCurve with minConfidence', () => {
+  it('forwards min_confidence when > 0', async () => {
+    mockedHttpGet.mockResolvedValue({ data: { days: 30, count: 0, points: [] } })
+    await fetchPaperTradeEquityCurve(30, 0.8)
+    expect(mockedHttpGet).toHaveBeenLastCalledWith('/v1/paper-trade/equity-curve', { params: { days: 30, min_confidence: 0.8 } })
+  })
+  it('omits min_confidence when 0', async () => {
+    mockedHttpGet.mockResolvedValue({ data: { days: 30, count: 0, points: [] } })
+    await fetchPaperTradeEquityCurve(30, 0)
+    expect(mockedHttpGet).toHaveBeenLastCalledWith('/v1/paper-trade/equity-curve', { params: { days: 30 } })
+  })
+})

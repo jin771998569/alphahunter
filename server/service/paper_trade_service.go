@@ -187,12 +187,26 @@ type ActionStats struct {
 //
 // days clamp: [1, 60] — wider windows are stat-noise because
 // the kline join across N stocks × N days blows up.
-func (s *PaperTradeService) WinRate(ctx context.Context, userID int64, days int) (WinRateReport, error) {
+//
+// minConfidence (G20.3 ext): if > 0, only count signals whose
+// ai_pick.confidence >= minConfidence. 0 = no filter. The
+// filter is applied at the SQL level (subquery against the
+// ai_pick table) so we don't pull rows we'll discard. clamp
+// [0, 1].
+func (s *PaperTradeService) WinRate(ctx context.Context, userID int64, days int, minConfidence decimal.Decimal) (WinRateReport, error) {
 	if days <= 0 {
 		days = 5
 	}
 	if days > 60 {
 		days = 60
+	}
+	// minConfidence clamp — defensive against handler passing
+	// a weird value. 0 = no filter (default).
+	if minConfidence.IsNegative() {
+		minConfidence = decimal.Zero
+	}
+	if minConfidence.GreaterThan(decimal.NewFromInt(1)) {
+		minConfidence = decimal.NewFromInt(1)
 	}
 
 	// Resolve paper portfolio.
@@ -206,6 +220,11 @@ func (s *PaperTradeService) WinRate(ctx context.Context, userID int64, days int)
 	// that produced one transaction. For the directional
 	// analysis we need the entry price (the auto-trade's
 	// trans_price) and the N-day-later close.
+	//
+	// G20.3 ext: when minConfidence > 0, subquery-filter
+	// source_pick_id against ai_pick.confidence. Subquery
+	// form (not JOIN) so the ORDER BY clause is unchanged
+	// and SQLite + MySQL both plan it the same way.
 	type sigRow struct {
 		Action     string
 		TSCode     string
@@ -213,17 +232,18 @@ func (s *PaperTradeService) WinRate(ctx context.Context, userID int64, days int)
 		TransDate  time.Time
 	}
 	var rows []sigRow
-	if err := s.db.WithContext(ctx).Raw(`
-		SELECT pt.action AS action,
-		       pt.ts_code AS ts_code,
-		       pt.price AS entry_price,
-		       pt.trans_date AS trans_date
-		FROM position_transaction pt
-		WHERE pt.portfolio_id = ?
-		  AND pt.source = 'auto_ai_pick'
-		  AND pt.source_pick_id IS NOT NULL
-		ORDER BY pt.source_pick_id ASC, pt.trans_date ASC
-	`, port.ID).Scan(&rows).Error; err != nil {
+	query := s.db.WithContext(ctx).
+		Table("position_transaction pt").
+		Select("pt.action AS action, pt.ts_code AS ts_code, pt.price AS entry_price, pt.trans_date AS trans_date").
+		Where("pt.portfolio_id = ?", port.ID).
+		Where("pt.source = 'auto_ai_pick'").
+		Where("pt.source_pick_id IS NOT NULL")
+	if minConfidence.IsPositive() {
+		query = query.Where("pt.source_pick_id IN (?)",
+			s.db.Table("ai_pick").Select("id").Where("confidence >= ?", minConfidence),
+		)
+	}
+	if err := query.Order("pt.source_pick_id ASC, pt.trans_date ASC").Scan(&rows).Error; err != nil {
 		return WinRateReport{}, Wrap(fmt.Sprintf("PaperTrade.WinRate:rows:%v", err), ErrInternal)
 	}
 
@@ -352,24 +372,46 @@ type EquityPoint struct {
 //
 // days clamp: [1, 180] — longer windows are stat-noise AND
 // slow (each day re-walks the trade log).
-func (s *PaperTradeService) EquityCurve(ctx context.Context, userID int64, days int) ([]EquityPoint, error) {
+//
+// minConfidence (G20.3 ext): if > 0, only replay auto-trade
+// transactions whose ai_pick.confidence >= minConfidence.
+// Manual trades are always included (they don't have a
+// source_pick_id). 0 = no filter. clamp [0, 1].
+func (s *PaperTradeService) EquityCurve(ctx context.Context, userID int64, days int, minConfidence decimal.Decimal) ([]EquityPoint, error) {
 	if days <= 0 {
 		days = 30
 	}
 	if days > 180 {
 		days = 180
 	}
+	if minConfidence.IsNegative() {
+		minConfidence = decimal.Zero
+	}
+	if minConfidence.GreaterThan(decimal.NewFromInt(1)) {
+		minConfidence = decimal.NewFromInt(1)
+	}
 	port, err := s.portSvc.EnsurePaperPortfolio(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Fetch all transactions for the paper portfolio, oldest first.
+	// Fetch all transactions for the paper portfolio, oldest
+	// first. G20.3 ext: when minConfidence > 0, exclude
+	// auto-trade transactions whose source_pick_id points to
+	// an ai_pick with confidence < minConfidence. Manual
+	// trades (source != 'auto_ai_pick') are always included.
+	// NOT (...) subquery form so the ORDER BY plan is
+	// unchanged.
+	txQuery := s.db.WithContext(ctx).
+		Where("portfolio_id = ?", port.ID)
+	if minConfidence.IsPositive() {
+		txQuery = txQuery.Where(
+			"NOT (source = 'auto_ai_pick' AND source_pick_id IS NOT NULL AND source_pick_id IN (?))",
+			s.db.Table("ai_pick").Select("id").Where("confidence < ?", minConfidence),
+		)
+	}
 	var trans []model.PositionTransaction
-	if err := s.db.WithContext(ctx).
-		Where("portfolio_id = ?", port.ID).
-		Order("trans_date ASC, id ASC").
-		Find(&trans).Error; err != nil {
+	if err := txQuery.Order("trans_date ASC, id ASC").Find(&trans).Error; err != nil {
 		return nil, Wrap(fmt.Sprintf("PaperTrade.EquityCurve:trans:%v", err), ErrInternal)
 	}
 

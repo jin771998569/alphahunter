@@ -3,8 +3,10 @@ package v1
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 
 	"alphahunter/middleware"
 	"alphahunter/service"
@@ -55,13 +57,19 @@ func (h *PaperTradeHandler) GetPaperTradeSummary(c *gin.Context) {
 	c.JSON(http.StatusOK, summary)
 }
 
-// GetPaperTradeWinRate GET /api/v1/paper-trade/win-rate?days=N
+// GetPaperTradeWinRate GET /api/v1/paper-trade/win-rate?days=N&min_confidence=X
 //
 // days defaults to 5 (one trading week), clamped to [1, 60].
-// Returns 200 + report on success; 400 on bad days param;
-// 404 if there are no auto-trades yet (effectively
-// "no signal history" — the analyst gets a clean empty
-// report rather than 200 with all-zero data).
+// min_confidence (G20.3 ext) defaults to 0 (no filter),
+// clamped to [0, 1]. When > 0, only signals whose
+// ai_pick.confidence >= min_confidence are counted. Useful
+// for the "do high-confidence picks actually win more?"
+// analyst question.
+//
+// Returns 200 + report on success; 400 on bad params;
+// 404 if there are no auto-trades in the filtered set
+// (effectively "no signal history" — the analyst gets a
+// clean empty report rather than 200 with all-zero data).
 func (h *PaperTradeHandler) GetPaperTradeWinRate(c *gin.Context) {
 	uid := c.GetInt64(middleware.CtxUserID)
 	if uid == 0 {
@@ -79,7 +87,12 @@ func (h *PaperTradeHandler) GetPaperTradeWinRate(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	report, err := h.svc.WinRate(c.Request.Context(), uid, days)
+	minConfidence, err := parseOptionalConfidence(c)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	report, err := h.svc.WinRate(c.Request.Context(), uid, days, minConfidence)
 	if err != nil {
 		writeServiceError(c, "PaperTrade.WinRate", err)
 		return
@@ -95,12 +108,17 @@ func (h *PaperTradeHandler) GetPaperTradeWinRate(c *gin.Context) {
 	c.JSON(http.StatusOK, report)
 }
 
-// GetPaperTradeEquityCurve GET /api/v1/paper-trade/equity-curve?days=N
+// GetPaperTradeEquityCurve GET /api/v1/paper-trade/equity-curve?days=N&min_confidence=X
 //
-// days defaults to 30, clamped to [1, 180]. Returns
-// 200 + slice of {date, total_value, bench_value} points,
-// oldest first. BenchValue is 0 when no 沪深 300 kline
-// data is available (the frontend renders the paper
+// days defaults to 30, clamped to [1, 180]. min_confidence
+// (G20.3 ext) defaults to 0 (no filter), clamped to [0, 1].
+// When > 0, only auto-trade transactions whose
+// ai_pick.confidence >= min_confidence are replayed; manual
+// trades always pass through.
+//
+// Returns 200 + slice of {date, total_value, bench_value}
+// points, oldest first. BenchValue is 0 when no 沪深 300
+// kline data is available (the frontend renders the paper
 // line alone in that case).
 func (h *PaperTradeHandler) GetPaperTradeEquityCurve(c *gin.Context) {
 	uid := c.GetInt64(middleware.CtxUserID)
@@ -119,14 +137,36 @@ func (h *PaperTradeHandler) GetPaperTradeEquityCurve(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	points, err := h.svc.EquityCurve(c.Request.Context(), uid, days)
+	minConfidence, err := parseOptionalConfidence(c)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	points, err := h.svc.EquityCurve(c.Request.Context(), uid, days, minConfidence)
 	if err != nil {
 		writeServiceError(c, "PaperTrade.EquityCurve", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"days":   days,
-		"count":  len(points),
-		"points": points,
+		"days":           days,
+		"min_confidence": minConfidence.String(),
+		"count":          len(points),
+		"points":         points,
 	})
+}
+
+// parseOptionalConfidence reads the `min_confidence` query
+// param. Empty / missing → 0 (no filter). Must parse as a
+// float. Service-side clamps to [0, 1] (handler-side clamp
+// would 400 — too aggressive for an analyst-driven filter).
+func parseOptionalConfidence(c *gin.Context) (decimal.Decimal, error) {
+	v := c.Query("min_confidence")
+	if v == "" {
+		return decimal.Zero, nil
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return decimal.Zero, service.Wrap("min_confidence:non-numeric:"+v, service.ErrBadRequest)
+	}
+	return decimal.NewFromFloat(f), nil
 }

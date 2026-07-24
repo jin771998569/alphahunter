@@ -9,8 +9,13 @@
 //
 // Three endpoints back this client (see server/api/v1/paper_trade.go):
 //   GET /v1/paper-trade/summary
-//   GET /v1/paper-trade/win-rate?days=N       (404 if no auto-trades)
-//   GET /v1/paper-trade/equity-curve?days=N   (200 + empty points OK)
+//   GET /v1/paper-trade/win-rate?days=N&min_confidence=X       (404 if no auto-trades)
+//   GET /v1/paper-trade/equity-curve?days=N&min_confidence=X   (200 + empty points OK)
+//
+// G20.3 ext: min_confidence (0..1) filters auto-trade
+// signals by ai_pick.confidence. 0 = no filter (default),
+// 1 = only confidence=1 signals. Manual trades are always
+// included in the equity curve.
 
 import { http } from './http'
 
@@ -99,14 +104,18 @@ export async function fetchPaperTradeSummary(): Promise<PaperTradeSummary | null
 /**
  * Fetch the win-rate report for the given window. days
  * defaults to 5 (one trading week), clamped server-side
- * to [1, 60]. 404 → null (no auto-trades yet in window;
- * the dashboard renders an empty state).
+ * to [1, 60]. minConfidence (G20.3 ext) defaults to 0
+ * (no filter), clamped server-side to [0, 1].
+ * 404 → null (no auto-trades yet in window; the dashboard
+ * renders an empty state).
  */
 export async function fetchPaperTradeWinRate(
   days?: number,
+  minConfidence?: number,
 ): Promise<WinRateReport | null> {
   const params: Record<string, number> = {}
   if (days != null) params.days = days
+  if (minConfidence != null && minConfidence > 0) params.min_confidence = minConfidence
   try {
     const resp = await http.get<WinRateReport>('/v1/paper-trade/win-rate', { params })
     return resp.data
@@ -120,14 +129,19 @@ export async function fetchPaperTradeWinRate(
 /**
  * Fetch the equity curve (paper portfolio value + 沪深 300
  * benchmark) for the last N days. days defaults to 30,
- * clamped server-side to [1, 180]. Returns empty points
- * on 200 (no history) or null on 404 (service unavailable).
+ * clamped server-side to [1, 180]. minConfidence (G20.3
+ * ext) defaults to 0 (no filter), clamped server-side to
+ * [0, 1]. Manual trades are always included.
+ * Returns empty points on 200 (no history) or null on 404
+ * (service unavailable).
  */
 export async function fetchPaperTradeEquityCurve(
   days?: number,
+  minConfidence?: number,
 ): Promise<EquityCurveResp | null> {
   const params: Record<string, number> = {}
   if (days != null) params.days = days
+  if (minConfidence != null && minConfidence > 0) params.min_confidence = minConfidence
   try {
     const resp = await http.get<EquityCurveResp>('/v1/paper-trade/equity-curve', { params })
     return resp.data

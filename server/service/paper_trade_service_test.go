@@ -152,7 +152,7 @@ func TestPaperTrade_WinRate_NoAutoTradesReturnsEmpty(t *testing.T) {
 	seedPaperTradeUser(t, db)
 	svc := newPaperTradeSvc(t, db)
 
-	report, err := svc.WinRate(context.Background(), 1, 5)
+	report, err := svc.WinRate(context.Background(), 1, 5, decimal.Zero)
 	if err != nil {
 		t.Fatalf("WinRate: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestPaperTrade_WinRate_BuyWins(t *testing.T) {
 		t.Fatalf("seed kline: %v", err)
 	}
 
-	report, err := svc.WinRate(context.Background(), 1, 1)
+	report, err := svc.WinRate(context.Background(), 1, 1, decimal.Zero)
 	if err != nil {
 		t.Fatalf("WinRate: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestPaperTrade_WinRate_SellWins(t *testing.T) {
 		t.Fatalf("seed kline: %v", err)
 	}
 
-	report, err := svc.WinRate(context.Background(), 1, 1)
+	report, err := svc.WinRate(context.Background(), 1, 1, decimal.Zero)
 	if err != nil {
 		t.Fatalf("WinRate: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestPaperTrade_WinRate_BuyLoses(t *testing.T) {
 		t.Fatalf("seed kline: %v", err)
 	}
 
-	report, err := svc.WinRate(context.Background(), 1, 1)
+	report, err := svc.WinRate(context.Background(), 1, 1, decimal.Zero)
 	if err != nil {
 		t.Fatalf("WinRate: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestPaperTrade_WinRate_MixedAcrossActions(t *testing.T) {
 		}
 	}
 
-	report, err := svc.WinRate(context.Background(), 1, 1)
+	report, err := svc.WinRate(context.Background(), 1, 1, decimal.Zero)
 	if err != nil {
 		t.Fatalf("WinRate: %v", err)
 	}
@@ -369,14 +369,14 @@ func TestPaperTrade_WinRate_ClampDays(t *testing.T) {
 	seedPaperTradeUser(t, db)
 	svc := newPaperTradeSvc(t, db)
 
-	report, err := svc.WinRate(context.Background(), 1, 0)
+	report, err := svc.WinRate(context.Background(), 1, 0, decimal.Zero)
 	if err != nil {
 		t.Fatalf("WinRate: %v", err)
 	}
 	if report.Days != 5 {
 		t.Errorf("Days = %d, want 5 (default)", report.Days)
 	}
-	report, err = svc.WinRate(context.Background(), 1, 999)
+	report, err = svc.WinRate(context.Background(), 1, 999, decimal.Zero)
 	if err != nil {
 		t.Fatalf("WinRate: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestPaperTrade_EquityCurve_EmptyHistory(t *testing.T) {
 	seedPaperTradeUser(t, db)
 	svc := newPaperTradeSvc(t, db)
 
-	points, err := svc.EquityCurve(context.Background(), 1, 30)
+	points, err := svc.EquityCurve(context.Background(), 1, 30, decimal.Zero)
 	if err != nil {
 		t.Fatalf("EquityCurve: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestPaperTrade_EquityCurve_WithBuyMarksUpByKline(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	points, err := svc.EquityCurve(context.Background(), 1, 10)
+	points, err := svc.EquityCurve(context.Background(), 1, 10, decimal.Zero)
 	if err != nil {
 		t.Fatalf("EquityCurve: %v", err)
 	}
@@ -477,7 +477,7 @@ func TestPaperTrade_EquityCurve_BenchMarkNormalized(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	points, err := svc.EquityCurve(context.Background(), 1, 10)
+	points, err := svc.EquityCurve(context.Background(), 1, 10, decimal.Zero)
 	if err != nil {
 		t.Fatalf("EquityCurve: %v", err)
 	}
@@ -519,14 +519,239 @@ func TestPaperTrade_EquityCurve_ClampDays(t *testing.T) {
 	db := paperTradeTestDB(t)
 	seedPaperTradeUser(t, db)
 	svc := newPaperTradeSvc(t, db)
-	_, err := svc.EquityCurve(context.Background(), 1, 0)
+	_, err := svc.EquityCurve(context.Background(), 1, 0, decimal.Zero)
 	if err != nil {
 		t.Fatalf("EquityCurve: %v", err)
 	}
-	_, err = svc.EquityCurve(context.Background(), 1, 9999)
+	_, err = svc.EquityCurve(context.Background(), 1, 9999, decimal.Zero)
 	if err != nil {
 		t.Fatalf("EquityCurve: %v", err)
 	}
 	// The clamp is silent; the function still returns points.
 	// We just want no error and non-empty output.
+}
+
+// seedAIPick creates an ai_pick row with the given confidence
+// and returns its id. Used by the G20.3 ext confidence-filter
+// tests below.
+func seedAIPick(t *testing.T, db *gorm.DB, confidence float64) uint64 {
+	t.Helper()
+	now := time.Now().Add(-24 * time.Hour)
+	pick := &model.AIPick{
+		TSCode:      "600519.SH",
+		PickDate:    now,
+		PickTime:    now,
+		Action:      "buy",
+		Confidence:  decimal.NewFromFloat(confidence),
+		RawResponse: `{"test": true}`,
+	}
+	if err := db.Create(pick).Error; err != nil {
+		t.Fatalf("seed ai_pick: %v", err)
+	}
+	return pick.ID
+}
+
+func TestPaperTrade_WinRate_MinConfidenceFiltersLowConfidenceSignals(t *testing.T) {
+	// 2 auto-trades: pick #1 confidence=0.5, pick #2 confidence=0.9.
+	// min_confidence=0.7 should drop pick #1 from the report.
+	db := paperTradeTestDB(t)
+	seedPaperTradeUser(t, db)
+	svc := newPaperTradeSvc(t, db)
+
+	port, _ := NewPortfolioService(db).EnsurePaperPortfolio(context.Background(), 1)
+	transDate := time.Now().Add(-48 * time.Hour)
+
+	lowConfID := seedAIPick(t, db, 0.5)
+	highConfID := seedAIPick(t, db, 0.9)
+
+	// Pick #1: low confidence. Buy at 50, N=1 day later close=40
+	// (loss). This should be EXCLUDED from the 0.7-filtered report.
+	if err := db.Create(&model.PositionTransaction{
+		PortfolioID:  port.ID,
+		TSCode:       "600519.SH",
+		Action:       "buy",
+		Shares:       100,
+		Price:        decimal.NewFromInt(50),
+		TransDate:    transDate,
+		Source:       "auto_ai_pick",
+		SourcePickID: pickIDPtr(lowConfID),
+	}).Error; err != nil {
+		t.Fatalf("seed low-conf tx: %v", err)
+	}
+	// Pick #2: high confidence. Buy at 50, N=1 day later close=70
+	// (win). This should be INCLUDED.
+	if err := db.Create(&model.PositionTransaction{
+		PortfolioID:  port.ID,
+		TSCode:       "000001.SZ",
+		Action:       "buy",
+		Shares:       100,
+		Price:        decimal.NewFromInt(50),
+		TransDate:    transDate,
+		Source:       "auto_ai_pick",
+		SourcePickID: pickIDPtr(highConfID),
+	}).Error; err != nil {
+		t.Fatalf("seed high-conf tx: %v", err)
+	}
+	// Kline for both codes 1 day after transDate.
+	if err := db.Create(&model.KlineDaily{
+		TSCode:    "600519.SH",
+		TradeDate: transDate.Add(24 * time.Hour),
+		Close:     decimal.NewNullDecimal(decimal.NewFromInt(40)),
+	}).Error; err != nil {
+		t.Fatalf("seed kline 600519: %v", err)
+	}
+	if err := db.Create(&model.KlineDaily{
+		TSCode:    "000001.SZ",
+		TradeDate: transDate.Add(24 * time.Hour),
+		Close:     decimal.NewNullDecimal(decimal.NewFromInt(70)),
+	}).Error; err != nil {
+		t.Fatalf("seed kline 000001: %v", err)
+	}
+
+	// No filter: both picks counted. 1 win / 1 loss = 0.5 win rate.
+	all, err := svc.WinRate(context.Background(), 1, 1, decimal.Zero)
+	if err != nil {
+		t.Fatalf("WinRate(0): %v", err)
+	}
+	if all.TotalSignals != 2 {
+		t.Errorf("TotalSignals(no filter) = %d, want 2", all.TotalSignals)
+	}
+	if all.Wins != 1 || all.Losses != 1 {
+		t.Errorf("Wins/Losses(no filter) = %d/%d, want 1/1", all.Wins, all.Losses)
+	}
+
+	// Filter at 0.7: only pick #2 counted. 1 win = 1.0 win rate.
+	filtered, err := svc.WinRate(context.Background(), 1, 1, decimal.RequireFromString("0.7"))
+	if err != nil {
+		t.Fatalf("WinRate(0.7): %v", err)
+	}
+	if filtered.TotalSignals != 1 {
+		t.Errorf("TotalSignals(0.7) = %d, want 1", filtered.TotalSignals)
+	}
+	if filtered.Wins != 1 {
+		t.Errorf("Wins(0.7) = %d, want 1", filtered.Wins)
+	}
+	if filtered.Losses != 0 {
+		t.Errorf("Losses(0.7) = %d, want 0", filtered.Losses)
+	}
+}
+
+func TestPaperTrade_WinRate_MinConfidenceClampedToValidRange(t *testing.T) {
+	// Out-of-range min_confidence (negative, > 1) is silently
+	// clamped to [0, 1] by the service layer — same behavior
+	// as the days clamp. We verify the function still returns
+	// a valid report (no panic, no error).
+	db := paperTradeTestDB(t)
+	seedPaperTradeUser(t, db)
+	svc := newPaperTradeSvc(t, db)
+
+	if _, err := svc.WinRate(context.Background(), 1, 1, decimal.RequireFromString("-0.5")); err != nil {
+		t.Errorf("WinRate(-0.5) error: %v", err)
+	}
+	if _, err := svc.WinRate(context.Background(), 1, 1, decimal.RequireFromString("1.5")); err != nil {
+		t.Errorf("WinRate(1.5) error: %v", err)
+	}
+}
+
+func TestPaperTrade_EquityCurve_MinConfidenceFiltersAutoTrades(t *testing.T) {
+	// 2 auto-trades (one low-conf, one high-conf) + 1 manual trade.
+	// min_confidence=0.7 should drop the low-conf auto-trade but
+	// keep the manual trade (manual trades don't have source_pick_id
+	// and are not subject to the confidence filter).
+	//
+	// We use kline data with close=60 (vs buy price 50) so the
+	// mark-to-market differs depending on how many positions are
+	// held. All (3 positions held) → +3000 unrealized. Filtered
+	// (2 positions) → +2000 unrealized. Final TotalValue differs
+	// by 1000, which is what we assert.
+	db := paperTradeTestDB(t)
+	seedPaperTradeUser(t, db)
+	svc := newPaperTradeSvc(t, db)
+
+	port, _ := NewPortfolioService(db).EnsurePaperPortfolio(context.Background(), 1)
+	day1 := time.Now().Add(-72 * time.Hour)
+	day2 := time.Now().Add(-48 * time.Hour)
+	day3 := time.Now().Add(-24 * time.Hour)
+
+	lowConfID := seedAIPick(t, db, 0.4)
+	highConfID := seedAIPick(t, db, 0.8)
+
+	// Low-confidence auto buy at day1 (will be filtered out).
+	if err := db.Create(&model.PositionTransaction{
+		PortfolioID:  port.ID,
+		TSCode:       "600519.SH",
+		Action:       "buy",
+		Shares:       100,
+		Price:        decimal.NewFromInt(50),
+		TransDate:    day1,
+		Source:       "auto_ai_pick",
+		SourcePickID: pickIDPtr(lowConfID),
+	}).Error; err != nil {
+		t.Fatalf("seed low-conf tx: %v", err)
+	}
+	// High-confidence auto buy at day2 (will be kept).
+	if err := db.Create(&model.PositionTransaction{
+		PortfolioID:  port.ID,
+		TSCode:       "000001.SZ",
+		Action:       "buy",
+		Shares:       100,
+		Price:        decimal.NewFromInt(50),
+		TransDate:    day2,
+		Source:       "auto_ai_pick",
+		SourcePickID: pickIDPtr(highConfID),
+	}).Error; err != nil {
+		t.Fatalf("seed high-conf tx: %v", err)
+	}
+	// Manual buy at day3 (always kept, no source_pick_id).
+	if err := db.Create(&model.PositionTransaction{
+		PortfolioID: port.ID,
+		TSCode:      "000858.SZ",
+		Action:      "buy",
+		Shares:      100,
+		Price:       decimal.NewFromInt(50),
+		TransDate:   day3,
+		Source:      "manual",
+		// SourcePickID: nil (manual)
+	}).Error; err != nil {
+		t.Fatalf("seed manual tx: %v", err)
+	}
+	// Kline for all 3 codes at "now" (close=60, +10/share).
+	// Use dayOnly to strip time-of-day so the date comparison
+	// in closeOnOrBefore works correctly.
+	for _, code := range []string{"600519.SH", "000001.SZ", "000858.SZ"} {
+		if err := db.Create(&model.KlineDaily{
+			TSCode:    code,
+			TradeDate: dayOnly(time.Now()),
+			Close:     decimal.NewNullDecimal(decimal.NewFromInt(60)),
+		}).Error; err != nil {
+			t.Fatalf("seed kline %s: %v", code, err)
+		}
+	}
+
+	// No filter: 3 positions held, all mark up to 60.
+	all, err := svc.EquityCurve(context.Background(), 1, 5, decimal.Zero)
+	if err != nil {
+		t.Fatalf("EquityCurve(0): %v", err)
+	}
+	if len(all) == 0 {
+		t.Fatal("expected non-empty curve")
+	}
+	allLast := all[len(all)-1].TotalValue
+
+	// Filter at 0.7: 2 positions held (high-conf + manual), low-conf auto dropped.
+	filtered, err := svc.EquityCurve(context.Background(), 1, 5, decimal.RequireFromString("0.7"))
+	if err != nil {
+		t.Fatalf("EquityCurve(0.7): %v", err)
+	}
+	if len(filtered) == 0 {
+		t.Fatal("expected non-empty curve (filtered)")
+	}
+	filteredLast := filtered[len(filtered)-1].TotalValue
+
+	// The filtered run should have 1 fewer position × 10/share
+	// × 100 shares = 1000 less in TotalValue.
+	diff := allLast.Sub(filteredLast)
+	if !diff.Equal(decimal.NewFromInt(1000)) {
+		t.Errorf("TotalValue diff = %s, want 1000 (one position mark-up difference)", diff.String())
+	}
 }
