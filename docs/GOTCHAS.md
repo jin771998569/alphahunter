@@ -1673,4 +1673,91 @@ func scoreSentiment(text string) string {
 
 **参考**：G20.1 提交 `26abe61` package doc 解释 why-fixed-10% / why-no-partial-sell；`server/service/auto_trade_service.go:1-50` + `executeBuy` / `executeSell` 注释；G20.4 docs G20.1 section 关键决策。
 
+---
+
+## G20.3 WinRate 404 on empty 跟 "0 signals / 0 wins" 200 看起来都 OK —— 但后者会被分析师误读为 "100% 胜率"
+
+**陷阱**：G20.3a 设计 `GET /v1/paper-trade/win-rate` 时第一反应是"empty 时返 200 + 全零 JSON"（最 REST 友好的方式），但**实际上 0/0 胜率 100% 是误导**：
+
+```json
+// "restful" but misleading
+{
+  "total_signals": 0,
+  "wins": 0,
+  "losses": 0,
+  "holds": 0,
+  "win_rate": "0.0000",     // ← NaN-ish; division by zero skipped
+  "avg_pnl_pct": "0.0000",
+  "by_action": {}
+}
+```
+
+分析师扫一眼 dashboard："胜率 0%"——**但这是因为还没有 auto-trade**，不是真胜率差。如果返 `win_rate = "1.0000"` 反而更糟："AI 100% 胜率！"——operator 看一眼就关掉 cron 不再投资，**漏掉真实信号**。
+
+**陷阱触发条件**：
+
+- 第一次部署 / dev 起来后没开 `ai_pick_sync` + `auto_trade_sync` cron，paper portfolio 是空的
+- 跨周末 / 节假日 / kline_sync 拉数据失败的几天，`source='auto_ai_pick'` 的 transactions 还没落库
+- 某 ts_code 因为价格太高 / quote 缺失 / 0 lot 被 skip（参 G20.1 "Insufficient cash"），但 ai_pick 行还在——WinRate 只 walk 已落库的 tx，**这部分 ai_pick 不计入**
+- 用户改了 N=1（默认 5）然后问"为什么我那个老 signal 没在 win rate 里"——N=1 只看 1 个交易日窗口，老 signal 的 N+1 日 close 还没拉
+
+**alphahunter 影响范围**：
+
+- `frontend/src/views/PaperTradeView.vue` WinRate 404 → 渲染 "暂无 AI 自动交易胜率数据" 空态 + hint "开启 G20.2 auto_trade_sync cron"
+- 200 + 0/0 → 渲染"0% 胜率"红字，**误读为"AI 信号全错"**
+- 200 + 0/0 + 1 holds → 渲染"100% 胜率 (1 总)"，**误读为"AI 完美"**
+
+**绕开**：
+
+- **后端**：`TotalSignals == 0` 返 404（不是 200 + 全零），让前端 404 → null → "no signal history" 空态
+- **前端**：`fetchPaperTradeWinRate` 在 404 时返 null（不是空对象），UI 区分"无数据" vs "0% 胜率"
+- **dashboard 文案**："胜率 ({{days}} 天)" + sub-label "{{wins}} 赢 / {{losses}} 输 / {{total_signals}} 总"——**always 显示 total_signals**，避免误读
+
+**根治（架构层 — 不做）**：
+
+- 200 + explicit `"empty": true` 字段而不是 404：增加 client 端处理代码（parse empty flag），跟其他 API 4xx/5xx 模式不一致
+- 客户端永远不渲染 0 signals："全屏 loading 动画" UX 上过重
+- pre-compute 的"placeholder" 0/0 数据：需要 cron 写一份"expected default" 行，复杂
+
+**参考**：G20.3a 提交 `aa9ef77` `service/paper_trade_service.go:212-217` `TotalSignals == 0 → nil` 返回；`api/v1/paper_trade.go:55-62` 404 映射；`frontend/src/api/paper_trade.ts:104-108` 404 → null；`PaperTradeView.vue:154-159` + `:267-270` `winRate.value == null → '—'` 渲染。
+
+---
+
+## G20.3 EquityCurve 沪深 300 fallback 静默 — bench 拿不到数据时只返 0 不报错
+
+**陷阱**：G20.3a `EquityCurve` 实现时，公开 API 上拿不到 沪深 300 (000300.SH) kline 是**很常见的**（kline_sync 没跑、dev 没配置、节假日等）。`benchKline` 函数会**静默返空 map**（不是 error）：
+
+```go
+if len(klines) == 0 {
+    return map[time.Time]decimal.Decimal{}, nil
+}
+```
+
+为什么这么做：
+
+- EquityCurve 的核心价值是 paper portfolio 自己的曲线，bench 是 secondary
+- bench 拿不到不应该让整个 endpoint fail
+- 公开源 kline 经常缺，let it fail silently 优于 noise
+
+**但**这导致 3 个隐藏 gotcha：
+
+1. **dev 上看不到 bench 不知道为啥**——"为什么我的图只有 1 条线？配置错了吗？" 一开始我也觉得是 bug
+2. **kline_sync 跑过但 000300.SH 没在 watchlist**——kline_sync 同步的是 user-configured codes（`config.kline.codes` 默认是 watchlist），如果 `000300.SH` 不在 watchlist 就永远没 kline
+3. **真要排查时不知道 bench 来自哪里**——`benchKline` 没 log "no kline data for 000300.SH"，operator 看不到提示
+
+**绕开（短期）**：
+
+- **Operator 看到 1-line 图就检查**：`SELECT COUNT(*) FROM kline_daily WHERE ts_code='000300.SH' AND trade_date > NOW() - INTERVAL 30 DAY`，如果是 0 就在 `config.kline.codes` 加 `000300.SH` 然后 `UPDATE scheduler_jobs SET enabled=1 WHERE name='kline_sync'`
+- **dev 想立刻看到 bench**：手动 `INSERT INTO kline_daily` 一行 (000300.SH, 2026-XX-XX, ...)，重启 server
+- **未来 G20.4 改进**：`benchKline` 在 kline 为空时打一条 info log（"no 沪深 300 kline data, paper series only"），让 operator 知道
+
+**根治（架构层 — 视情况）**：
+
+- 把 000300.SH 加入 `config.kline.codes` 默认值（跟 watchlist 一起同步）—— 简单但需要 owner 决定
+- 加一个 `PaperTradeService.benchSource` 配置项支持自定义 bench index（不只是 000300.SH）—— 给"我对标中证 500"或者"我对标创业板"的用户开
+- 把 `benchKline` 的"无数据"情况加 info-level log + metric counter (`paper_trade_bench_missing_total`)，让监控能报警
+
+**参考**：G20.3a 提交 `aa9ef77` `service/paper_trade_service.go:317-334` `benchKline` 静默返回 + 注释 "no kline data"; `PaperTrade.EquityCurve:345-348` 调用方 `log.Warn` 但 bench 缺失不 fail; `api/v1/paper_trade.go:96-100` 200 always 返 points（可能全 0）。
+
+
 

@@ -148,6 +148,17 @@ func main() {
 			zap.String("phase", "G20.1"),
 		)
 	}
+	// G20.3a paper-trade analytics service. Pure read over
+	// the G7 portfolio / position / position_transaction +
+	// kline_daily tables. nil if db unavailable; the
+	// /paper-trade/* routes are skipped in that case.
+	if global.AH_DB != nil {
+		portSvc := service.NewPortfolioService(global.AH_DB)
+		global.AH_PAPER_TRADE_SVC = service.NewPaperTradeService(global.AH_DB, portSvc, global.AH_LOG)
+		global.AH_LOG.Info("G20.3 services wired",
+			zap.String("phase", "G20.3a"),
+		)
+	}
 	// Financial + industry services (Phase G5, wired in G12.9 to
 	// complete the missing handlers). Both depend only on db.
 	initialize.InitFinancialService()

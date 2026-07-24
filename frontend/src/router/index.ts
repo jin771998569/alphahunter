@@ -120,6 +120,17 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '资讯' },
   },
   {
+    // Phase G20.3b: AI 模拟盘 dashboard. days window switcher
+    // (30/90/180) drives the equity-curve range; stat cards
+    // (总市值 / 浮动盈亏 / 胜率 / 平均 P&L) summarize the
+    // paper portfolio. Win-rate breakdown by action (buy /
+    // sell) below the chart. Backed by /api/v1/paper-trade/*.
+    path: '/paper-trade',
+    name: 'paper-trade',
+    component: () => import('@/views/PaperTradeView.vue'),
+    meta: { title: 'AI 模拟盘' },
+  },
+  {
     // Phase G14.1: scheduler admin UI — CRUD on the
     // scheduler_jobs table. Auto-refresh + manual Run / Edit /
     // Delete. Backing API: /api/v1/system/scheduler/jobs[/:name].

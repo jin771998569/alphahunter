@@ -193,6 +193,22 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/news/code/:tsCode", v1.GetNewsByCodeHandler)
 		apiV1.GET("/news/code/:tsCode/latest", v1.GetNewsLatestByCodeHandler)
 
+		// Paper-trade analytics (Phase G20.3a) — read-only
+		// dashboard data over the G7 portfolio / position /
+		// position_transaction tables filtered to is_paper=1.
+		// Backing service: service.PaperTradeService. No
+		// write paths; the G20.2 cron auto-trades and the
+		// G20.0 service auto-seeds the paper portfolio.
+		//   /paper-trade/summary        → snapshot
+		//   /paper-trade/win-rate?days= → directional-correct count
+		//   /paper-trade/equity-curve?days= → daily value + 沪深300
+		if global.AH_PAPER_TRADE_SVC != nil {
+			paperH := v1.NewPaperTradeHandler(global.AH_PAPER_TRADE_SVC)
+			apiV1.GET("/paper-trade/summary", paperH.GetPaperTradeSummary)
+			apiV1.GET("/paper-trade/win-rate", paperH.GetPaperTradeWinRate)
+			apiV1.GET("/paper-trade/equity-curve", paperH.GetPaperTradeEquityCurve)
+		}
+
 		// Auth (Phase G7.1). Public routes (signup / login) live
 		// outside the auth group; /me requires Auth middleware.
 		// Registered before the auth-required group so the order is

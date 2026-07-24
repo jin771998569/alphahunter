@@ -851,16 +851,29 @@ prompt 集成（`5892bbd`）。
 
 ---
 
-## G20.3 — paper-trade dashboard（⏭ deferred — placeholder）
+## G20.3a — paper-trade analytics 后端：summary + win-rate + equity-curve（✅ branch `g20.3-dashboard` `aa9ef77`）
 
-**状态**：留作 follow-up。G20 backend 闭环 G20.0~G20.2 已落地，能跑出 paper transaction 数据；UI 端可走两条路：
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G20 backend 闭环 G20.0~G20.2 已能写 paper transaction，但分析师看不到"AI 信号到底赚不赚钱"。G20.3a 加 3 个 read-only API 把 ai_pick + position_transaction + kline_daily join 起来：当前 portfolio 快照、信号胜率、收益曲线 vs 沪深 300 基准 |
+| 设计 | `service.PaperTradeService` 3 个方法：(1) `Summary` — 拉 paper portfolio + positions + transactions，join quote_realtime 算 P&L；(2) `WinRate(days)` — walk `source_pick_id` linked transactions，join kline_daily N 日后 close，buy 信号赢=close>entry / sell 信号赢=close<entry，按 action 分组（buy/sell/hold 单独统计）；(3) `EquityCurve(days)` — in-memory replay 全部 transactions + mark-to-market，join 沪深 300 kline 归一化到 initial_cash 做基准。3 个 handler + 路由 /api/v1/paper-trade/{summary,win-rate,equity-curve} |
+| 关键 commit | `aa9ef77` |
+| 关联文件 | `server/service/paper_trade_service.go`（3 方法 + 5 helpers：klineCloseAfterDays / closeOnOrBefore / benchKline / latestClose / dayOnly）+ 12 case test + `server/api/v1/paper_trade.go` 3 handler + 6 case test + `server/global/global.go` AH_PAPER_TRADE_SVC + `server/main.go` wire + `server/router/router.go` 3 routes |
+| 关键决策 | **Win-rate 算法 = "auto-trade N 日后方向对不对"**——walk source_pick_id 关联 tx → join kline_daily 找 entry + N 日后 close，方向匹配算赢。**N-day fallback = 2N calendar days**（周末 + 节假日 + kline_sync 1 天 lag 吸收）。**Equity curve = in-memory replay**——数据量小（50 codes × 30 days × 2-3 trades = < 5K ops），比 SQL window function 容易测。**沪深 300 归一化到 initial_cash**（day-0 = initial_cash 让两条线视觉起点一致）。**WinRate 404 on empty**（不是 200 + 全零），UI 渲染"无信号历史"空态而不是"100% 胜率 0 signals"。**days clamp** WinRate [1,60] / EquityCurve [1,180]——kline join 和 O(N²) replay 限制。**无 realized P&L** in summary（G7.4 position.Get 已算，duplicate；deferred）。**503 → null**（不只 404）：PaperTradeService nil 时 router 跳过 route，但 boot race 兜底 |
+| 已知遗留 | 12+6 = 18 case test 全过；MySQL pre-existing news test failure 与本 phase 无关（main 上也 fail）；dev verify 需先 `UPDATE scheduler_jobs SET enabled=1` 启 ai_pick_sync + auto_trade_sync 跑出 paper data |
 
-| 路线 | 范围 | 何时做 |
-| --- | --- | --- |
-| 轻量（沿用 PortfolioView） | PortfolioView 加 `is_paper` filter / badge / 标记 "AI 模拟盘" portfolio，~30 行 CSS + 1 filter 改动 | G20.0~G20.2 合并后立即做，作为 dashboard 闭环 |
-| 完整（独立 view） | 新建 `/paper-trade` view + 后端 win-rate API（join position_transaction.source='auto_ai_pick' + ai_pick + kline 算 N 日后胜率）+ 总收益曲线 vs 沪深 300 | G20.x 后期，需要 1-2 周分析场景验证 |
+---
 
-G20.0~G20.2 合并后 owner 决定走哪条，再开新 phase。
+## G20.3b — paper-trade dashboard 前端：stat cards + equity curve + win-rate breakdown（✅ branch `g20.3-dashboard` `6005f28`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G20.3a 后端有了，需要 UI 让分析师一眼看出"AI 信号赚不赚钱"。G20.3b 完成 G20.3 placeholder 的"完整版"路线（owner 决策结果） |
+| 设计 | `views/PaperTradeView.vue` 4 段式布局：(1) days window 切换（30/90/180 三档）+ 刷新按钮；(2) 4 个 stat cards（auto-fill 220px grid，总市值 / 浮动盈亏 / 胜率 / 平均 P&L，颜色按方向 red/green）；(3) ECharts equity curve 双 series（paper 红实线 + 渐变填充 vs 沪深 300 灰虚线）；(4) win-rate breakdown cards（按 buy/sell action 分组，total / wins / losses / 胜率 / 平均 P&L）。`api/paper_trade.ts` 3 fetch 函数 + 3 response type + toNum helper，`router/index.ts` 加 `/paper-trade` 路由 |
+| 关键 commit | `6005f28` |
+| 关联文件 | `frontend/src/api/paper_trade.ts`（130 行）+ `frontend/src/views/PaperTradeView.vue`（~430 行）+ `frontend/tests/paper_trade.test.ts`（14 case）+ `frontend/src/router/index.ts` route |
+| 关键决策 | **30/90/180 三档（不开放 1/5/7）**——经典 1月/1季/半年窗口，server clamp [1,180] 留余地。**auto-fill 220px 4-card grid**——平板 2×2 / 手机 1×4 自动塌。**ECharts line + 区域渐变**——paper 红实线 + 渐变填充（rgba 0.25→0），bench 灰虚线不抢眼。**win-rate breakdown 走 cards 不走 table**——buy/sell 通常就 2 类，cards 视觉聚合。**3 个空态**（service 不可用 / 无信号历史 / 无曲线数据），各自带 actionable hint。**503 → null**（不只 404）：PaperTradeService nil 时 router 跳过 route，但 boot race 兜底。**配色跨 dashboard 一致**——红涨绿跌跟 G19.2 AI 选股 action badge、G18.5 涨跌幅一致 |
+| 已知遗留 | 244/244 vitest 全过（229→244，+14 paper-trade + 1 stock-detail 旧 case 仍 pass）；build + lint 0 errors；3 个 vue/max-attributes-per-line warning 跟其他 view 同风格（prettier 偏好，不影响） |
 
 ---
 
