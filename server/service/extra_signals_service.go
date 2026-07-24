@@ -203,6 +203,24 @@ func (s *OrderBookImbalanceService) Compute(ctx context.Context, tsCode string, 
 	return ComputeResult{Action: "inserted", SignalID: row.ID}, nil
 }
 
+// GetByCode returns the recent imbalance events for tsCode
+// in the (since, now] window, newest first. Used by the
+// G18.10b REST handler / G18.10c frontend panel.
+func (s *OrderBookImbalanceService) GetByCode(ctx context.Context, tsCode string, since time.Time) ([]model.OrderBookImbalance, error) {
+	if tsCode == "" {
+		return nil, Wrap("imbalance.GetByCode:empty-tsCode", ErrBadRequest)
+	}
+	var rows []model.OrderBookImbalance
+	err := s.db.WithContext(ctx).
+		Where("ts_code = ? AND signal_time >= ?", tsCode, since).
+		Order("signal_time DESC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, Wrap(fmt.Sprintf("imbalance.GetByCode:%v", err), ErrInternal)
+	}
+	return rows, nil
+}
+
 // SpreadSignalService computes spread-widening events.
 type SpreadSignalService struct {
 	db *gorm.DB
@@ -388,6 +406,23 @@ func (s *SpreadSignalService) Compute(ctx context.Context, tsCode string, signal
 		zap.String("ratio", ratio.String()),
 	)
 	return ComputeResult{Action: "inserted", SignalID: row.ID}, nil
+}
+
+// GetByCode returns the recent spread-widening events for
+// tsCode in the (since, now] window, newest first.
+func (s *SpreadSignalService) GetByCode(ctx context.Context, tsCode string, since time.Time) ([]model.SpreadSignal, error) {
+	if tsCode == "" {
+		return nil, Wrap("spread.GetByCode:empty-tsCode", ErrBadRequest)
+	}
+	var rows []model.SpreadSignal
+	err := s.db.WithContext(ctx).
+		Where("ts_code = ? AND signal_time >= ?", tsCode, since).
+		Order("signal_time DESC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, Wrap(fmt.Sprintf("spread.GetByCode:%v", err), ErrInternal)
+	}
+	return rows, nil
 }
 
 // ensure unused import guard — math import is reserved
