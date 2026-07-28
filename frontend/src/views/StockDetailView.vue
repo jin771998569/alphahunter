@@ -12,7 +12,7 @@ import {
   type StockDetail,
 } from '@/api/market'
 import { fetchChipDistribution, type ChipDistribution } from '@/api/chip'
-import { fetchDepthByCode, type DepthByCodeResp } from '@/api/depth'
+import { fetchDepthByCode, fetchDepthAggregateByCode, type DepthByCodeResp, type DepthAggregateByCodeResp } from '@/api/depth'
 import { fetchLargeOrderByCode, type LargeOrderByCodeResp } from '@/api/large_order'
 import { fetchCancelSignalByCode, type CancelSignalByCodeResp } from '@/api/cancel_signal'
 import { fetchAIPickLatestByCode, type AIPickRow } from '@/api/ai_pick'
@@ -35,6 +35,7 @@ import ImbalancePanel from '@/components/ImbalancePanel.vue'
 import SpreadSignalPanel from '@/components/SpreadSignalPanel.vue'
 import BookLockPanel from '@/components/BookLockPanel.vue'
 import ExtraSignalsAggregateChart from '@/components/ExtraSignalsAggregateChart.vue'
+import DepthProfilePanel from '@/components/DepthProfilePanel.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -65,6 +66,7 @@ const chipData = ref<ChipDistribution | null>(null)
 // failure on any of these is silent (the panel shows its empty
 // state) so a slow upstream doesn't block the rest of the page.
 const depthData = ref<DepthByCodeResp | null>(null)
+const depthAggregateData = ref<DepthAggregateByCodeResp | null>(null)
 const largeOrderData = ref<LargeOrderByCodeResp | null>(null)
 const cancelSignalData = ref<CancelSignalByCodeResp | null>(null)
 // G19.4: latest AI 选股 verdict for the current code. null
@@ -185,6 +187,7 @@ watch(code, async (next, prev) => {
   klines.value = []
   chipData.value = null
   depthData.value = null
+  depthAggregateData.value = null
   largeOrderData.value = null
   cancelSignalData.value = null
   aiPickData.value = null
@@ -243,6 +246,7 @@ async function loadSnapshot() {
       klineResult,
       chipResult,
       depthResult,
+      depthAggregateResult,
       largeOrderResult,
       aiPickResult,
       newsResult,
@@ -255,6 +259,7 @@ async function loadSnapshot() {
       fetchKLine(code.value, { freq: 'daily', limit: 120 }),
       fetchChipDistribution(code.value),
       fetchDepthByCode(code.value),
+      fetchDepthAggregateByCode(code.value, { period: pankouPeriod.value }),
       fetchLargeOrderByCode(code.value, { minutes: 1440 * 14 }),
       fetchAIPickLatestByCode(code.value),
       fetchNewsLatestByCode(code.value, { limit: 10 }),
@@ -301,6 +306,15 @@ async function loadSnapshot() {
       depthData.value = depthResult.value
     } else {
       depthData.value = null
+    }
+    // G18.x.b: depth volume profile (bucketed bid/ask
+    // volume). Same silent-fail-on-error pattern as
+    // the sibling panels — a missing or errored response
+    // renders the empty state in DepthProfilePanel.
+    if (depthAggregateResult.status === 'fulfilled') {
+      depthAggregateData.value = depthAggregateResult.value
+    } else {
+      depthAggregateData.value = null
     }
     if (largeOrderResult.status === 'fulfilled') {
       largeOrderData.value = largeOrderResult.value
@@ -418,16 +432,43 @@ async function reloadExtraSignals() {
 }
 
 /**
- * G18.10/11c: 派生信号 + 盘口 撤单共享同一 period 状态.
- * Period switch refetches 4 anomaly data sets (cancel +
- * imbalance + spread + book_lock) and updates both bar
- * charts' bucket sizes via the bind on
- * `extraSignalsBucketMinutes` / `cancelBarBucketMinutes`.
- * depth / kline / large_order don't depend on the period.
+ * G18.x.b: re-fetch the depth volume profile using the
+ * current period. Period watch re-fires just this fetch
+ * (kline / chip / large_order / news / ai_pick don't
+ * depend on the period). silent-fail on error per the
+ * G18.5 / G19.4 pattern — DepthProfilePanel renders
+ * its own empty state.
+ */
+async function reloadDepthAggregate() {
+  if (!code.value) {
+    depthAggregateData.value = null
+    return
+  }
+  try {
+    const result = await fetchDepthAggregateByCode(code.value, {
+      period: pankouPeriod.value,
+    })
+    depthAggregateData.value = result
+  } catch {
+    depthAggregateData.value = null
+  }
+}
+
+/**
+ * G18.10/11c + G18.x.b: 派生信号 + 盘口 撤单 + 盘口
+ * volume profile 共享同一 period 状态. Period switch
+ * refetches 5 anomaly / profile data sets (cancel +
+ * imbalance + spread + book_lock + depth_aggregate)
+ * and updates 3 bar charts' bucket sizes via the
+ * bind on `extraSignalsBucketMinutes` /
+ * `cancelBarBucketMinutes` (depth chart is server-side
+ * aggregated, no bucket param). kline / chip / large_order
+ * / news / ai_pick don't depend on the period.
  */
 watch(pankouPeriod, () => {
   void reloadCancelSignal()
   void reloadExtraSignals()
+  void reloadDepthAggregate()
 })
 
 function subscribe(tsCode: string) {
@@ -796,19 +837,41 @@ function formatProfitRatio(value: unknown): string {
         </div>
       </div>
       <div class="panel-body">
-        <!-- Aggregate chart (G18.10/11c): bucketed count
-             of all three signal kinds. The window is bound
-             to the current period so the bar count stays
-             consistent across period changes. -->
-        <ExtraSignalsAggregateChart
-          v-if="code"
-          :imbalance="imbalanceData"
-          :spread="spreadData"
-          :book-lock="bookLockData"
-          :window-minutes="extraSignalsMinutes"
-          :bucket-minutes="extraSignalsBucketMinutes"
-          :height="160"
-        />
+        <!-- G18.x.b: 2 charts side-by-side at the top of
+             the panel — both consume the same
+             pankouPeriod state via reloadDepthAggregate
+             + reloadExtraSignals. depth profile shows
+             the per-bucket buy/sell volume; extra-signals
+             shows the per-bucket count of the 3 anomaly
+             kinds. Together they answer "what was the
+             book doing in each 5-min window" + "what
+             anomalies fired in each 5-min window". -->
+        <div class="extra-charts-grid">
+          <div class="extra-chart-cell">
+            <div class="cell-head">
+              盘口 volume profile
+            </div>
+            <DepthProfilePanel
+              v-if="code"
+              :data="depthAggregateData"
+              :height="160"
+            />
+          </div>
+          <div class="extra-chart-cell">
+            <div class="cell-head">
+              订单簿异常事件
+            </div>
+            <ExtraSignalsAggregateChart
+              v-if="code"
+              :imbalance="imbalanceData"
+              :spread="spreadData"
+              :book-lock="bookLockData"
+              :window-minutes="extraSignalsMinutes"
+              :bucket-minutes="extraSignalsBucketMinutes"
+              :height="160"
+            />
+          </div>
+        </div>
         <div class="extra-signals-grid extra-signals-grid--below-chart">
         <div class="extra-signal-cell">
           <div class="cell-head">
@@ -1233,6 +1296,24 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
 .extra-signals-grid--below-chart {
   margin-top: var(--space-4);
 }
+/* G18.x.b: 2 charts side-by-side at the top of the
+   派生信号 panel — depth volume profile + extra-signals
+   anomaly count. 2 cols at wide widths, stack to 1 at
+   1024px (same breakpoint as the sibling grid below). */
+.extra-charts-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+.extra-chart-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
 .extra-signal-cell {
   display: flex;
   flex-direction: column;
@@ -1249,6 +1330,9 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
 }
 @media (max-width: 1024px) {
   .extra-signals-grid {
+    grid-template-columns: 1fr;
+  }
+  .extra-charts-grid {
     grid-template-columns: 1fr;
   }
 }
