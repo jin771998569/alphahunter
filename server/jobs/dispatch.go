@@ -229,8 +229,12 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			global.AH_LOG.Warn("large_order_poll_hot: largeOrderSvc nil, skipping registration")
 			return nil, false
 		}
+		// G22.1: large_order_source from pankou_config picks
+		// daily / perfill / hybrid. Empty / unknown → "perfill"
+		// (G22.8 0-or-explicit rule; resolveLargeOrderSource
+		// inside the closure does the fallback).
 		return RunWithLogging(deps.DB, name,
-			LargeOrderPollHot(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts), lock, lockTTL), true
+			LargeOrderPollHot(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts, global.AH_CONFIG.PankouConfig.LargeOrderSource), lock, lockTTL), true
 
 	case "large_order_poll_cold":
 		if global.AH_LARGE_ORDER_SVC == nil {
@@ -238,7 +242,7 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			return nil, false
 		}
 		return RunWithLogging(deps.DB, name,
-			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts), lock, lockTTL), true
+			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts, global.AH_CONFIG.PankouConfig.LargeOrderSource), lock, lockTTL), true
 
 	case "ai_pick_sync":
 		// Phase G19.3: post-close daily pick batch. Skips

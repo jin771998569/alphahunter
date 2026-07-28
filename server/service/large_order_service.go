@@ -22,11 +22,15 @@ import (
 // tier per day. We upsert on the natural key so a re-poll the
 // same day doesn't duplicate rows.
 //
-// Trade_time in the G18.1 source path is a YYYY-MM-DD
-// date (the fund-flow endpoint is daily-aggregated), so the
-// "since" param in GetByCode is usually "today midnight" — the
-// G18.3 poller will switch to per-fill granularity once a
-// per-fill source lands (G18.x follow-up).
+// Trade_time granularity is source-dependent: G18.1's
+// FetchLargeOrder is daily-aggregated (YYYY-MM-DD midnight), so
+// "since" in GetByCode is "today midnight" — the G22.1 poller
+// can also use FetchPerFill which emits 1-min kline bars
+// (YYYY-MM-DD HH:MM), so the per-row trade_time is the bar's
+// minute boundary. Both paths upsert via the same composite
+// (ts_code, trade_time, tier) key without conflict — daily rows
+// have HH:MM=00:00 and per-fill rows have HH:MM=09:30+, 09:31+
+// etc, so they coexist in the table by order_type.
 type LargeOrderService struct {
 	db  *gorm.DB
 	log *zap.Logger
@@ -57,6 +61,36 @@ func (s *LargeOrderService) SyncDaily(ctx context.Context, tradeDate time.Time, 
 	}
 	s.log.Info("large_order sync complete",
 		zap.Time("trade_date", tradeDate),
+		zap.Int("rows", len(rows)),
+	)
+	return nil
+}
+
+// SyncPerFill upserts a per-fill (1-min kline) batch. G22.1
+// addition that runs the same `clause.OnConflict` upsert path
+// as SyncDaily but per-row trade_time is the 1-min bar's
+// minute boundary rather than the date midnight. Both methods
+// share upsertOne so re-polling the same minute is idempotent
+// (corrected amount overwrites in place).
+//
+// tradeTime param is informational (logged for the hot-tier
+// log line); the actual trade_time lives on each row so the
+// caller doesn't have to align it manually. Pass time.Now()
+// at the call site so the log message has a meaningful
+// reference point.
+//
+// Empty rows is a no-op (returns nil, same as SyncDaily).
+func (s *LargeOrderService) SyncPerFill(ctx context.Context, tradeTime time.Time, rows []model.LargeOrder) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	for i := range rows {
+		if err := s.upsertOne(ctx, &rows[i]); err != nil {
+			return Wrap(fmt.Sprintf("LargeOrder.SyncPerFill:upsert %s/%s: %v", rows[i].TSCode, rows[i].Tier, err), ErrInternal)
+		}
+	}
+	s.log.Info("large_order per-fill sync complete",
+		zap.Time("ref_time", tradeTime),
 		zap.Int("rows", len(rows)),
 	)
 	return nil
