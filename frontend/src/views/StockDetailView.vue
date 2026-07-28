@@ -17,7 +17,7 @@ import { fetchLargeOrderByCode, type LargeOrderByCodeResp } from '@/api/large_or
 import { fetchCancelSignalByCode, type CancelSignalByCodeResp } from '@/api/cancel_signal'
 import { fetchAIPickLatestByCode, type AIPickRow } from '@/api/ai_pick'
 import { fetchNewsLatestByCode, type NewsRow } from '@/api/news'
-import { fetchImbalanceByCode, fetchSpreadSignalByCode, type ImbalanceRow, type SpreadSignalRow } from '@/api/extra_signals'
+import { fetchImbalanceByCode, fetchSpreadSignalByCode, fetchBookLockByCode, type ImbalanceRow, type SpreadSignalRow, type BookLockRow } from '@/api/extra_signals'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
@@ -33,6 +33,7 @@ import AIPickBadge from '@/components/AIPickBadge.vue'
 import NewsPanel from '@/components/NewsPanel.vue'
 import ImbalancePanel from '@/components/ImbalancePanel.vue'
 import SpreadSignalPanel from '@/components/SpreadSignalPanel.vue'
+import BookLockPanel from '@/components/BookLockPanel.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -79,6 +80,7 @@ const newsData = ref<NewsRow[] | null>(null)
 // change in the watch handler.
 const imbalanceData = ref<ImbalanceRow[] | null>(null)
 const spreadData = ref<SpreadSignalRow[] | null>(null)
+const bookLockData = ref<BookLockRow[] | null>(null)
 
 // G18.11c: 盘口 panel period selector (1m / 5m / 15m).
 // Controls the cancel-signal fetch window and the bar
@@ -178,6 +180,7 @@ watch(code, async (next, prev) => {
   newsData.value = null
   imbalanceData.value = null
   spreadData.value = null
+  bookLockData.value = null
   wsError.value = ''
   loadWarnings.value = []
   await loadSnapshot()
@@ -234,6 +237,7 @@ async function loadSnapshot() {
       newsResult,
       imbalanceResult,
       spreadResult,
+      bookLockResult,
     ] = await Promise.allSettled([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
@@ -245,6 +249,7 @@ async function loadSnapshot() {
       fetchNewsLatestByCode(code.value, { limit: 10 }),
       fetchImbalanceByCode(code.value, { minutes: 60 }),
       fetchSpreadSignalByCode(code.value, { minutes: 60 }),
+      fetchBookLockByCode(code.value, { minutes: 60 }),
     ])
 
     // G18.11c: cancel signal is fetched separately (via
@@ -322,6 +327,15 @@ async function loadSnapshot() {
       spreadData.value = spreadResult.value?.items ?? null
     } else {
       spreadData.value = null
+    }
+    // G18.10 cleanup: book-lock (L1 crossed/locked) events.
+    // Same silent-fail-on-error pattern as the sibling
+    // panels — a missing or errored response just renders
+    // the empty state in BookLockPanel.
+    if (bookLockResult.status === 'fulfilled') {
+      bookLockData.value = bookLockResult.value?.items ?? null
+    } else {
+      bookLockData.value = null
     }
   } finally {
     loading.value = false
@@ -710,17 +724,18 @@ function formatProfitRatio(value: unknown): string {
       </div>
     </section>
 
-    <!-- G18.10: order-book imbalance + spread-widening
-         signals. Two stacked compact panels (imbalance on
-         top, spread below) — same panel chrome as the
-         AI 选股 section above. Each panel uses its own
-         component to keep the parent template focused. -->
+    <!-- G18.10 + G18.10 cleanup: order-book imbalance +
+         spread-widening + book-lock signals. Three cells
+         in a row at wide widths, stack to 1 column on
+         narrow screens. Same panel chrome as the AI 选股
+         section above. Each panel uses its own component
+         to keep the parent template focused. -->
     <section class="panel extra-signals-panel">
       <div class="panel-head">
         <h2 class="panel-title">
           派生信号 · 订单簿
         </h2>
-        <span class="muted">不平衡 / 价差扩大 · 近 60 分钟</span>
+        <span class="muted">不平衡 / 价差扩大 / L1 倒挂 · 近 60 分钟</span>
       </div>
       <div class="panel-body extra-signals-grid">
         <div class="extra-signal-cell">
@@ -741,6 +756,21 @@ function formatProfitRatio(value: unknown): string {
             v-if="code"
             :ts-code="code"
             :data="spreadData"
+          />
+        </div>
+        <!-- G18.10 cleanup: book_lock (L1 crossed/locked)
+             is the deepest order-book anomaly — when bid
+             >= ask, the L1 should be matching, not showing
+             a crossed/locked state. Companion to imbalance
+             + spread; rides the same 10s hot-tier tick. -->
+        <div class="extra-signal-cell">
+          <div class="cell-head">
+            L1 倒挂 / 锁价
+          </div>
+          <BookLockPanel
+            v-if="code"
+            :ts-code="code"
+            :data="bookLockData"
           />
         </div>
       </div>
@@ -1114,12 +1144,13 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   }
 }
 
-/* G18.10: 派生信号 grid (imbalance + spread) — 2 columns,
-   stacks to 1 column on small screens. Same chrome as
-   the G18.5 盘口 3-cell grid (sister layout). */
+/* G18.10 + G18.10 cleanup: 派生信号 grid (imbalance +
+   spread + book_lock) — 3 columns at wide widths, stacks
+   to 1 column on narrow screens. Same chrome as the
+   G18.5 盘口 3-cell grid (sister layout). */
 .extra-signals-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1fr;
   gap: var(--space-4);
 }
 .extra-signal-cell {
@@ -1139,6 +1170,14 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
 @media (max-width: 1024px) {
   .extra-signals-grid {
     grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 1400px) {
+  /* 3 columns of dense event lists get cramped below
+     1400px. Drop to 2 cols here; the 1024px breakpoint
+     then collapses to 1. */
+  .extra-signals-grid {
+    grid-template-columns: 1fr 1fr;
   }
 }
 .link {

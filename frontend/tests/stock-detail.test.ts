@@ -61,6 +61,7 @@ vi.mock('@/api/news', () => ({
 vi.mock('@/api/extra_signals', () => ({
   fetchImbalanceByCode: vi.fn().mockResolvedValue(null),
   fetchSpreadSignalByCode: vi.fn().mockResolvedValue(null),
+  fetchBookLockByCode: vi.fn().mockResolvedValue(null),
 }))
 
 vi.mock('@/composables/useWebSocket', async () => {
@@ -205,6 +206,12 @@ vi.mock('@/components/SpreadSignalPanel.vue', () => ({
   default: {
     props: ['tsCode', 'data'],
     template: '<div data-test="spread-panel-stub" :data-tscode="tsCode" :data-len="data ? data.length : 0" />',
+  },
+}))
+vi.mock('@/components/BookLockPanel.vue', () => ({
+  default: {
+    props: ['tsCode', 'data'],
+    template: '<div data-test="book-lock-panel-stub" :data-tscode="tsCode" :data-len="data ? data.length : 0" />',
   },
 }))
 
@@ -410,17 +417,20 @@ describe('StockDetailView', () => {
     vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
     vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '600519.SH', freq: 'daily', adj: 'qfq', points: [] } as never)
 
-    const { fetchImbalanceByCode, fetchSpreadSignalByCode } = await import('@/api/extra_signals')
+    const { fetchImbalanceByCode, fetchSpreadSignalByCode, fetchBookLockByCode } = await import('@/api/extra_signals')
     vi.mocked(fetchImbalanceByCode).mockResolvedValue(null)
     vi.mocked(fetchSpreadSignalByCode).mockResolvedValue(null)
+    vi.mocked(fetchBookLockByCode).mockResolvedValue(null)
 
     const wrapper = mountView()
     await flushPromises()
 
     expect(fetchImbalanceByCode).toHaveBeenCalledWith('600519.SH', { minutes: 60 })
     expect(fetchSpreadSignalByCode).toHaveBeenCalledWith('600519.SH', { minutes: 60 })
+    expect(fetchBookLockByCode).toHaveBeenCalledWith('600519.SH', { minutes: 60 })
     expect(wrapper.html()).toContain('data-test="imbalance-panel-stub"')
     expect(wrapper.html()).toContain('data-test="spread-panel-stub"')
+    expect(wrapper.html()).toContain('data-test="book-lock-panel-stub"')
     expect(wrapper.html()).toContain('data-tscode="600519.SH"')
     // 0 rows on null
     expect(wrapper.html()).toContain('data-len="0"')
@@ -433,7 +443,7 @@ describe('StockDetailView', () => {
     vi.mocked(fetchRealtime).mockResolvedValue({ quotes: [] } as never)
     vi.mocked(fetchKLine).mockResolvedValue({ ts_code: '000001.SZ', freq: 'daily', adj: 'qfq', points: [] } as never)
 
-    const { fetchImbalanceByCode, fetchSpreadSignalByCode } = await import('@/api/extra_signals')
+    const { fetchImbalanceByCode, fetchSpreadSignalByCode, fetchBookLockByCode } = await import('@/api/extra_signals')
     vi.mocked(fetchImbalanceByCode).mockResolvedValue({
       ts_code: '000001.SZ',
       minutes: 60,
@@ -451,6 +461,17 @@ describe('StockDetailView', () => {
         { id: 2, ts_code: '000001.SZ', signal_time: '2026-07-22T10:01:00Z', bid1: '100', ask1: '101.5', curr_spread_pct: '0.015', baseline_spread_pct: '0.001', ratio: '15', signal_type: 'spread_widening', window_minutes: 5, created_at: '2026-07-22T10:01:00Z' },
       ],
     })
+    // G18.10 cleanup: book_lock rows (L1 crossed/locked).
+    vi.mocked(fetchBookLockByCode).mockResolvedValue({
+      ts_code: '000001.SZ',
+      minutes: 60,
+      count: 3,
+      items: [
+        { id: 1, ts_code: '000001.SZ', signal_time: '2026-07-22T10:00:00Z', bid1: '100.05', ask1: '100.00', lock_type: 'crossed', created_at: '2026-07-22T10:00:00Z' },
+        { id: 2, ts_code: '000001.SZ', signal_time: '2026-07-22T10:01:00Z', bid1: '100.00', ask1: '100.00', lock_type: 'locked', created_at: '2026-07-22T10:01:00Z' },
+        { id: 3, ts_code: '000001.SZ', signal_time: '2026-07-22T10:02:00Z', bid1: '100.10', ask1: '100.00', lock_type: 'crossed', created_at: '2026-07-22T10:02:00Z' },
+      ],
+    })
 
     const wrapper = mountView()
     await flushPromises()
@@ -463,11 +484,14 @@ describe('StockDetailView', () => {
     // use a per-panel selector via data-test.
     expect(html).toContain('data-test="imbalance-panel-stub"')
     expect(html).toContain('data-test="spread-panel-stub"')
+    expect(html).toContain('data-test="book-lock-panel-stub"')
     // Verify row counts via the data-len attr on each.
     const imbMatch = html.match(/data-test="imbalance-panel-stub"[^>]*data-len="(\d+)"/)
     const spMatch = html.match(/data-test="spread-panel-stub"[^>]*data-len="(\d+)"/)
+    const blMatch = html.match(/data-test="book-lock-panel-stub"[^>]*data-len="(\d+)"/)
     expect(imbMatch?.[1]).toBe('1')
     expect(spMatch?.[1]).toBe('2')
+    expect(blMatch?.[1]).toBe('3')
     wrapper.unmount()
   })
 
