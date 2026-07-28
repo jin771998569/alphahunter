@@ -42,7 +42,11 @@ func (f *fakeLargeOrderSource) FetchLargeOrder(_ context.Context, tsCode string,
 	}
 	return f.rowsByCode[tsCode], nil
 }
-func (f *fakeLargeOrderSource) Name() string { return "fake-large-order" }
+func (f *fakeLargeOrderSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+
+func (f *fakeLargeOrderSource) Name() string                      { return "fake-large-order" }
 func (f *fakeLargeOrderSource) HealthCheck(context.Context) error { return nil }
 func (f *fakeLargeOrderSource) FetchStockList(context.Context) ([]model.Stock, error) {
 	return nil, source.ErrNotImplemented

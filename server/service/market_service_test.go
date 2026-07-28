@@ -101,6 +101,9 @@ func (m *mockSource) FetchDepth(ctx context.Context, tsCode string) ([]model.Dep
 func (m *mockSource) FetchLargeOrder(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *mockSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- DB fixture ----
 
@@ -317,9 +320,9 @@ func TestGetStock_OK(t *testing.T) {
 	db := newTestDB(t)
 	seedStocks(t, db, model.Stock{
 		TSCode: "600000.SH", Symbol: "600000", Name: "浦发银行",
-		Industry: sql.NullString{String: "银行", Valid: true},
+		Industry:     sql.NullString{String: "银行", Valid: true},
 		IndustryCode: sql.NullString{String: "BK0438", Valid: true},
-		Market: "SH", ListDate: mustNullTime("1999-11-10"), IsActive: 1,
+		Market:       "SH", ListDate: mustNullTime("1999-11-10"), IsActive: 1,
 	})
 	mgr := source.NewManager(newMockSource("mock"), nil, nil)
 	svc := newSvc(t, db, mgr)

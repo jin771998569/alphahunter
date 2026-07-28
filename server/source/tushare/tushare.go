@@ -110,3 +110,10 @@ func (s *Source) FetchDepth(ctx context.Context, tsCode string) ([]model.DepthSn
 func (s *Source) FetchLargeOrder(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
 	return nil, source.Wrap("FetchLargeOrder", source.ErrNotImplemented)
 }
+
+// FetchPerFill is not implemented in the Go tushare client. G22.1's
+// 1-min kline per-fill source lives in akshare/perfill.go — tushare
+// 资金明细 is a paid endpoint not yet wired.
+func (s *Source) FetchPerFill(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
+	return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+}

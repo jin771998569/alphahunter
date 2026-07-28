@@ -75,6 +75,9 @@ func (m *klineMockSource) FetchDepth(_ context.Context, _ string) ([]model.Depth
 func (m *klineMockSource) FetchLargeOrder(_ context.Context, _ string, _ time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *klineMockSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // dec is a tiny shorthand for decimal.RequireFromString in tests.
 func dec(s string) decimal.NullDecimal {

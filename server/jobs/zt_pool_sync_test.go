@@ -22,7 +22,7 @@ type fakeZtPoolSource struct {
 	err  error
 }
 
-func (f *fakeZtPoolSource) Name() string { return "fake-zt-pool" }
+func (f *fakeZtPoolSource) Name() string                      { return "fake-zt-pool" }
 func (f *fakeZtPoolSource) HealthCheck(context.Context) error { return nil }
 func (f *fakeZtPoolSource) FetchStockList(context.Context) ([]model.Stock, error) {
 	return nil, source.ErrNotImplemented
@@ -66,6 +66,9 @@ func (f *fakeZtPoolSource) FetchDepth(context.Context, string) ([]model.DepthSna
 func (f *fakeZtPoolSource) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
+func (f *fakeZtPoolSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 var _ source.Source = (*fakeZtPoolSource)(nil)
 
@@ -85,9 +88,9 @@ func newZtPoolTestEnv(t *testing.T, src source.Source) (*gorm.DB, *service.ZtPoo
 func TestZtPoolSync_WritesRowsFromSource(t *testing.T) {
 	src := &fakeZtPoolSource{rows: []model.ZtPool{
 		{TSCode: "600519.SH", TradeDate: time.Date(2026, 7, 22, 0, 0, 0, 0, time.UTC),
-			Price: decimal.NullDecimal{Decimal: decimal.NewFromFloat(1700.5), Valid: true},
+			Price:     decimal.NullDecimal{Decimal: decimal.NewFromFloat(1700.5), Valid: true},
 			PctChange: decimal.NullDecimal{Decimal: decimal.NewFromFloat(10.01), Valid: true},
-			ZtDays: 1},
+			ZtDays:    1},
 	}}
 	_, svc := newZtPoolTestEnv(t, src)
 	records, err := jobs.ZtPoolSync(svc, src, nil, zap.NewNop())()

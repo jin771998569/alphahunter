@@ -93,6 +93,9 @@ func (m *mockSource) FetchDepth(ctx context.Context, tsCode string) ([]model.Dep
 func (m *mockSource) FetchLargeOrder(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *mockSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- fixtures ----
 

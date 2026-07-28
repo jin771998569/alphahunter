@@ -25,7 +25,7 @@ type fakeTopListSource struct {
 	err  error
 }
 
-func (f *fakeTopListSource) Name() string { return "fake-top-list" }
+func (f *fakeTopListSource) Name() string                      { return "fake-top-list" }
 func (f *fakeTopListSource) HealthCheck(context.Context) error { return nil }
 func (f *fakeTopListSource) FetchStockList(context.Context) ([]model.Stock, error) {
 	return nil, source.ErrNotImplemented
@@ -67,6 +67,9 @@ func (f *fakeTopListSource) FetchDepth(context.Context, string) ([]model.DepthSn
 	return nil, source.ErrNotImplemented
 }
 func (f *fakeTopListSource) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+func (f *fakeTopListSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
 

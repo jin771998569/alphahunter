@@ -19,7 +19,7 @@ type indexMockSource struct {
 	fetchIndex func(ctx context.Context) ([]model.IndexBasic, error)
 }
 
-func (m *indexMockSource) Name() string { return "index-mock" }
+func (m *indexMockSource) Name() string                        { return "index-mock" }
 func (m *indexMockSource) HealthCheck(_ context.Context) error { return nil }
 func (m *indexMockSource) FetchStockList(_ context.Context) ([]model.Stock, error) {
 	return nil, source.ErrNotImplemented
@@ -64,6 +64,9 @@ func (m *indexMockSource) FetchDepth(_ context.Context, _ string) ([]model.Depth
 	return nil, source.ErrNotImplemented
 }
 func (m *indexMockSource) FetchLargeOrder(_ context.Context, _ string, _ time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *indexMockSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
 

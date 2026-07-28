@@ -39,6 +39,7 @@ type mockSource struct {
 	FetchZtPoolFunc             func(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error)
 	FetchDepthFunc              func(ctx context.Context, tsCode string) ([]model.DepthSnapshot, error)
 	FetchLargeOrderFunc         func(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
+	FetchPerFillFunc            func(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
 }
 
 func (m *mockSource) Name() string { return m.name }
@@ -131,6 +132,12 @@ func (m *mockSource) FetchLargeOrder(ctx context.Context, tsCode string, since t
 		return nil, source.ErrNotImplemented
 	}
 	return m.FetchLargeOrderFunc(ctx, tsCode, since)
+}
+func (m *mockSource) FetchPerFill(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
+	if m.FetchPerFillFunc == nil {
+		return nil, source.ErrNotImplemented
+	}
+	return m.FetchPerFillFunc(ctx, tsCode, since)
 }
 
 // Compile-time check: mockSource implements Source.

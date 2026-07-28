@@ -52,7 +52,7 @@ func (f *fakeDepthSource) FetchDepth(_ context.Context, tsCode string) ([]model.
 }
 
 // Stub the other Source methods to keep the interface check happy.
-func (f *fakeDepthSource) Name() string { return "fake-depth" }
+func (f *fakeDepthSource) Name() string                      { return "fake-depth" }
 func (f *fakeDepthSource) HealthCheck(context.Context) error { return nil }
 func (f *fakeDepthSource) FetchStockList(context.Context) ([]model.Stock, error) {
 	return nil, source.ErrNotImplemented
@@ -91,6 +91,9 @@ func (f *fakeDepthSource) FetchZtPool(context.Context, time.Time) ([]model.ZtPoo
 	return nil, source.ErrNotImplemented
 }
 func (f *fakeDepthSource) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+func (f *fakeDepthSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
 
@@ -190,8 +193,8 @@ func TestDepthPollHot_SkipsErrNoData(t *testing.T) {
 
 func TestDepthPollCold_SkipsHotCodes(t *testing.T) {
 	db := depthPollTestDB(t)
-	seedStock(t, db, "600519.SH") // active, not on watchlist
-	seedStock(t, db, "000001.SZ") // active, not on watchlist
+	seedStock(t, db, "600519.SH")        // active, not on watchlist
+	seedStock(t, db, "000001.SZ")        // active, not on watchlist
 	seedWatchlist(t, db, 1, "000002.SZ") // on watchlist, but not in stock table → not in active list anyway
 	depthSvc := service.NewDepthService(db, zap.NewNop())
 
@@ -262,9 +265,10 @@ func TestHotCodes_DistinctAcrossUsers(t *testing.T) {
 // purely from config — this test guards that path.
 //
 // Three sub-cases:
-//   (a) watchlist empty + config empty → empty list
-//   (b) watchlist empty + config populated → config entries
-//   (c) watchlist + config both populated → union, deduped
+//
+//	(a) watchlist empty + config empty → empty list
+//	(b) watchlist empty + config populated → config entries
+//	(c) watchlist + config both populated → union, deduped
 //
 // Saves and restores global.AH_CONFIG.Depth.HotCodes so the
 // test doesn't pollute the global config for sibling tests.
@@ -373,9 +377,9 @@ func TestResolvedDepthTimeouts_Defaults(t *testing.T) {
 
 func TestResolvedDepthTimeouts_Explicit(t *testing.T) {
 	hot, cold, request := resolvedDepthTimeouts(PankouPollerTimeouts{
-		DepthHotTimeout:     120_000_000_000, // 120s
+		DepthHotTimeout:     120_000_000_000,     // 120s
 		DepthColdTimeout:    60 * 60_000_000_000, // 60m
-		DepthRequestTimeout: 10_000_000_000,   // 10s
+		DepthRequestTimeout: 10_000_000_000,      // 10s
 	})
 	if hot.Seconds() != 120 {
 		t.Errorf("hot = %s, want 120s", hot)

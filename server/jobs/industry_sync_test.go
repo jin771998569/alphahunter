@@ -19,7 +19,7 @@ type industryMockSource struct {
 	fetchIndustry func(ctx context.Context) ([]model.Industry, error)
 }
 
-func (m *industryMockSource) Name() string { return "industry-mock" }
+func (m *industryMockSource) Name() string                        { return "industry-mock" }
 func (m *industryMockSource) HealthCheck(_ context.Context) error { return nil }
 func (m *industryMockSource) FetchStockList(_ context.Context) ([]model.Stock, error) {
 	return nil, source.ErrNotImplemented
@@ -64,6 +64,9 @@ func (m *industryMockSource) FetchDepth(_ context.Context, _ string) ([]model.De
 	return nil, source.ErrNotImplemented
 }
 func (m *industryMockSource) FetchLargeOrder(_ context.Context, _ string, _ time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *industryMockSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
 

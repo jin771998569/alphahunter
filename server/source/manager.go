@@ -297,3 +297,11 @@ func (m *Manager) FetchLargeOrder(ctx context.Context, tsCode string, since time
 			return s.FetchLargeOrder(ctx, tsCode, since)
 		})
 }
+
+// FetchPerFill forwards to Source.FetchPerFill with fallback (G22.1).
+func (m *Manager) FetchPerFill(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
+	return trySources(ctx, "FetchPerFill", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.LargeOrder, error) {
+			return s.FetchPerFill(ctx, tsCode, since)
+		})
+}

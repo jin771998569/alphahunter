@@ -81,3 +81,7 @@ func (s *Source) FetchDepth(context.Context, string) ([]model.DepthSnapshot, err
 func (s *Source) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.Wrap("FetchLargeOrder", source.ErrNotImplemented)
 }
+
+func (s *Source) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+}
