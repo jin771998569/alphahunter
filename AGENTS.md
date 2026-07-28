@@ -42,10 +42,11 @@ owner 用 git worktree 隔离分支：
 - 一个 worktree 只做一个特性的子集
 - **不要主动 `git push origin`**——owner 自己推
 
-**Go 重启后的命名约定**（2026-06 起）：
+**worktree 命名约定**（2026-06 起）：
 
-- 旧 Python 时代 worktree：`phase0-scaffold` / `phase1-ingest` / ... / `phase9-10-llm-polish` —— **已 archive**，仅作历史快照，不要往里加 commit
-- 新 Go 时代 worktree：`g<N>-<scope>`（如 `g0-go-scaffold`、`g1-models`、`g2-source`）
+- 一个特性一个 worktree，命名 `g<N>-<scope>`（如 `g0-go-scaffold`、`g1-models`、`g2-source`、`g18.x-depth-aggregate`、`g22.8-housekeep-config`）
+- kebab-case 避免路径斜杠
+- 走过的 phase 合并到 main 后**及时清理 worktree + branch**（G22.9 housekeeping）—— `git worktree remove --force` + `git branch -D`，避免 `git worktree list` 列表噪音
 
 ---
 
