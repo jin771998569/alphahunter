@@ -167,6 +167,13 @@ func main() {
 	if global.AH_DB != nil {
 		global.AH_IMBALANCE_SVC = service.NewOrderBookImbalanceService(global.AH_DB, global.AH_LOG)
 		global.AH_SPREAD_SVC = service.NewSpreadSignalService(global.AH_DB, global.AH_LOG, global.AH_CONFIG.PankouConfig.SpreadWindow)
+		global.AH_BOOK_LOCK_SVC = service.NewBookLockSignalService(global.AH_DB, global.AH_LOG)
+		// G18.10 cleanup: wire the book_lock companion
+		// service into the spread service. spread.Compute
+		// calls bookLock.DetectAndWrite inline when
+		// bid >= ask, so we get book_lock writes for free
+		// on every hot-tier tick.
+		global.AH_SPREAD_SVC.SetBookLockService(global.AH_BOOK_LOCK_SVC)
 		global.AH_LOG.Info("G18.10 services wired",
 			zap.String("phase", "G18.10a"),
 		)

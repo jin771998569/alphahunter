@@ -17,7 +17,7 @@ import { fetchLargeOrderByCode, type LargeOrderByCodeResp } from '@/api/large_or
 import { fetchCancelSignalByCode, type CancelSignalByCodeResp } from '@/api/cancel_signal'
 import { fetchAIPickLatestByCode, type AIPickRow } from '@/api/ai_pick'
 import { fetchNewsLatestByCode, type NewsRow } from '@/api/news'
-import { fetchImbalanceByCode, fetchSpreadSignalByCode, type ImbalanceRow, type SpreadSignalRow } from '@/api/extra_signals'
+import { fetchImbalanceByCode, fetchSpreadSignalByCode, fetchBookLockByCode, type ImbalanceRow, type SpreadSignalRow, type BookLockRow } from '@/api/extra_signals'
 import { useWebSocket } from '@/composables/useWebSocket'
 import KLineChart from '@/components/KLineChart.vue'
 import ChipDistributionChart from '@/components/ChipDistributionChart.vue'
@@ -33,6 +33,8 @@ import AIPickBadge from '@/components/AIPickBadge.vue'
 import NewsPanel from '@/components/NewsPanel.vue'
 import ImbalancePanel from '@/components/ImbalancePanel.vue'
 import SpreadSignalPanel from '@/components/SpreadSignalPanel.vue'
+import BookLockPanel from '@/components/BookLockPanel.vue'
+import ExtraSignalsAggregateChart from '@/components/ExtraSignalsAggregateChart.vue'
 
 interface MarketWSMessage {
   type: 'quote' | 'subscribed' | 'unsubscribed' | 'error' | 'pong' | string
@@ -79,6 +81,7 @@ const newsData = ref<NewsRow[] | null>(null)
 // change in the watch handler.
 const imbalanceData = ref<ImbalanceRow[] | null>(null)
 const spreadData = ref<SpreadSignalRow[] | null>(null)
+const bookLockData = ref<BookLockRow[] | null>(null)
 
 // G18.11c: 盘口 panel period selector (1m / 5m / 15m).
 // Controls the cancel-signal fetch window and the bar
@@ -104,6 +107,16 @@ const cancelBarBucketMinutes = computed(() => {
   if (pankouPeriod.value === '5m') return 5
   return 15 // '15m'
 })
+
+/** G18.10/11c: extra-signals (imbalance / spread /
+ *  book_lock) share the period selector with the cancel
+ * signal. Same window semantics (so the bucket count
+ * stays in the 8-30 range) and same bucket size (so the
+ * extra-signals aggregate chart and the cancel-signal
+ * bar chart align on the x-axis when viewed together).
+ * 单一 period state, 4 fetches + 2 charts. */
+const extraSignalsMinutes = computed(() => cancelSignalMinutes.value)
+const extraSignalsBucketMinutes = computed(() => cancelBarBucketMinutes.value)
 
 /** Human-readable window label for the badge / cell head. */
 const cancelSignalWindowLabel = computed(() => {
@@ -178,6 +191,7 @@ watch(code, async (next, prev) => {
   newsData.value = null
   imbalanceData.value = null
   spreadData.value = null
+  bookLockData.value = null
   wsError.value = ''
   loadWarnings.value = []
   await loadSnapshot()
@@ -234,6 +248,7 @@ async function loadSnapshot() {
       newsResult,
       imbalanceResult,
       spreadResult,
+      bookLockResult,
     ] = await Promise.allSettled([
       fetchStockDetail(code.value),
       fetchRealtime([code.value]),
@@ -245,6 +260,7 @@ async function loadSnapshot() {
       fetchNewsLatestByCode(code.value, { limit: 10 }),
       fetchImbalanceByCode(code.value, { minutes: 60 }),
       fetchSpreadSignalByCode(code.value, { minutes: 60 }),
+      fetchBookLockByCode(code.value, { minutes: 60 }),
     ])
 
     // G18.11c: cancel signal is fetched separately (via
@@ -323,6 +339,15 @@ async function loadSnapshot() {
     } else {
       spreadData.value = null
     }
+    // G18.10 cleanup: book-lock (L1 crossed/locked) events.
+    // Same silent-fail-on-error pattern as the sibling
+    // panels — a missing or errored response just renders
+    // the empty state in BookLockPanel.
+    if (bookLockResult.status === 'fulfilled') {
+      bookLockData.value = bookLockResult.value?.items ?? null
+    } else {
+      bookLockData.value = null
+    }
   } finally {
     loading.value = false
   }
@@ -354,14 +379,55 @@ async function reloadCancelSignal() {
 }
 
 /**
- * G18.11c: 盘口 period switch. Only refetches cancel signal
- * (depth is a snapshot, large_order is daily-aggregated;
- * neither depends on the period). The bar chart's bucket
- * size is bound to a computed so it updates reactively
- * without a re-fetch.
+ * G18.10/11c: re-fetch the 3 extra-signal data sets
+ * (imbalance + spread + book_lock) using the current
+ * period's window. Period watch re-fires just this
+ * fetch (depth + kline + large_order don't depend on
+ * the period). silent-fail on error per the
+ * G18.5 / G19.4 pattern — each panel degrades
+ * independently.
+ */
+async function reloadExtraSignals() {
+  if (!code.value) {
+    imbalanceData.value = null
+    spreadData.value = null
+    bookLockData.value = null
+    return
+  }
+  const minutes = extraSignalsMinutes.value
+  const [imbResult, spResult, blResult] = await Promise.allSettled([
+    fetchImbalanceByCode(code.value, { minutes }),
+    fetchSpreadSignalByCode(code.value, { minutes }),
+    fetchBookLockByCode(code.value, { minutes }),
+  ])
+  if (imbResult.status === 'fulfilled') {
+    imbalanceData.value = imbResult.value?.items ?? null
+  } else {
+    imbalanceData.value = null
+  }
+  if (spResult.status === 'fulfilled') {
+    spreadData.value = spResult.value?.items ?? null
+  } else {
+    spreadData.value = null
+  }
+  if (blResult.status === 'fulfilled') {
+    bookLockData.value = blResult.value?.items ?? null
+  } else {
+    bookLockData.value = null
+  }
+}
+
+/**
+ * G18.10/11c: 派生信号 + 盘口 撤单共享同一 period 状态.
+ * Period switch refetches 4 anomaly data sets (cancel +
+ * imbalance + spread + book_lock) and updates both bar
+ * charts' bucket sizes via the bind on
+ * `extraSignalsBucketMinutes` / `cancelBarBucketMinutes`.
+ * depth / kline / large_order don't depend on the period.
  */
 watch(pankouPeriod, () => {
   void reloadCancelSignal()
+  void reloadExtraSignals()
 })
 
 function subscribe(tsCode: string) {
@@ -607,29 +673,14 @@ function formatProfitRatio(value: unknown): string {
         <h2 class="panel-title">
           盘口 · 实时
         </h2>
-        <!-- G18.11c: 跨周期切换 (1m / 5m / 15m). 控制
-             cancel-signal 的 fetch 窗口 + bar chart 的
-             bucket size. depth 是 snapshot, large_order
-             是 daily-aggregated, 跟 period 无关.
-             Period + subtitle are grouped on the right
-             so the period radio doesn't end up centered
-             between the title and subtitle. -->
-        <div class="panel-head-right">
-          <el-radio-group
-            v-model="pankouPeriod"
-            size="small"
-            class="period-group"
-            data-testid="pankou-period-group"
-          >
-            <el-radio-button
-              v-for="p in pankouPeriodOptions"
-              :key="p.value"
-              :value="p.value"
-              :label="p.label"
-            />
-          </el-radio-group>
-          <span class="muted">十档 / 大单 / 撤单代理</span>
-        </div>
+        <!-- G18.10/11c: 跨周期 radio 移到 派生信号 panel
+             (because the period now drives the 3 extra-signal
+             fetches AND the cancel-signal fetch + the 2 bar
+             charts; one radio controls all four). 盘口 panel
+             only consumes the cancel_signal window indirectly
+             via pankouPeriod state. Subtitle stays here for
+             context. -->
+        <span class="muted">十档 / 大单 / 撤单代理</span>
       </div>
       <div class="panel-body pankou-grid">
         <div class="pankou-cell">
@@ -710,19 +761,55 @@ function formatProfitRatio(value: unknown): string {
       </div>
     </section>
 
-    <!-- G18.10: order-book imbalance + spread-widening
-         signals. Two stacked compact panels (imbalance on
-         top, spread below) — same panel chrome as the
-         AI 选股 section above. Each panel uses its own
-         component to keep the parent template focused. -->
+    <!-- G18.10 + G18.10 cleanup + G18.10/11c: order-book
+         imbalance + spread-widening + book-lock signals.
+         The aggregate chart at the top of the panel shows
+         the temporal pattern across all three kinds (stacked
+         bar per bucket); the three cells below give the raw
+         per-event detail. -->
     <section class="panel extra-signals-panel">
       <div class="panel-head">
         <h2 class="panel-title">
           派生信号 · 订单簿
         </h2>
-        <span class="muted">不平衡 / 价差扩大 · 近 60 分钟</span>
+        <!-- G18.10/11c: 跨周期 radio lives here (moved from
+             盘口 panel). Controls all 4 anomaly fetches
+             (imbalance + spread + book_lock + cancel) and
+             both bar charts' bucket sizes. Default '5m'
+             matches the prior hard-coded behavior so 存量
+             users see no change on first load. -->
+        <div class="panel-head-right">
+          <el-radio-group
+            v-model="pankouPeriod"
+            size="small"
+            class="period-group"
+            data-testid="pankou-period-group"
+          >
+            <el-radio-button
+              v-for="p in pankouPeriodOptions"
+              :key="p.value"
+              :value="p.value"
+              :label="p.label"
+            />
+          </el-radio-group>
+          <span class="muted">不平衡 / 价差扩大 / L1 倒挂</span>
+        </div>
       </div>
-      <div class="panel-body extra-signals-grid">
+      <div class="panel-body">
+        <!-- Aggregate chart (G18.10/11c): bucketed count
+             of all three signal kinds. The window is bound
+             to the current period so the bar count stays
+             consistent across period changes. -->
+        <ExtraSignalsAggregateChart
+          v-if="code"
+          :imbalance="imbalanceData"
+          :spread="spreadData"
+          :book-lock="bookLockData"
+          :window-minutes="extraSignalsMinutes"
+          :bucket-minutes="extraSignalsBucketMinutes"
+          :height="160"
+        />
+        <div class="extra-signals-grid extra-signals-grid--below-chart">
         <div class="extra-signal-cell">
           <div class="cell-head">
             订单簿不平衡
@@ -742,6 +829,22 @@ function formatProfitRatio(value: unknown): string {
             :ts-code="code"
             :data="spreadData"
           />
+        </div>
+        <!-- G18.10 cleanup: book_lock (L1 crossed/locked)
+             is the deepest order-book anomaly — when bid
+             >= ask, the L1 should be matching, not showing
+             a crossed/locked state. Companion to imbalance
+             + spread; rides the same 10s hot-tier tick. -->
+        <div class="extra-signal-cell">
+          <div class="cell-head">
+            L1 倒挂 / 锁价
+          </div>
+          <BookLockPanel
+            v-if="code"
+            :ts-code="code"
+            :data="bookLockData"
+          />
+        </div>
         </div>
       </div>
     </section>
@@ -1114,13 +1217,21 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   }
 }
 
-/* G18.10: 派生信号 grid (imbalance + spread) — 2 columns,
-   stacks to 1 column on small screens. Same chrome as
-   the G18.5 盘口 3-cell grid (sister layout). */
+/* G18.10 + G18.10 cleanup: 派生信号 grid (imbalance +
+   spread + book_lock) — 3 columns at wide widths, stacks
+   to 1 column on narrow screens. Same chrome as the
+   G18.5 盘口 3-cell grid (sister layout). */
 .extra-signals-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1fr;
   gap: var(--space-4);
+}
+/* G18.10/11c: the grid sits BELOW the aggregate chart;
+   add top margin so the chart and the 3 cells don't
+   visually collide. The grid itself inherits its column
+   layout from .extra-signals-grid. */
+.extra-signals-grid--below-chart {
+  margin-top: var(--space-4);
 }
 .extra-signal-cell {
   display: flex;
@@ -1139,6 +1250,14 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
 @media (max-width: 1024px) {
   .extra-signals-grid {
     grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 1400px) {
+  /* 3 columns of dense event lists get cramped below
+     1400px. Drop to 2 cols here; the 1024px breakpoint
+     then collapses to 1. */
+  .extra-signals-grid {
+    grid-template-columns: 1fr 1fr;
   }
 }
 .link {

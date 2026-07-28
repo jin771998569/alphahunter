@@ -17,6 +17,7 @@ vi.mock('@/api/http', () => ({
 import {
   fetchImbalanceByCode,
   fetchSpreadSignalByCode,
+  fetchBookLockByCode,
 } from '@/api/extra_signals'
 
 const mockedHttpGet = vi.mocked(mockedGet)
@@ -121,5 +122,58 @@ describe('fetchSpreadSignalByCode', () => {
     const err = { response: { status: 500 } }
     mockedHttpGet.mockRejectedValue(err)
     await expect(fetchSpreadSignalByCode('X.SH')).rejects.toBe(err)
+  })
+})
+
+// G18.10 cleanup: book_lock (L1 crossed/locked) — same
+// shape as the sibling fetchers, third panel under
+// 派生信号 · 订单簿.
+const sampleBookLock = {
+  id: 1,
+  ts_code: '600519.SH',
+  signal_time: '2026-07-22T10:00:00Z',
+  bid1: '100.05',
+  ask1: '100.00',
+  lock_type: 'crossed',
+  created_at: '2026-07-22T10:00:00Z',
+}
+
+describe('fetchBookLockByCode', () => {
+  it('returns the parsed payload on 200', async () => {
+    const payload = { ts_code: '600519.SH', minutes: 60, count: 1, items: [sampleBookLock] }
+    mockedHttpGet.mockResolvedValue({ data: payload })
+    const got = await fetchBookLockByCode('600519.SH', { minutes: 60 })
+    expect(got).toEqual(payload)
+    expect(mockedHttpGet).toHaveBeenCalledWith(
+      '/v1/book-lock/600519.SH',
+      { params: { minutes: 60 } },
+    )
+  })
+  it('omits minutes when not provided (server default 60)', async () => {
+    mockedHttpGet.mockResolvedValue({
+      data: { ts_code: 'X', minutes: 60, count: 0, items: [] },
+    })
+    await fetchBookLockByCode('X.SH')
+    expect(mockedHttpGet.mock.calls[0][1]).toEqual({ params: {} })
+  })
+  it('returns null on 404', async () => {
+    mockedHttpGet.mockRejectedValue({ response: { status: 404 } })
+    expect(await fetchBookLockByCode('999999.SH')).toBeNull()
+  })
+  it('returns null without a network call when tsCode is empty', async () => {
+    expect(await fetchBookLockByCode('')).toBeNull()
+    expect(mockedHttpGet).not.toHaveBeenCalled()
+  })
+  it('URL-encodes tsCode', async () => {
+    mockedHttpGet.mockResolvedValue({
+      data: { ts_code: 'X', minutes: 60, count: 0, items: [] },
+    })
+    await fetchBookLockByCode('abcdef.sh')
+    expect(mockedHttpGet.mock.calls[0][0]).toBe('/v1/book-lock/abcdef.sh')
+  })
+  it('rethrows non-404 errors', async () => {
+    const err = { response: { status: 500 }, message: 'internal' }
+    mockedHttpGet.mockRejectedValue(err)
+    await expect(fetchBookLockByCode('X.SH')).rejects.toBe(err)
   })
 })

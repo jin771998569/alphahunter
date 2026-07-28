@@ -994,6 +994,41 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G18.10 cleanup a — book_lock signal 后端（✅ branch `g18.10-11-booklock` `521ea59`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.10a `SpreadSignalService.Compute` 碰到 bid ≥ ask 时静默 return `below_threshold` + note "crossed/locked book"，但 operator 没法看历史 pattern。L1 crossed/locked 是独立 anomaly（A 股涨跌停 / 停牌 / 短暂 feed delay），需要 first-class 表 |
+| 设计 | 新表 `book_lock_signal`（同 G18.10a `(ts_code, signal_time)` 复合索引 + `decimal(12,4)` L1 价格），3 个 `lock_type` const：`crossed`（bid > ask）/ `locked`（bid == ask）/ `unknown` 保留。`BookLockSignalService.DetectAndWrite(ctx, tsCode, bid, ask, signalTime, dedupSeconds)` inline-call 自 `SpreadSignalService.Compute`（已有 L1 bid/ask），不重查。30s dedup 跟 G18.10a `ImbalanceDedupSeconds` 复用同 const |
+| 关键 commit | `521ea59` |
+| 关联文件 | `server/model/book_lock_signal.go`（schema + 3 const）+ `server/service/book_lock_service.go`（DetectAndWrite + GetByCode + nil-safe log）+ `server/api/v1/extra_signals.go`（+`GetBookLockSignalByCodeHandler` + `mustBookLockSvc` + `writeBookLockError`）+ `server/router/router.go`（+`/v1/book-lock/:tsCode` route）+ `server/model/automigrate.go`（+`BookLockSignal{}`）+ `server/global/global.go`（+`AH_BOOK_LOCK_SVC`）+ `server/main.go`（+`NewBookLockSignalService` + `SetBookLockService` 注入 spread）+ `server/service/extra_signals_service.go`（`SpreadSignalService.bookLock` 字段 + `SetBookLockService` setter + Compute inline call）+ 2 test 文件（`book_lock_service_test.go` 新 9 case + `extra_signals_service_test.go` +3 spread inline case + BookLockSignal 迁移）|
+| 关键决策 | **Inline detection（不是新 cron）**——spread.Compute 已 fetch L1，复用零开销；riding `extra_signals_sync` 10s tick 跟 imbalance / spread 一致，零新调度复杂度。**lock_type 字符串（不是 enum）**——跟 G18.10a `signal_type` / G19.0 `ai_pick.action` 同样 forward-compat 模式；新增 `unknown` 不需 schema migration。**bid/ask=0 = feed glitch, NOT `unknown`**——skip 而非 spam row；eastmoney 公开端点偶发返 0/0 写 `unknown` 每 tick spam。**nil-safe for boot race / test**——`s.bookLock != nil` check 跳过 write，spread 自己仍 below_threshold；test 不用强制 wire。**Don't fail spread on book_lock error**——log warn + continue, spread 路径保持。**Non-positive price → below_threshold**——`bid.IsPositive() && ask.IsPositive()` 守门，负价 / 0 价都视为非 tradeable 状态跳过 |
+| 已知遗留 | 9 个 BookLockSignalService case 全过（crossed/locked/normal/feed-glitch×4/dedup/dedup-window/no-dedup-when-zero/GetByCode/GetByCode-filtered/GetByCode-empty-args/empty-tscode/nil-logger 实际 12 个 sub）+ 3 spread inline case（crossed-inserts/nil-safe/normal-book-unchanged）；service 24/24 pass；jobs/model 需要 MySQL 跳过（pre-existing） |
+
+## G18.10 cleanup b — book_lock panel（✅ branch `g18.10-11-booklock` `5573b5b`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.10 cleanup a 后端有了，需要 StockDetail UI 暴露 crossed/locked 历史 pattern |
+| 设计 | 新组件 `BookLockPanel.vue`（与 `ImbalancePanel.vue` / `SpreadSignalPanel.vue` 同 prop 形态 `tsCode + data \| null`，empty state 内置；crossed=红边 / locked=橙边 / unknown=灰边 配色）。`api/extra_signals.ts` 加 `BookLockRow` type + `fetchBookLockByCode`（404→null 跟 sibling 一致）。StockDetailView：加 `bookLockData` ref + 13th `Promise.allSettled` call + 第 3 个 cell，**派生信号 · 订单簿 panel grid 从 2 列改 3 列**。1400px 断点降到 2 列（3 个密集 list 在 <1400 太挤），1024px 仍 stack 到 1 列 |
+| 关键 commit | `5573b5b` |
+| 关联文件 | `frontend/src/api/extra_signals.ts`（+`BookLockRow` + `BookLockByCodeResp` + `fetchBookLockByCode`）+ `frontend/src/components/BookLockPanel.vue`（新）+ `frontend/src/views/StockDetailView.vue`（+bookLockData ref + fetch + 3rd cell + grid CSS）+ 2 test 文件（extra_signals.test.ts +5 case；stock-detail.test.ts 既有 2 个 case 增强 book_lock 期望/row count）|
+| 关键决策 | **3 列 grid（不是独立 panel）**——book_lock 跟 imbalance / spread 同属"订单簿异常"，3 个在同 panel 概念一致；不像 cancel signal 跟 depth / large_order 是不同 sub-table 维度。**1400px 断点降 2 列**——3 个 dense event list 在 <1400 单 cell 宽度不够，降到 2 列；1024px stack 是 sibling pattern。**Stub test 沿用 sibling 模式**——`data-len` attribute 给 stock-detail test 验 row count，不加独立 component test（ImbalancePanel / SpreadSignalPanel 也都没有）。**Color: crossed=红 locked=橙 unknown=灰**——crossed 是 A 股 up convention 红，locked 是 warning 橙（跟 spread ratio-mild 同 token），unknown 灰（保留 forward-compat 路径）|
+| 已知遗留 | 296/296 vitest 全过（290→296，+5 fetchBookLockByCode + 1 stock-detail row-count wiring）；build + lint 0 errors；**book_lock 24h retention 未配置**——跟 imbalance / spread 走同一 cron 写入速率估算隐式保留；**per-fill book_lock 源（东财资金明细）** 留 G18.x follow-up |
+
+## G18.10/11c — extra_signals period aggregation（stacked bar + period radio 移到派生信号 panel）（✅ branch `g18.10-11-booklock` `d2bcae1`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.11c 撤单 bar chart 已经按 period 聚合，但 imbalance / spread / book_lock 三个 G18.10 子表仍 hard-coded 60min 窗口。operator 想跨三种异常看"哪个 5min 窗口订单簿事件最密集" |
+| 设计 | 新 utility `bucketExtraSignals(items, opts)` + `mergeExtraSignalRows(imb, sp, bl)`（同 G18.11a `bucketCancelSignals` 语义：UTC minute 对齐 / partial current bucket 排除 / empty bucket 可见 / 连续 x 轴）。新组件 `ExtraSignalsAggregateChart.vue`（3-series stacked bar: imbalance=红 / spread=橙 / book_lock=紫 `#b882ed`——book_lock 跟 imbalance 都用红会撞，紫色区分）。**Period radio 从 盘口 panel 移到 派生信号 panel-head**（因为 period 现在驱动 4 fetch：cancel + imbalance + spread + book_lock + 2 chart bucket size），单一 radio 控所有 4。`extraSignalsMinutes` / `extraSignalsBucketMinutes` computed 跟 cancelSignal* 共享 `pankouPeriod` 状态。watch period 触发 `reloadExtraSignals` 跟 `reloadCancelSignal` 双 reload |
+| 关键 commit | `d2bcae1` |
+| 关联文件 | `frontend/src/utils/extra_signals_buckets.ts`（新 utility + `ExtraSignalItem` tagged union + `mergeExtraSignalRows` helper）+ `frontend/src/components/ExtraSignalsAggregateChart.vue`（新 ECharts 组件）+ `frontend/src/views/StockDetailView.vue`（panel-head radio 迁移 + 派生信号 panel-body 顶部加 chart + `extraSignalsMinutes` / `extraSignalsBucketMinutes` computed + `reloadExtraSignals` 函数 + watch 扩展触发双 reload + grid CSS 加 `--below-chart` margin-top）+ `frontend/tests/extra_signals_buckets.test.ts`（新 12 case：9 bucketExtraSignals + 3 mergeExtraSignalRows）|
+| 关键决策 | **No new endpoint（client-side bucketing）**——3 个 fetch 已支持 minutes，60min×3≤1000 行 JS 算 sub-ms；同 G18.11a 模式，避免 schema + handler + route + tests 膨胀。**Period radio 移到 派生信号 panel-head**——4 fetch + 2 chart bucket 共用 period，1 radio 控全局比 2 radio 各自调清晰；取消原 盘口 panel 内的 radio（之前 G18.11c 加的）。**3-series stacked 而非 grouped**——每桶内多种异常叠加展示"哪个窗口异常最密集"是核心 UX，grouped 会让稀疏情况柱子过细。**book_lock 紫色 `#b882ed`**——imbalance 跟 book_lock crossed 都用 --color-up 会撞，chart level 不分 crossed/locked 单一 hue 够用。**Tagged union (`ExtraSignalItem`) 而非 3 separate maps**——bucket 函数接受 `{kind, signal_time}[]` 一类，自然按 kind 分桶；不用写 3 个 if-branch。**mergeExtraSignalRows helper**——3 个 fetch 各自是 `Ref<Row[] \| null>`，merge 时每个 list 都要 .map((r) => ({ kind, signal_time }))，封装后 call site 一行；类型严格不丢。**Default 5m 保留**——`extraSignalsMinutes` 直接复用 `cancelSignalMinutes`（= 5m → 60min），存量用户零感知 |
+| 已知遗留 | 308/308 vitest 全过（296→308，+12 utility case）；build + lint 0 errors（+34 pre-existing warning 来自 StockDetailView 复杂 panel 结构）；**depth period aggregation**（depth snapshots 按周期聚合 → volume profile over time）仍 G18.x follow-up；**large_order 跟 extra signals 仍是 day-aggregated 跟 period 无关**——按设计 depth / large_order 跟 cancel / extra 共存但 period 只影响 cancel + extra（已文档化） |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`

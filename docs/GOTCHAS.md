@@ -2079,3 +2079,82 @@ err := db.Raw(`
 
 
 
+
+## G18.10 cleanup book_lock 是 inline-detect on spread path —— 不是新 cron 也不是新表独立路径
+
+**陷阱**：考虑给 book_lock 信号加独立 cron + 独立 service，看起来"职责清晰"——book_lock 跟 spread 是两种不同 anomaly。但实际：
+
+- book_lock 触发条件（`bid >= ask`）跟 spread.Compute 的 L1 read 是**同一份数据**——spread.Compute 已经 fetch 了 bid/ask，加 book_lock 写在 spread 内是 zero IO
+- 独立 cron 意味着每个 hot tick 重新扫同一批 depth_snapshot 找 L1 bid/ask——重复 IO
+- 独立 service + 独立 handler 意味着 operator 看 dashboard 要看 3 个 panel（imbalance / spread / book_lock）各自的状态——心智成本高
+
+**alphahunter 的实际选择**（`server/service/extra_signals_service.go:264-282` `SpreadSignalService.Compute`）：
+
+```go
+if !curr.Ask1.GreaterThan(curr.Bid1) {
+    // G18.10 cleanup: book_lock signal — inline call
+    if s.bookLock != nil {
+        blResult, blErr := s.bookLock.DetectAndWrite(ctx, tsCode, curr.Bid1, curr.Ask1, signalTime, ImbalanceDedupSeconds)
+        if blErr != nil {
+            // Don't fail spread on book_lock error — log warn + continue
+            s.log.Warn("book_lock: write failed (non-fatal)", ...)
+        } else if blResult.Action == "inserted" {
+            note = fmt.Sprintf("%s; book_lock inserted (id=%d)", note, blResult.SignalID)
+        }
+    }
+    return ComputeResult{Action: "below_threshold", Note: note}, nil
+}
+```
+
+**关键设计点**：
+
+- **Inline detect（不新 cron）**——spread.Compute 已 fetch L1，复用零开销；`extra_signals_sync` 10s tick 一次覆盖 3 个 signal。**没新调度复杂度**。
+- **Setter 注入**（`SetBookLockService`）——main.go 在两个 service 都构造完后才 wire spread.SetBookLockService(bookLock)。**让 spread 可单独测试**（不 wire 时 bookLock=nil，nil-safe 路径走通）。
+- **Don't fail spread on book_lock error**——book_lock 写失败只 log warn；spread 仍 return below_threshold。spread 是主路径，book_lock 是次要事件，error 不应阻塞主路径。
+- **Same 30s dedup**——复用 `ImbalanceDedupSeconds = 30` const，跨 3 signal 一致；3 个 tick 写一次匹配 10s tick cadence。
+- **lock_type 字符串**（`crossed` / `locked` / `unknown`）——不是 enum，forward-compat 跟 G18.10a signal_type / G19.0 ai_pick.action 同模式。
+- **Non-positive bid/ask = feed glitch, NOT `unknown`**——bid=0 / ask=0 / negative 全部视为 data feed 问题（eastmoney 公开端点偶发返 0/0），不写 `unknown` row（避免每 tick spam 一行）。`bid.IsPositive() && ask.IsPositive()` 守门。
+
+**反例（不要这样做）**：
+
+- 写 `book_lock_sync` cron 独立跑——重 IO + 时序错位（spread 跟 book_lock 可能写到不同 hot tick 上）
+- 把 book_lock 检测塞进 `OrderBookImbalanceService`——服务职责混乱，imbalance 跟 book_lock 是不同 anomaly
+- 用 enum + GORM `autoMigrate` 加列加 const——string 是 forward-compat 首选
+
+**何时该改成独立 cron / 独立 service**：
+
+- 如果 book_lock 检测需要 access 其他 signal 的历史（比如需要看 imbalance 趋势判断 crossed book 是否持续）——那时 book_lock 自己跑独立 pipeline 合理
+- 如果 book_lock 要加新维度（比如 duration_seconds 持续时间）需要独立状态——inline 没地方放
+- 目前没有这些需求，inline 是最小且正确的选择
+
+**参考**：G18.10 cleanup a 提交 `521ea59` `server/service/book_lock_service.go:DetectAndWrite` + `server/service/extra_signals_service.go:268-282` inline call；nil-safe 测试 `TestSpread_BookLockInline_NilSafe` 验证 boot race / unwired 情况；G18.10a 提交 `c634534` `service/extra_signals_service.go:266-272` 是 inline 触发的原始版（只 return below_threshold note，book_lock signal 待 cleanup）。
+
+---
+
+## G18.10/11c Period radio 移到 派生信号 panel-head —— 1 radio 控 4 fetch + 2 chart 而非 2 radio 各自
+
+**陷阱**：G18.11c 已经把 period radio 加在 盘口 panel-head，只影响 cancel signal（depth / large_order 跟 period 无关）。G18.10/11c 加 extra_signals period 聚合时考虑两个 layout：
+
+- **方案 A**：保留 盘口 radio + 派生信号 panel 也加一个独立 radio——2 个 radio 看起来 panel-level 隔离，但用户要分别调 2 个
+- **方案 B**：把 radio 移到 派生信号 panel-head，让它驱动 4 fetch（cancel + imbalance + spread + book_lock）+ 2 chart（cancel bar + extra aggregate）的窗口 + bucket size——1 radio 全局控制
+
+**alphahunter 的实际选择**：方案 B。理由：
+
+- **Period 是时间维度的全局状态**——4 个 signal 都是订单簿异常，operator 在不同时间尺度下关注点一致（1m 盘中细颗粒 / 5m 默认 / 15m 午后汇总）。1 radio 4 fetch 跟单一心智模型一致
+- **0 fetch duplication**——不重复 wire，4 fetch 共享 `pankouPeriod` state，watch period 触发 `reloadCancelSignal + reloadExtraSignals` 2 个并行 reload
+- **Bucket size 同步**——`extraSignalsBucketMinutes` 跟 `cancelBarBucketMinutes` 共享同一 computed（=`pankouPeriod` 派生），2 个 chart bar 宽度永远对齐，视觉一致
+- **panel-head-right 容器**——radio + subtitle flex space-between，避免 3-item 把 radio 挤中间（跟 G18.11c 同样的 CSS pattern，迁移零成本）
+- **Default 5m 保留**——`pankouPeriod` 默认值不变；`extraSignalsMinutes = cancelSignalMinutes`（=60min@5m），存量用户零感知
+
+**反例（不要这样做）**：
+
+- 派生信号 panel 加自己的 radio，period state 跟 盘口 独立——用户切 1m 时 4 个 fetch 窗口不一致，operator 困惑
+- 2 radio 放在 StockDetail 顶部一个全局 toolbar——破坏 panel 隔离，每个 panel 的 fetch 入口都看 toolbar 找 control 心智成本高
+- 派 3 个 radio（cancel / imbalance+spread / book_lock）——过度细分，1m/5m/15m 选哪个是 operator 单一意图
+
+**何时该改回 panel-local radio**：
+
+- 4 个 signal 行为开始分化（比如 cancel signal 在 1m 频率下 noise 太大，operator 想 cancel 锁 5m 但 extra signals 切 1m）——那时 2 radio 各自调合理
+- 新加 signal 跟现有 4 个 period 语义不同（按 tick / 按 5min）——新 radio 独立
+
+**参考**：G18.10/11c 提交 `d2bcae1` `frontend/src/views/StockDetailView.vue:110-118` `extraSignalsMinutes` / `extraSignalsBucketMinutes` computed（共享 cancelSignal*）+ `:420-440` `reloadExtraSignals` 函数 + `:451-456` watch period 触发双 reload + `:733-759` 派生信号 panel-head radio 迁移；G18.11c 提交 `1cb68b5` 是 period radio 原始 盘口 panel-head 位置（迁移前的 anchor）。

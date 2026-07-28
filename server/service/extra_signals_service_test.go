@@ -28,6 +28,7 @@ func extraSignalsTestDB(t *testing.T) *gorm.DB {
 		&model.DepthSnapshot{},
 		&model.OrderBookImbalance{},
 		&model.SpreadSignal{},
+		&model.BookLockSignal{}, // G18.10 cleanup
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
@@ -407,5 +408,137 @@ func TestNewSpreadSignalService_WindowDefaults(t *testing.T) {
 				t.Errorf("Window = %s, want %s (input %s)", svc.Window, c.expected, c.input)
 			}
 		})
+	}
+}
+
+// G18.10 cleanup: spread.Compute is the inline call
+// site for book_lock detection. When bid >= ask, the
+// spread signal returns below_threshold but the
+// book_lock service is called inline. Verify:
+//   - bookLock wired + crossed book → book_lock row
+//     inserted, spread returns below_threshold
+//   - bookLock nil + crossed book → no panic, below_threshold
+//   - normal bid < ask + bookLock wired → spread path
+//     unchanged, no book_lock row
+func TestSpread_BookLockInline_CrossedInserts(t *testing.T) {
+	db := extraSignalsTestDB(t)
+	now := time.Now()
+	bidVols := []decimal.Decimal{decimal.NewFromInt(1000)}
+	askVols := []decimal.Decimal{decimal.NewFromInt(800)}
+	for i := 0; i < 5; i++ {
+		ts := now.Add(-time.Duration(5-i) * time.Minute)
+		seedDepthAt(t, db, "X.SH", ts, bidVols, askVols)
+		setL1Prices(t, db, "X.SH", ts,
+			decimal.NewFromFloat(100.00), decimal.NewFromFloat(100.10))
+	}
+	// Final: crossed book
+	seedDepthAt(t, db, "X.SH", now, bidVols, askVols)
+	setL1Prices(t, db, "X.SH", now,
+		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00))
+
+	spreadSvc := newSpreadSvc(t, db)
+	bookLockSvc := newBookLockSvc(t, db)
+	spreadSvc.SetBookLockService(bookLockSvc)
+
+	res, err := spreadSvc.Compute(context.Background(), "X.SH", now)
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	if res.Action != "below_threshold" {
+		t.Errorf("Action = %q, want below_threshold (crossed book → spread is below_threshold)", res.Action)
+	}
+	// book_lock row should be inserted inline
+	var blRow model.BookLockSignal
+	if err := db.First(&blRow).Error; err != nil {
+		t.Fatalf("book_lock row not inserted: %v", err)
+	}
+	if blRow.LockType != model.BookLockTypeCrossed {
+		t.Errorf("LockType = %q, want crossed", blRow.LockType)
+	}
+	// spread note should mention the inline insert
+	if res.Note == "" {
+		t.Error("Note empty, want inline-insert mention")
+	}
+}
+
+func TestSpread_BookLockInline_NilSafe(t *testing.T) {
+	// bookLock == nil (tests / boot race) — should not
+	// panic, spread still returns below_threshold for
+	// crossed book.
+	db := extraSignalsTestDB(t)
+	now := time.Now()
+	bidVols := []decimal.Decimal{decimal.NewFromInt(1000)}
+	askVols := []decimal.Decimal{decimal.NewFromInt(800)}
+	for i := 0; i < 5; i++ {
+		ts := now.Add(-time.Duration(5-i) * time.Minute)
+		seedDepthAt(t, db, "X.SH", ts, bidVols, askVols)
+		setL1Prices(t, db, "X.SH", ts,
+			decimal.NewFromFloat(100.00), decimal.NewFromFloat(100.10))
+	}
+	seedDepthAt(t, db, "X.SH", now, bidVols, askVols)
+	setL1Prices(t, db, "X.SH", now,
+		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00))
+
+	// NOTE: not wiring bookLock — explicitly tests the
+	// nil-safety path. The service was just constructed
+	// and bookLock field is nil.
+	spreadSvc := newSpreadSvc(t, db)
+
+	res, err := spreadSvc.Compute(context.Background(), "X.SH", now)
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	if res.Action != "below_threshold" {
+		t.Errorf("Action = %q, want below_threshold", res.Action)
+	}
+	// No book_lock row since service not wired
+	var cnt int64
+	db.Model(&model.BookLockSignal{}).Count(&cnt)
+	if cnt != 0 {
+		t.Errorf("expected 0 book_lock rows (nil-safe), got %d", cnt)
+	}
+}
+
+func TestSpread_BookLockInline_NormalBookUnchanged(t *testing.T) {
+	// Normal bid < ask + bookLock wired — spread path
+	// should be unchanged; no book_lock row should be
+	// written.
+	db := extraSignalsTestDB(t)
+	now := time.Now()
+	bidVols := []decimal.Decimal{
+		decimal.NewFromInt(1000), decimal.NewFromInt(800), decimal.NewFromInt(600),
+		decimal.NewFromInt(400), decimal.NewFromInt(200),
+	}
+	askVols := []decimal.Decimal{
+		decimal.NewFromInt(800), decimal.NewFromInt(600), decimal.NewFromInt(400),
+		decimal.NewFromInt(200), decimal.NewFromInt(100),
+	}
+	for i := 0; i < 5; i++ {
+		ts := now.Add(-time.Duration(5-i) * time.Minute)
+		seedDepthAt(t, db, "X.SH", ts, bidVols, askVols)
+		setL1Prices(t, db, "X.SH", ts,
+			decimal.NewFromFloat(100.00), decimal.NewFromFloat(100.10))
+	}
+	// Final snapshot: stable tight spread (not widening)
+	seedDepthAt(t, db, "X.SH", now, bidVols, askVols)
+	setL1Prices(t, db, "X.SH", now,
+		decimal.NewFromFloat(100.00), decimal.NewFromFloat(100.10))
+
+	spreadSvc := newSpreadSvc(t, db)
+	bookLockSvc := newBookLockSvc(t, db)
+	spreadSvc.SetBookLockService(bookLockSvc)
+
+	res, err := spreadSvc.Compute(context.Background(), "X.SH", now)
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	if res.Action != "below_threshold" {
+		t.Errorf("Action = %q, want below_threshold (stable spread)", res.Action)
+	}
+	// No book_lock row since bid < ask
+	var cnt int64
+	db.Model(&model.BookLockSignal{}).Count(&cnt)
+	if cnt != 0 {
+		t.Errorf("expected 0 book_lock rows (normal book), got %d", cnt)
 	}
 }
