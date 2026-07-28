@@ -220,4 +220,12 @@ var (
 	// AH_SPREAD_SVC is the G18.10 spread-widening signal
 	// compute layer. Same nil-handling as AH_IMBALANCE_SVC.
 	AH_SPREAD_SVC *service.SpreadSignalService
+
+	// AH_BOOK_LOCK_SVC is the G18.10 cleanup book_lock
+	// signal compute layer. Writes a row when the L1
+	// book is crossed (bid > ask) or locked (bid == ask).
+	// Wired into spread.Compute inline (which already
+	// has the L1 bid/ask) so no separate cron tick.
+	// Same nil-handling as AH_SPREAD_SVC.
+	AH_BOOK_LOCK_SVC *service.BookLockSignalService
 )

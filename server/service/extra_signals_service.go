@@ -246,6 +246,12 @@ type SpreadSignalService struct {
 	// set it after construction; not safe to mutate
 	// after the cron starts.
 	Window time.Duration
+	// bookLock is the G18.10 cleanup companion service
+	// that writes a book_lock_signal row when the L1
+	// is crossed/locked. Inline-called from Compute.
+	// nil-safe: Compute handles nil by skipping the
+	// book_lock write (the spread itself still works).
+	bookLock *BookLockSignalService
 }
 
 // NewSpreadSignalService wires the service with a
@@ -259,6 +265,14 @@ func NewSpreadSignalService(db *gorm.DB, log *zap.Logger, window time.Duration) 
 		window = defaultSpreadWindow
 	}
 	return &SpreadSignalService{db: db, log: log, Window: window}
+}
+
+// SetBookLockService wires the G18.10 cleanup companion
+// service after construction. Called from main.go after
+// both services are built. nil = book_lock writes are
+// skipped (spread.Compute handles nil gracefully).
+func (s *SpreadSignalService) SetBookLockService(bl *BookLockSignalService) {
+	s.bookLock = bl
 }
 
 // Compute reads the latest depth_snapshot for tsCode,
@@ -301,11 +315,36 @@ func (s *SpreadSignalService) Compute(ctx context.Context, tsCode string, signal
 	}
 	if !curr.Ask1.GreaterThan(curr.Bid1) {
 		// bid >= ask means crossed or locked book — this
-		// is its own anomaly but not what we're tracking.
-		// Skip with a note.
+		// is its own anomaly (G18.10 cleanup: book_lock
+		// signal). Inline detect-and-write via the
+		// BookLockSignalService so the historical pattern
+		// is observable from the dashboard, not just a
+		// transient log note. We still return below_threshold
+		// for the spread signal itself (no row) — the
+		// book_lock row carries the meaningful event.
+		// bookLock may be nil in tests that don't wire it
+		// (or during boot races); skip the write in that
+		// case rather than nil-deref.
+		note := fmt.Sprintf("crossed/locked book: bid=%s ask=%s", curr.Bid1.String(), curr.Ask1.String())
+		if s.bookLock != nil {
+			blResult, blErr := s.bookLock.DetectAndWrite(ctx, tsCode, curr.Bid1, curr.Ask1, signalTime, ImbalanceDedupSeconds)
+			if blErr != nil {
+				// don't fail the spread call on a book_lock
+				// write error — log warn and continue with
+				// the spread below_threshold result
+				s.log.Warn("book_lock: write failed (non-fatal)",
+					zap.String("ts_code", tsCode),
+					zap.Error(blErr),
+				)
+			} else if blResult.Action == "inserted" {
+				note = fmt.Sprintf("%s; book_lock inserted (id=%d)", note, blResult.SignalID)
+			} else if blResult.Action == "deduped" {
+				note = fmt.Sprintf("%s; book_lock deduped", note)
+			}
+		}
 		return ComputeResult{
 			Action: "below_threshold",
-			Note:   fmt.Sprintf("crossed/locked book: bid=%s ask=%s", curr.Bid1.String(), curr.Ask1.String()),
+			Note:   note,
 		}, nil
 	}
 
