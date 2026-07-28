@@ -101,4 +101,15 @@ type Source interface {
 	// minutes for realtime, the last day for daily). Volume in 手;
 	// amount in 元; tier / order_type come from upstream classification.
 	FetchLargeOrder(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
+
+	// FetchPerFill returns 1-minute-kline-derived large-transaction
+	// flow records for tsCode since the given cutoff. G22.1 adds this
+	// as a 240x-finer upgrade to FetchLargeOrder (which is daily-
+	// aggregated). Each 1-min bar with amount >= the operator-tuned
+	// threshold becomes one row; tier is classified from the bar's
+	// amount; order_type is "1min_kline". since=zero returns the
+	// upstream's default recent window (typically the last 30 min).
+	// If the underlying provider has no per-fill (1-min) source,
+	// implementations return source.ErrNotImplemented.
+	FetchPerFill(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
 }

@@ -18,7 +18,7 @@ type quoteMockSource struct {
 	fetchQuote func(ctx context.Context, tsCodes []string) ([]model.QuoteRealtime, error)
 }
 
-func (m *quoteMockSource) Name() string { return "quote-mock" }
+func (m *quoteMockSource) Name() string                        { return "quote-mock" }
 func (m *quoteMockSource) HealthCheck(_ context.Context) error { return nil }
 func (m *quoteMockSource) FetchStockList(_ context.Context) ([]model.Stock, error) {
 	return nil, source.ErrNotImplemented
@@ -65,6 +65,9 @@ func (m *quoteMockSource) FetchDepth(_ context.Context, _ string) ([]model.Depth
 	return nil, source.ErrNotImplemented
 }
 func (m *quoteMockSource) FetchLargeOrder(_ context.Context, _ string, _ time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+func (m *quoteMockSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
 

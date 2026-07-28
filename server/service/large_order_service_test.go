@@ -112,6 +112,118 @@ func TestLargeOrder_SyncDaily_ZeroDateReturnsBadRequest(t *testing.T) {
 	}
 }
 
+// ---- G22.1: SyncPerFill (1-min kline per-fill path) ----
+
+func TestLargeOrder_SyncPerFill_Persists(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	now := time.Now().Truncate(time.Minute)
+	rows := []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: now, Tier: "1m", Side: "buy",
+			Amount: decimal.RequireFromString("1500000"), OrderType: "1min_kline"},
+		{TSCode: "600519.SH", TradeTime: now.Add(-time.Minute), Tier: "500k", Side: "buy",
+			Amount: decimal.RequireFromString("600000"), OrderType: "1min_kline"},
+	}
+	if err := svc.SyncPerFill(context.Background(), now, rows); err != nil {
+		t.Fatalf("SyncPerFill: %v", err)
+	}
+	var count int64
+	db.Model(&model.LargeOrder{}).Count(&count)
+	if count != 2 {
+		t.Errorf("rows in DB = %d, want 2", count)
+	}
+}
+
+func TestLargeOrder_SyncPerFill_OverwritesSameKey(t *testing.T) {
+	// Same composite key (ts_code, trade_time, tier) but with
+	// a corrected amount — re-poll should overwrite, not duplicate.
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	now := time.Now().Truncate(time.Minute)
+	first := []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: now, Tier: "1m", Side: "buy",
+			Amount: decimal.RequireFromString("1500000"), OrderType: "1min_kline"},
+	}
+	if err := svc.SyncPerFill(context.Background(), now, first); err != nil {
+		t.Fatalf("SyncPerFill first: %v", err)
+	}
+	second := []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: now, Tier: "1m", Side: "sell",
+			Amount: decimal.RequireFromString("2000000"), OrderType: "1min_kline"},
+	}
+	if err := svc.SyncPerFill(context.Background(), now, second); err != nil {
+		t.Fatalf("SyncPerFill second: %v", err)
+	}
+	var count int64
+	db.Model(&model.LargeOrder{}).Count(&count)
+	if count != 1 {
+		t.Errorf("rows in DB = %d, want 1 (upsert overwrote)", count)
+	}
+	var row model.LargeOrder
+	db.Where("ts_code = ? AND trade_time = ? AND tier = ?", "600519.SH", now, "1m").First(&row)
+	if !row.Amount.Equal(decimal.RequireFromString("2000000")) {
+		t.Errorf("amount = %s, want 2000000 (overwritten)", row.Amount)
+	}
+	if row.Side != "sell" {
+		t.Errorf("side = %q, want sell (overwritten)", row.Side)
+	}
+}
+
+func TestLargeOrder_SyncPerFill_EmptyIsNoop(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	if err := svc.SyncPerFill(context.Background(), time.Now(), nil); err != nil {
+		t.Errorf("SyncPerFill(nil): %v", err)
+	}
+	if err := svc.SyncPerFill(context.Background(), time.Now(), []model.LargeOrder{}); err != nil {
+		t.Errorf("SyncPerFill(empty slice): %v", err)
+	}
+	var count int64
+	db.Model(&model.LargeOrder{}).Count(&count)
+	if count != 0 {
+		t.Errorf("rows in DB = %d, want 0", count)
+	}
+}
+
+func TestLargeOrder_SyncPerFill_CoexistsWithDaily(t *testing.T) {
+	// G22.1: per-fill (1-min HH:MM) and daily (HH:MM=00:00) rows
+	// live in the same table without conflict — different
+	// trade_time + different order_type.
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	dailyDate := time.Date(2026, 7, 22, 0, 0, 0, 0, time.UTC)
+	perFillMinute := time.Date(2026, 7, 22, 9, 35, 0, 0, time.UTC)
+	daily := []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: dailyDate, Tier: "5m", Side: "buy",
+			Amount: decimal.RequireFromString("5000000"), OrderType: "主力"},
+	}
+	perFill := []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: perFillMinute, Tier: "1m", Side: "sell",
+			Amount: decimal.RequireFromString("1500000"), OrderType: "1min_kline"},
+	}
+	if err := svc.SyncDaily(context.Background(), dailyDate, daily); err != nil {
+		t.Fatalf("SyncDaily: %v", err)
+	}
+	if err := svc.SyncPerFill(context.Background(), perFillMinute, perFill); err != nil {
+		t.Fatalf("SyncPerFill: %v", err)
+	}
+	var count int64
+	db.Model(&model.LargeOrder{}).Count(&count)
+	if count != 2 {
+		t.Errorf("rows in DB = %d, want 2 (daily + per-fill coexist)", count)
+	}
+	// Verify order_type discriminator
+	var dailyRow, perFillRow model.LargeOrder
+	db.Where("order_type = ?", "主力").First(&dailyRow)
+	db.Where("order_type = ?", "1min_kline").First(&perFillRow)
+	if dailyRow.TradeTime != dailyDate {
+		t.Errorf("daily trade_time = %s, want %s", dailyRow.TradeTime, dailyDate)
+	}
+	if perFillRow.TradeTime != perFillMinute {
+		t.Errorf("perfill trade_time = %s, want %s", perFillRow.TradeTime, perFillMinute)
+	}
+}
+
 func TestLargeOrder_GetByCode_ReturnsDaysOfData(t *testing.T) {
 	db := newLargeOrderTestDB(t)
 	svc := NewLargeOrderService(db, nil)

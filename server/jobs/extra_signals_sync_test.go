@@ -43,16 +43,16 @@ func extraSignalsTestDB(t *testing.T) *gorm.DB {
 }
 
 // G20.3 cleanup: data-too-stale check. Three branches:
-//   1. empty table → not stale (cold start, no data yet)
-//   2. recent snapshot → not stale
-//   3. old snapshot (>60s) → stale with the right age
-//   4. exactly at the threshold → not stale (boundary check)
+//  1. empty table → not stale (cold start, no data yet)
+//  2. recent snapshot → not stale
+//  3. old snapshot (>60s) → stale with the right age
+//  4. exactly at the threshold → not stale (boundary check)
 func TestCheckStaleHotData(t *testing.T) {
 	cases := []struct {
-		name           string
-		setupFn        func(t *testing.T, db *gorm.DB)
-		wantStale      bool
-		wantAgeApprox  time.Duration // compared with abs() tolerance
+		name          string
+		setupFn       func(t *testing.T, db *gorm.DB)
+		wantStale     bool
+		wantAgeApprox time.Duration // compared with abs() tolerance
 	}{
 		{
 			name:      "empty table → not stale",

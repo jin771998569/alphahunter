@@ -59,6 +59,7 @@ func TestPankouConfig_ExplicitValues(t *testing.T) {
 		LargeOrderColdTimeout:    60 * 60_000_000_000,
 		LargeOrderRequestTimeout: 10_000_000_000,
 		SpreadWindow:             2 * 60_000_000_000, // 2m
+		LargeOrderSource:         "hybrid",           // G22.1
 	}
 	if !cfg.ImbalanceThreshold.Equal(decimal.RequireFromString("0.5")) {
 		t.Errorf("ImbalanceThreshold = %s, want 0.5", cfg.ImbalanceThreshold)
@@ -68,6 +69,9 @@ func TestPankouConfig_ExplicitValues(t *testing.T) {
 	}
 	if cfg.DepthHotTimeout.Seconds() != 120 {
 		t.Errorf("DepthHotTimeout = %s, want 120s", cfg.DepthHotTimeout)
+	}
+	if cfg.LargeOrderSource != "hybrid" {
+		t.Errorf("LargeOrderSource = %q, want \"hybrid\"", cfg.LargeOrderSource)
 	}
 }
 
@@ -86,5 +90,13 @@ func TestPankouConfig_PartialOverride(t *testing.T) {
 	}
 	if cfg.DepthHotTimeout != 0 {
 		t.Errorf("DepthHotTimeout = %s, want 0 (default)", cfg.DepthHotTimeout)
+	}
+	// G22.1: LargeOrderSource is a string field, default empty
+	// (= "perfill" per G22.8 0-or-explicit rule applied at the
+	// poller level via resolveLargeOrderSource). Config layer
+	// keeps it as the raw string the operator set; the poller
+	// does the empty/unknown → perfill fallback.
+	if cfg.LargeOrderSource != "" {
+		t.Errorf("LargeOrderSource = %q, want \"\" (config default; poller falls back to perfill)", cfg.LargeOrderSource)
 	}
 }

@@ -442,3 +442,10 @@ pankou_config:
 
   # G20.3 cleanup spread baseline
   spread_window: 5m
+
+  # G22.1: large_order source selector. default "perfill".
+  #   "daily"   — G18.1 daily-aggregated, 4 rows/code/day
+  #   "perfill" — G22.1 1-min kline, ~240 rows/code/day (默认)
+  #   "hybrid"  — both paths, both upsert 同表 (by order_type 分)
+  # 留空 = 默认 perfill (G22.8 0-or-explicit rule)
+  large_order_source: "perfill"

@@ -146,6 +146,9 @@ func (m *financialMockSource) FetchDepth(context.Context, string) ([]model.Depth
 func (m *financialMockSource) FetchLargeOrder(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *financialMockSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 func (m *financialMockSource) wasCalled(code, period, kind string) bool {
 	want := code + "/" + period + "/" + kind

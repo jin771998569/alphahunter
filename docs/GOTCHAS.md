@@ -2435,3 +2435,165 @@ deps := jobs.DispatchDeps{ ..., /* PollerTimeouts 缺省 zero-value */ }
 - config 改完需要 server restart 才生效（viper WatchConfig 没启用），单点就够
 
 **参考**：G22.8 branch `g22.8-housekeep-config` `server/initialize/scheduler.go:73-95` live cron 填充 + `server/initialize/scheduler_manager.go:53-72` admin UI resolver 同步填充 + `server/jobs/dispatch.go:23-39` DispatchDeps struct 新 field。
+
+## Eastmoney 公开 endpoint 3 选 1：fflow/daykline / kline/get / details/get
+
+**陷阱**：eastmoney push2 / push2his 公开 endpoint 有 3 套"大单流"相关接口，颗粒度 + 时段限制 + 公开可达性完全不同。G22.1 选错 endpoint 会让 phase 完全不工作（market hours only、空数据、限速等）。
+
+**3 套 endpoint 行为对比**：
+
+| Endpoint | Host | 颗粒度 | 时段限制 | 公开可达 | 用途 |
+| --- | --- | --- | --- | --- | --- |
+| `fflow/daykline/get` | push2his | daily-aggregated | 任何时段 | ✅ 稳 | G18.0~G18.7 daily 主力/大单/中单/小单 |
+| `kline/get?klt=1` | push2his | 1-min kline | 任何时段 | ✅ 稳 | G22.1 1-min bar proxy per-fill |
+| `kline/get?klt=101` | push2his | daily kline (OHLCV) | 任何时段 | ✅ 稳 | G18.0 daily bar |
+| `kline/get?klt=30` | push2his | 30-min kline | 任何时段 | ✅ 稳 | G18.0 30-min intraday |
+| `details/get?pos=-N,-1` | push2 (realtime) | 逐笔 (per-tick) | **market hours only** | ⚠️ 收盘后空 | 真正的 per-fill，但 09:30-15:00 才有数据 |
+| `details/get?secid=...&date=` | push2his | 逐笔 historical | **不可用** | ❌ 始终空 | 公开端点屏蔽，付费数据 |
+
+**alphahunter G22.1 选 `kline/get?klt=1` (push2his) 的理由**：
+- 任何时段可达（不依赖 market hours，cron 9-15 跑都稳）
+- 公开端点稳定（`fflow/daykline/get` 同样的 host，限速 30 req/s host-wide 跟 sibling 一致）
+- 颗粒度 240x（1 trading day = 240 minute bars vs 4 daily tier rows）
+- 1-min bar amount 可作 per-fill proxy（threshold 50 万过滤后 1 row/bar）
+
+**反例（不要这样做）**：
+- **realtime `push2 details/get` (market hours only)** — 收盘后返 `"details":[]`，冷启 cron 9-15 跑都稳但 15:00 后 cron tick 永远空
+- **historical `push2his details/get?date=YYYYMMDD`** — 公开端点屏蔽，永远返空（"full":1 但 details=[]）
+- **hybrid（1-min kline + realtime per-tick）** — 2 endpoint 2 parser 2 composite key 维护 2x，service 层要 merge / dedup 两路，迁移期复杂度 2x
+
+**何时用 daily / realtime / 1-min**：
+- **daily `fflow/daykline/get`** — daily context 报告（"今天主力净流入 5 亿"），G18.1 daily 路径
+- **realtime `push2 details/get`** — 真正逐笔 buy/sell（fund-flow order 起源方向 + 真实 ticks），市场微观结构分析，留 long-term
+- **1-min kline `push2his kline/get klt=1`** — 颗粒度 + 时段 + 稳定性三方权衡最佳，G22.1 per-fill 默认
+
+**参考**：G22.1.a commit `ad0ec8f` `server/source/akshare/perfill.go:32-67` doc comment 三套 endpoint 对比；G22.1.a 决策记录在 G22 arch v2.1 §9 G22.1 候选行。
+
+## 1-min kline CSV 时间格式 `YYYY-MM-DD HH:MM` 不是 `YYYY-MM-DD`
+
+**陷阱**：eastmoney `kline/get` 返回的 CSV row 第一个字段是日期时间，但 klt=1 (1-min) vs klt=101 (daily) 格式不同：
+- klt=101 (daily) — `2026-07-28` (10 chars)
+- klt=1 (1-min) — `2026-07-28 09:30` (16 chars, 空格分隔)
+
+直接用 `time.Parse("2006-01-02", parts[0])` 解析 1-min 格式 → `parsing time "2026-07-28 09:30" as "2006-01-02": cannot parse "09:30"` 错误，row 全部 skipped 静默丢失。
+
+**alphahunter 影响范围**：G22.1 `parsePerFillRows` 第一次踩到（kline.go `parseKlineDailyRow` 走 klt=101 用 `2006-01-02` layout，perfill.go 必须用 `2006-01-02 15:04` layout）。
+
+**修法**：
+
+```go
+// kline.go:179 — daily kline, 10 chars
+date, err := time.Parse("2006-01-02", parts[0])
+// klt=101 only
+
+// perfill.go:NNN — 1-min kline, 16 chars
+barTime, err := time.ParseInLocation("2006-01-02 15:04", parts[0], time.Local)
+// klt=1 only
+```
+
+**关键细节**：
+- **`time.ParseInLocation` 不是 `time.Parse`** — 1-min kline 解析是本地时间（`09:30` 是 Asia/Shanghai 09:30），`time.Parse` 默认 UTC 解析会偏移 8h，bar 跨日错误
+- **`time.Local` 是 process-local TZ** — 假设 server 跑在 Asia/Shanghai TZ（docker / k8s 部署通常设 `TZ=Asia/Shanghai`）；如要严格跨 TZ 兼容，pass `time.FixedZone("CST", 8*3600)` 显式
+- **klt=5 (5-min) / klt=15 (15-min) / klt=30 / klt=60** 也用 `2006-01-02 15:04` layout（G22.x 未来可加 per-period 切换；当前 G22.1 只 klt=1）
+- **silent skip on parse err** — `continue` 而非返回错误，单行 malformed 不影响整批；G18.0 `parseKlineDailyRow` 同 pattern
+
+**排查路径**：
+1. `FetchPerFill` 返空但 upstream 200 OK + 有 klines → parse 失败 silent skip
+2. 加 `s.log.Debug("perfill: skipped row", zap.String("row", line))` 看 skipped 数
+3. row 第一个字段 16 chars 含空格 → 命中本陷阱
+
+**反例（不要这样做）**：
+```go
+// ❌ 复刻 kline.go 写法，klt=1 时返 "cannot parse 09:30"
+date, err := time.Parse("2006-01-02", parts[0])
+// ❌ 不指定 TZ，server TZ=UTC 时 09:30 解析成 01:30（偏移 8h）
+barTime, err := time.Parse("2006-01-02 15:04", parts[0])
+```
+
+**何时需要关注**：
+- 新 source adapter 解析 eastmoney `kline/get` 任何 klt 都涉及
+- 任何"分钟级"时间字段（不只是 1-min，5/15/30/60-min 同 pattern）
+- 跨 TZ 部署（UTC server + Asia/Shanghai 数据）— 显式 `time.FixedZone`
+
+**参考**：G22.1.a commit `ad0ec8f` `server/source/akshare/perfill.go:165-170` `parsePerFillRows` 时间解析；对比 `server/source/akshare/kline.go:179` `parseKlineDailyRow` daily 写法。
+
+## Composite unique key 跨数据源粒度共存 by trade_time + order_type
+
+**陷阱**：model schema 设计时 composite unique key 决定"哪些 row 在同一表不冲突"。G22.1 之前 large_order 表的 unique key `(ts_code, trade_time, tier)` 假设 trade_time 单一粒度（daily=YYYY-MM-DD midnight）。G22.1 加 1-min kline 写入后，trade_time 变成 YYYY-MM-DD HH:MM 多种粒度。
+
+**alphahunter 的实际选择**：key **不改**，daily row (HH:MM=00:00) 跟 per-fill row (HH:MM=09:30+) 在同一 ts_code + tier 下自然不冲突（同分钟不重复）。`order_type` 字段作数据源 discriminator：
+- daily row: `order_type = "主力"` / `"大单"` / `"中单"` / `"小单"`
+- per-fill row: `order_type = "1min_kline"`
+
+下游消费方（API / panel / housekeeping）按 `order_type` 区分两路 row。
+
+**为什么 unique key 不加 `order_type` 进 key**：
+- 同一 ts_code + trade_time + tier + order_type 不会同时有 2 路（同一来源不会写两次）— 加 order_type 进 unique key 是冗余
+- 加 order_type 进 unique key 会让 G18.1 历史的 daily row 跟 G22.1 per-fill row 用不同 unique key 索引，query plan 退化
+- 复合 key 越短越快 `(ts_code, trade_time, tier)` vs `(ts_code, trade_time, tier, order_type)`
+
+**反例（不要这样做）**：
+- **新表 per_fill_large_order 独立存** — 拆表破坏 panel JOIN / 单 query 看 daily + per-fill；G18.11 panel 一次拿两路 row 比拆表更省
+- **加 order_type 进 unique key** — 索引冗余、query 慢、迁移期 ALTER TABLE 锁表
+- **per-fill row 改写 daily row**（"用 per-fill 覆盖 daily amount"）— 破坏 G18.1 既有数据完整性；hybrid mode 两个并存才对
+
+**何时该拆表 / 改 key**：
+- 同一 (ts_code, trade_time, tier) 真有冲突（多个 per-fill 写同一分钟同 tier）→ 用 sequence ID / 复合 (ts_code, trade_time, tier, side) 拆
+- 数据源 2 路 row 字段差异大（不是 order_type 一字段能区分）→ 拆表
+- query pattern 永远只查 1 路（panel 永远只显示 daily）→ 拆表
+
+**参考**：G22.1.b commit `adc7de6` `server/service/large_order_service_test.go` `TestLargeOrder_SyncPerFill_CoexistsWithDaily` 验证 daily HH:MM=00:00 + per-fill HH:MM=09:35 同 ts_code 共存 2 rows；`server/service/large_order_service.go:46-90` `SyncDaily` + `SyncPerFill` 共用 `upsertOne` 路径，order_type 字段在 row 上自带。
+
+## Source 接口加 1 方法 = 12+ test mock 加 stub
+
+**陷阱**：`source.Source` 接口被 3 个 prod 实现（akshare / tushare / tencent）+ 1 个 source 包自带 mock + 12+ test mock 实现，跨 jobs/api/service/initialize 4 个 package。任何接口方法新增都要更新 12+ mock 让编译通过，漏 1 个 = `*fakeXxxSource does not implement source.Source (missing method Yyy)` 编译错。
+
+**alphahunter G22.1 真实情况**：
+- G22.1.a 加 `FetchPerFill` 接口方法 = 12+ mock 加 stub：
+  - `server/source/source_test.go`（source 包自带 mock）
+  - `server/source/tencent/tencent.go` + `tencent_test.go`
+  - `server/source/tushare/tushare.go` + `tushare_test.go`
+  - 9 个 jobs test mock：`depth_poll_test.go` / `financial_sync_test.go` / `index_list_sync_test.go` / `industry_sync_test.go` / `kline_sync_test.go` / `large_order_poll_test.go` / `quote_push_test.go` / `quote_sync_test.go` / `top_list_sync_test.go` / `zt_pool_sync_test.go`
+  - 2 个跨包 mock：`api/v1/market_test.go` / `service/market_service_test.go`
+
+**alphahunter 的实际选择**：批量加 stub 用一次性 Python 脚本（`/tmp/add_perfill_stubs.py`），跑过去比手改快 10x：
+
+```python
+#!/usr/bin/env python3
+"""Insert FetchPerFill stub after each FetchLargeOrder method in a Go test file."""
+import re
+from pathlib import Path
+files = [...]  # 12 file paths
+PATTERN = re.compile(
+    r"^(func \([^)]+\) FetchLargeOrder\([^)]*\)[^{]*\{)\n((?:.*\n)*?)\}\n",
+    re.MULTILINE,
+)
+for fpath in files:
+    src = Path(fpath).read_text()
+    # Insert (RECV) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) { return nil, source.ErrNotImplemented }
+    # after each FetchLargeOrder
+    ...
+```
+
+**关键细节**：
+- **stub 返 `source.ErrNotImplemented`** — 跟 tushare / tencent prod 实现一致（"this source doesn't support this method"），不会被 caller 误以为真数据
+- **用 regex 找 `func (RECV) FetchLargeOrder(... { ... }` 整段**，插 stub 在 `}` 后，避免破坏方法体（有些 mock 内有 if-else 分支）
+- **re.sub + re.finditer + reverse insert** — 一次 pass 多文件，10x speedup vs 手改
+- **写完跑 `go vet ./...` 验证编译** — 漏 1 个 mock 立刻暴露
+
+**反例（不要这样做）**：
+- **手改 12 个文件** — 10+ 分钟，regex 改 1 次
+- **删 mock 不实现新方法**（`var _ source.Source = (*mockSource)(nil)` 删掉）— 编译错时掩盖问题不暴露
+- **`ErrNotImplemented` 改 `nil, nil`** — 静默返空，caller 无法区分"source 不支持"和"source 暂时无数据"，会反复重试
+
+**何时需要批量 stub 脚本**：
+- 接口新增 1+ 方法 + 跨 ≥5 个 test mock
+- mock stub 内容高度一致（都是 `return nil, ErrNotImplemented`）
+- 写 regex / Python 一次比手改 12 个文件快
+
+**何时手改**：
+- 接口新增 1 方法 + 仅 1-2 个 mock 受影响
+- mock stub 内容不一致（部分有逻辑分支）
+- 临时 dev hack，懒得写脚本
+
+**参考**：G22.1.a 临时脚本 `/tmp/add_perfill_stubs.py`（25 行 Python）批量加 12 个 mock stub；commit `ad0ec8f` 20 files changed 包含 12 mock stub + 3 prod impl + 1 source mock + 2 新文件。

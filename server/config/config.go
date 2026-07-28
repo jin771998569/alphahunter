@@ -262,6 +262,26 @@ type PankouConfig struct {
 
 	// G20.3 cleanup: spread_widening rolling baseline
 	SpreadWindow time.Duration `mapstructure:"spread_window"`
+
+	// G22.1: large_order source selector. Valid values:
+	//   "daily"   — G18.1 fflow/daykline/get (4 rows/code/day,
+	//               order_type ∈ {主力,大单,中单,小单}). G18.5
+	//               default. Daily-aggregated, no minute-level
+	//               insight.
+	//   "perfill" — G22.1 push2his kline/get klt=1 (~240
+	//               rows/code/day, order_type = "1min_kline").
+	//               Minute-level granularity, filter threshold
+	//               50 万. 240x finer than daily.
+	//   "hybrid"  — both paths run, both upsert into the same
+	//               table. Daily rows have HH:MM=00:00; per-fill
+	//               rows have HH:MM=09:30+, so they coexist by
+	//               order_type. Useful for "daily context + live
+	//               detection" until operator picks one.
+	// Empty / unknown / unparseable = "perfill" (G22.8 0-or-
+	// explicit rule: a missing key falls back to the documented
+	// default). Operators opt OUT of daily by setting
+	// "perfill"; opt IN to daily by setting "daily".
+	LargeOrderSource string `mapstructure:"large_order_source"`
 }
 
 // WS block (Phase G13.2). Tunes the WebSocket market-data hub.
