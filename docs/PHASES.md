@@ -1066,6 +1066,19 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G22.9 — legacy worktree 清理（19 个老 / 已合并 worktree 一次性 archive）（✅ branch `g22.9-housekeep-cleanup`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | `git worktree list` 堆 19 个老 worktree（8 个 Python era + 6 个已合并到 main + 5 个 Go era early/superseded），`git branch` 列噪音；operator 开新 phase 时 worktree 命名 + 列表很难扫。G22.9 一次性清完 |
+| 设计 | 19 个 worktree 全部 `git worktree remove --force` + `git branch -D` 删 branch（commit 留在 git reflog，30 天内可恢复）。分类 4 类：**(1) Python era archive** (8) `phase0-scaffold` / `phase1-ingest` / `phase2-market-api` / `phase3-ta-analysis` / `phase4-fundamental` / `phase6-forecast` / `phase7-user-backtest` / `phase9-10-llm-polish`——从未 merge 到 Go main，branch tip 是 Python 时代末 commit；**(2) Go era 已 merge** (6) `g14-scheduler-ui` / `g18.10-11-booklock` / `g18.x-depth-aggregate` / `g18.x-b-depth-profile` / `g22-arch-v21` / `g22.8-housekeep-config`——`git merge-base --is-ancestor <b> main` 确认 merge 状态，commit hash 已在 main history；**(3) Go era 早期 superseded** (2) `g8-frontend-docker` (docker compose 文件后续被 G13.8/13.9.x 整套重写覆盖，.dockerignore 唯一未合入) / `g9-frontend-wiring` (portfolio 文件后续被 G7.3 commit 2074632 整体覆盖)；**(4) Go era 计划未落地** (3) `g13-phases-tail` (PHASES.md G13.2-G13.5 内容已被后续 phase commit 自然带上，单独 commit 无增量) / `g14.3-scheduler-ops-ui` (design doc only，phase 永远没建) / `g15-data-sync-meta` (一次性 SQL 脚本，scripts/db/ 目录从未存在)。AGENTS.md §1 命名约定段从「旧 Python archive + 新 Go」改「统一 `g<N>-<scope>` + 合并后及时清理」3 条要点。ARCHITECTURE.md §9 候选表 G22.9 行从"7 个老 worktree 计划"更新为"已完成 19 个"；§附录 v1.0 Python era 段旧 worktree 列表加 G22.9 已清理注 |
+| 关键 commit | (本 branch) |
+| 关联文件 | `AGENTS.md`（§1 命名约定段重写）+ `docs/ARCHITECTURE.md`（§9 G22.9 行 + §附录 v1.0 旧 worktree 列表）+ `docs/PHASES.md`（本节）|
+| 关键决策 | **`git worktree remove --force` 而非 `mavis-trash` 删目录**——worktree 内容受 git 管控（branch ref + working tree 关联），`git worktree remove` 是 git 原生流程（删 working tree + unregister），用 mavis-trash 反而多一步 `git worktree prune` 收尾。**`git branch -D` 而非 `-d`**——19 个 branch 中 13 个 (Python era + g13-phases-tail + g14.3 + g15 + g8 + g9) 是 unmerged 状态，`-d` 会拒绝；用 `-D` 强制删符合 housekeeping 语义（unmerged 内容的恢复走 git reflog，不是 branch 引用）。**不动 `master` branch**——master 在远端存在 (`refs/heads/master` SHA 9059717)，可能是公开 archive / 个人 mirror，删了影响 owner 自己的远端；只删本地 worktree + branch。**一次性 19 个而非分批**——分批要重开 2-3 个 housekeeping commit + 多次 review，operator 看的噪音更多；1 commit 全清更干净。**AGENTS.md §1 命名约定段重写而非追加**——旧的"Python era / Go era"二分法对新增 worktree 无指导价值，统一 `g<N>-<scope>` + 清理纪律更可执行。**未更新 PHASES.md 主体 phase 列表**——G0.1 ~ G22.8 各节是历史 commit 摘要，housekeeping 不改历史 |
+| 已知遗留 | master branch（远端存在）保留未动；19 个老 branch tip commit 在 git reflog 30 天内可恢复（`git reflog show <branch-name>` 找 SHA + `git checkout -b <branch> <sha>` 重建），超出 reflog 期由 git gc 清理。**AGENTS.md 仍然没有"worktree 删除时机"明文纪律**——只在命名约定段隐含"合并后及时清理"，owner 拍板时再扩成独立小节 |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`

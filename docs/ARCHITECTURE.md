@@ -839,7 +839,7 @@ core.Scheduler 包装 robfig/cron v3
 | **G22.6 — 接口限流**（slowapi-go / 自实现 token bucket） | 无 | 防滥用 + 防 akshare 频次限制 | 限流策略要 owner 拍 |
 | **G22.7 — WebSocket 任务进度**（/ws/job 复用 G14.3 ops UI） | Redis pub/sub（已具备 AH_REDIS） | 回测 + 调度进度可视化 | 鉴权 / 心跳 / 断线重连 |
 | **G22.8 — housekeep 配置化收尾**（PankouConfig 已有，其他 retention 跟进） | G18.9 PankouConfig pattern 已具备 | 统一 retention / dedup window 调参入口 | 单点改动需扩 model + service + cron 3 处 |
-| **G22.9 — phase0~9 legacy worktree 清理** | 无 | 减少 worktree 列表噪音 | 7 个老 worktree 一次性 archive |
+| **G22.9 — legacy worktree 清理**（已完成 G22.9）| 无 | 减少 worktree 列表噪音 | 19 个老 / 已合并 worktree 一次性 archive（8 个 Python era + 11 个 Go era 含 6 个已合并）|
 
 **建议优先级（仅供参考）**：
 1. **G22.1 per-fill source** —— G18.x 已把 daily-aggregated 信号做到极致，per-fill 是下一档精度的必经之路
@@ -918,7 +918,7 @@ v1.0 文档描述的是 Python 3.14 + FastAPI + SQLAlchemy + APScheduler 时代�
 - 主要技术栈（Python 时代）：Python 3.14 / FastAPI / SQLAlchemy 2.0 (async) / Pydantic v2 / alembic / APScheduler / akshare / tushare / loguru / pydantic-settings / httpx / sklearn + PyTorch
 - 当时路线图：Phase 0-10（scaffold → ingest → market-api → ta-analysis → fundamental → forecast → user-backtest → scheduler-lifespan → llm-polish）
 - 当时目录结构：`backend/src/alphahunter/` + `frontend/src/`
-- 旧 worktree：`phase0-scaffold` / `phase1-ingest` / ... / `phase9-10-llm-polish` —— **已 archive**，不要往里加 commit
+- 旧 worktree（G22.9 housekeeping 已清理）：`phase0-scaffold` / `phase1-ingest` / `phase2-market-api` / `phase3-ta-analysis` / `phase4-fundamental` / `phase6-forecast` / `phase7-user-backtest` / `phase9-10-llm-polish` —— 分支已删除，历史 commit 仍在 git reflog / 远端
 - 切换原因：性能 + 部署友好性 + 静态类型安全 → Go 1.22+
 
 > **建议**：v1.0 文档当前在 git 历史中可访问（`git log -- docs/ARCHITECTURE.md`），不必保留单独 archive 文件；如需明确标 history，可在 git tag 上记一笔 `arch-v1-python`。
