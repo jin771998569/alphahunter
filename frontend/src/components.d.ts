@@ -33,6 +33,7 @@ declare module 'vue' {
     ElTabPane: typeof import('element-plus/es')['ElTabPane']
     ElTabs: typeof import('element-plus/es')['ElTabs']
     ElTag: typeof import('element-plus/es')['ElTag']
+    ExtraSignalsAggregateChart: typeof import('./components/ExtraSignalsAggregateChart.vue')['default']
     ImbalancePanel: typeof import('./components/ImbalancePanel.vue')['default']
     KLineChart: typeof import('./components/KLineChart.vue')['default']
     LargeOrderSideFlow: typeof import('./components/LargeOrderSideFlow.vue')['default']
