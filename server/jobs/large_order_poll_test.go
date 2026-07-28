@@ -95,7 +95,7 @@ func largeOrderRow(tsCode string, tradeTime time.Time, tier, side, amount string
 }
 
 func TestLargeOrderPollHot_NilSvcErrors(t *testing.T) {
-	job := LargeOrderPollHot(nil, nil, nil, nil)
+	job := LargeOrderPollHot(nil, nil, nil, nil, PankouPollerTimeouts{})
 	if _, err := job(); err == nil {
 		t.Fatal("expected error when svc nil")
 	}
@@ -105,7 +105,7 @@ func TestLargeOrderPollHot_EmptyHotListSkips(t *testing.T) {
 	db := largeOrderPollTestDB(t)
 	svc := service.NewLargeOrderService(db, zap.NewNop())
 	src := &fakeLargeOrderSource{}
-	job := LargeOrderPollHot(svc, src, db, zap.NewNop())
+	job := LargeOrderPollHot(svc, src, db, zap.NewNop(), PankouPollerTimeouts{})
 	rows, err := job()
 	if err != nil {
 		t.Errorf("empty hot list: %v", err)
@@ -128,7 +128,7 @@ func TestLargeOrderPollHot_InsertsRows(t *testing.T) {
 			},
 		},
 	}
-	job := LargeOrderPollHot(svc, src, db, zap.NewNop())
+	job := LargeOrderPollHot(svc, src, db, zap.NewNop(), PankouPollerTimeouts{})
 	rows, err := job()
 	if err != nil {
 		t.Fatalf("poll: %v", err)
@@ -151,7 +151,7 @@ func TestLargeOrderPollCold_SkipsHotCodes(t *testing.T) {
 			"B.SH": {largeOrderRow("B.SH", date, "5m", "buy", "2000")},
 		},
 	}
-	job := LargeOrderPollCold(svc, src, db, zap.NewNop())
+	job := LargeOrderPollCold(svc, src, db, zap.NewNop(), PankouPollerTimeouts{})
 	if _, err := job(); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -164,5 +164,36 @@ func TestLargeOrderPollCold_SkipsHotCodes(t *testing.T) {
 	db.Model(&model.LargeOrder{}).Where("ts_code = ?", "B.SH").Count(&count)
 	if count != 1 {
 		t.Errorf("B.SH rows = %d, want 1", count)
+	}
+}
+
+// G22.8: same defaulting rule for the large_order poller.
+func TestResolvedLargeOrderTimeouts_Defaults(t *testing.T) {
+	hot, cold, request := resolvedLargeOrderTimeouts(PankouPollerTimeouts{})
+	if hot != defaultLargeOrderHotTimeout {
+		t.Errorf("hot = %s, want %s", hot, defaultLargeOrderHotTimeout)
+	}
+	if cold != defaultLargeOrderColdTimeout {
+		t.Errorf("cold = %s, want %s", cold, defaultLargeOrderColdTimeout)
+	}
+	if request != defaultLargeOrderRequestTimeout {
+		t.Errorf("request = %s, want %s", request, defaultLargeOrderRequestTimeout)
+	}
+}
+
+func TestResolvedLargeOrderTimeouts_Explicit(t *testing.T) {
+	hot, cold, request := resolvedLargeOrderTimeouts(PankouPollerTimeouts{
+		LargeOrderHotTimeout:     90_000_000_000,
+		LargeOrderColdTimeout:    60 * 60_000_000_000,
+		LargeOrderRequestTimeout: 10_000_000_000,
+	})
+	if hot.Seconds() != 90 {
+		t.Errorf("hot = %s, want 90s", hot)
+	}
+	if cold.Minutes() != 60 {
+		t.Errorf("cold = %s, want 60m", cold)
+	}
+	if request.Seconds() != 10 {
+		t.Errorf("request = %s, want 10s", request)
 	}
 }

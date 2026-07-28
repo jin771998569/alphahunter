@@ -39,7 +39,7 @@ func bookLockTestDB(t *testing.T) *gorm.DB {
 
 func newBookLockSvc(t *testing.T, db *gorm.DB) *BookLockSignalService {
 	t.Helper()
-	return NewBookLockSignalService(db, zap.NewNop())
+	return NewBookLockSignalService(db, zap.NewNop(), PankouSignalConfig{})
 }
 
 // TestBookLock_CrossedBook verifies that bid > ask
@@ -50,7 +50,7 @@ func TestBookLock_CrossedBook(t *testing.T) {
 	now := time.Now()
 	svc := newBookLockSvc(t, db)
 	res, err := svc.DetectAndWrite(context.Background(), "X.SH",
-		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00), now, 30)
+		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00), now)
 	if err != nil {
 		t.Fatalf("DetectAndWrite: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestBookLock_LockedBook(t *testing.T) {
 	now := time.Now()
 	svc := newBookLockSvc(t, db)
 	res, err := svc.DetectAndWrite(context.Background(), "X.SH",
-		decimal.NewFromFloat(100.00), decimal.NewFromFloat(100.00), now, 30)
+		decimal.NewFromFloat(100.00), decimal.NewFromFloat(100.00), now)
 	if err != nil {
 		t.Fatalf("DetectAndWrite: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestBookLock_NormalBook(t *testing.T) {
 	now := time.Now()
 	svc := newBookLockSvc(t, db)
 	res, err := svc.DetectAndWrite(context.Background(), "X.SH",
-		decimal.NewFromFloat(99.95), decimal.NewFromFloat(100.00), now, 30)
+		decimal.NewFromFloat(99.95), decimal.NewFromFloat(100.00), now)
 	if err != nil {
 		t.Fatalf("DetectAndWrite: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestBookLock_FeedGlitch(t *testing.T) {
 			now := time.Now()
 			svc := newBookLockSvc(t, db)
 			res, err := svc.DetectAndWrite(context.Background(), "X.SH",
-				c.bid, c.ask, now, 30)
+				c.bid, c.ask, now)
 			if err != nil {
 				t.Fatalf("DetectAndWrite: %v", err)
 			}
@@ -161,7 +161,7 @@ func TestBookLock_Dedup(t *testing.T) {
 	now := time.Now()
 	svc := newBookLockSvc(t, db)
 	res1, err := svc.DetectAndWrite(context.Background(), "X.SH",
-		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00), now, 30)
+		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00), now)
 	if err != nil {
 		t.Fatalf("DetectAndWrite1: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestBookLock_Dedup(t *testing.T) {
 	// 5s later — well within 30s window
 	res2, err := svc.DetectAndWrite(context.Background(), "X.SH",
 		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00),
-		now.Add(5*time.Second), 30)
+		now.Add(5*time.Second))
 	if err != nil {
 		t.Fatalf("DetectAndWrite2: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestBookLock_DedupRespectsWindow(t *testing.T) {
 	now := time.Now()
 	svc := newBookLockSvc(t, db)
 	res1, err := svc.DetectAndWrite(context.Background(), "X.SH",
-		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00), now, 30)
+		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00), now)
 	if err != nil {
 		t.Fatalf("DetectAndWrite1: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestBookLock_DedupRespectsWindow(t *testing.T) {
 	// 31s later — outside 30s window
 	res2, err := svc.DetectAndWrite(context.Background(), "X.SH",
 		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00),
-		now.Add(31*time.Second), 30)
+		now.Add(31*time.Second))
 	if err != nil {
 		t.Fatalf("DetectAndWrite2: %v", err)
 	}
@@ -225,10 +225,15 @@ func TestBookLock_NoDedupWhenZero(t *testing.T) {
 	db := bookLockTestDB(t)
 	now := time.Now()
 	svc := newBookLockSvc(t, db)
+	// G22.8: disable the per-tick dedup for this test by
+	// setting svc.dedupSeconds = 0 (sister to the const
+	// dedupSeconds=0 path that used to live in the test
+	// signature). 3 calls 1s apart should all write.
+	svc.dedupSeconds = 0
 	for i := 0; i < 3; i++ {
 		res, err := svc.DetectAndWrite(context.Background(), "X.SH",
 			decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00),
-			now.Add(time.Duration(i)*time.Second), 0)
+			now.Add(time.Duration(i)*time.Second))
 		if err != nil {
 			t.Fatalf("DetectAndWrite[%d]: %v", i, err)
 		}
@@ -249,11 +254,16 @@ func TestBookLock_GetByCode(t *testing.T) {
 	db := bookLockTestDB(t)
 	now := time.Now()
 	svc := newBookLockSvc(t, db)
-	// Insert 3 rows over 2 minutes (no dedup — dedupSeconds=0)
+	// G22.8: disable the per-tick dedup for this test by
+	// setting svc.dedupSeconds = 0. 3 calls 30s apart
+	// should all write (the calls are 60s apart in
+	// total — outside the 30s dedup window).
+	svc.dedupSeconds = 0
+	// Insert 3 rows over 2 minutes (no dedup)
 	for i := 0; i < 3; i++ {
 		_, err := svc.DetectAndWrite(context.Background(), "X.SH",
 			decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00),
-			now.Add(time.Duration(i)*30*time.Second), 0)
+			now.Add(time.Duration(i)*30*time.Second))
 		if err != nil {
 			t.Fatalf("DetectAndWrite[%d]: %v", i, err)
 		}
@@ -284,13 +294,13 @@ func TestBookLock_GetByCodeFiltered(t *testing.T) {
 	// 1 row old (10min ago) and 1 row new (now)
 	_, err := svc.DetectAndWrite(context.Background(), "X.SH",
 		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00),
-		now.Add(-10*time.Minute), 0)
+		now.Add(-10*time.Minute))
 	if err != nil {
 		t.Fatalf("seed old: %v", err)
 	}
 	_, err = svc.DetectAndWrite(context.Background(), "X.SH",
 		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00),
-		now, 0)
+		now)
 	if err != nil {
 		t.Fatalf("seed new: %v", err)
 	}
@@ -324,7 +334,7 @@ func TestBookLock_EmptyTsCode(t *testing.T) {
 	svc := newBookLockSvc(t, db)
 	_, err := svc.DetectAndWrite(context.Background(), "",
 		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00),
-		time.Now(), 30)
+		time.Now())
 	if err == nil {
 		t.Error("expected error for empty ts_code")
 	}
@@ -334,10 +344,10 @@ func TestBookLock_EmptyTsCode(t *testing.T) {
 // nil log should not panic, service uses a nop logger.
 func TestBookLock_NilLogger(t *testing.T) {
 	db := bookLockTestDB(t)
-	svc := NewBookLockSignalService(db, nil)
+	svc := NewBookLockSignalService(db, nil, PankouSignalConfig{})
 	res, err := svc.DetectAndWrite(context.Background(), "X.SH",
 		decimal.NewFromFloat(100.05), decimal.NewFromFloat(100.00),
-		time.Now(), 30)
+		time.Now())
 	if err != nil {
 		t.Fatalf("DetectAndWrite: %v", err)
 	}

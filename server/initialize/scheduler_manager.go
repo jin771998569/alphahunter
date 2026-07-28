@@ -57,6 +57,18 @@ func InitSchedulerConfigService(
 		NotifyMgr:   notifyMgr,
 		ForecastSvc: forecastSvc,
 		ChipSvc:     chipSvc,
+		// G22.8: same PollerTimeouts wiring as
+		// initialize/scheduler.go — the admin UI's
+		// re-registration path needs the operator
+		// overrides too.
+		PollerTimeouts: jobs.PankouPollerTimeouts{
+			DepthHotTimeout:          global.AH_CONFIG.PankouConfig.DepthHotTimeout,
+			DepthColdTimeout:         global.AH_CONFIG.PankouConfig.DepthColdTimeout,
+			DepthRequestTimeout:      global.AH_CONFIG.PankouConfig.DepthRequestTimeout,
+			LargeOrderHotTimeout:     global.AH_CONFIG.PankouConfig.LargeOrderHotTimeout,
+			LargeOrderColdTimeout:    global.AH_CONFIG.PankouConfig.LargeOrderColdTimeout,
+			LargeOrderRequestTimeout: global.AH_CONFIG.PankouConfig.LargeOrderRequestTimeout,
+		},
 	}
 
 	// Build the same distributed lock the live cron uses so the

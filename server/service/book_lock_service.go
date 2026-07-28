@@ -38,22 +38,34 @@ import (
 type BookLockSignalService struct {
 	db  *gorm.DB
 	log *zap.Logger
+	// dedupSeconds is the lookback window for the
+	// "skip if a recent row exists" check. G22.8: was
+	// the ImbalanceDedupSeconds const shared with
+	// OrderBookImbalanceService; now a per-service
+	// field sourced from pankou_config.dedup_seconds.
+	// Imbalance + book_lock share the same config
+	// value (same per-tick dedup semantics).
+	dedupSeconds int
 }
 
-func NewBookLockSignalService(db *gorm.DB, log *zap.Logger) *BookLockSignalService {
+func NewBookLockSignalService(db *gorm.DB, log *zap.Logger, cfg PankouSignalConfig) *BookLockSignalService {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &BookLockSignalService{db: db, log: log}
+	dedup := cfg.DedupSeconds
+	if dedup <= 0 {
+		dedup = ImbalanceDedupSeconds
+	}
+	return &BookLockSignalService{db: db, log: log, dedupSeconds: dedup}
 }
 
 // Lock detection result returned to the caller (spread.Compute).
-// - Action "inserted": a new book_lock row was written
-// - Action "deduped": a recent row exists within the
-//   dedup window, skipped to avoid spam
-// - Action "below_threshold": no book lock detected
-//   (bid < ask), no row written
-// - Action "no_data": bid/ask unavailable for this code
+//   - Action "inserted": a new book_lock row was written
+//   - Action "deduped": a recent row exists within the
+//     dedup window, skipped to avoid spam
+//   - Action "below_threshold": no book lock detected
+//     (bid < ask), no row written
+//   - Action "no_data": bid/ask unavailable for this code
 type BookLockResult struct {
 	Action   string
 	SignalID uint64
@@ -66,10 +78,13 @@ type BookLockResult struct {
 // spread.Compute which already fetched the L1 bid/ask —
 // the caller passes the values rather than re-querying.
 //
-// dedupSeconds: 0 = no dedup (write every call). Otherwise
-// skip if a row with the same ts_code exists in the last
-// N seconds (matches the G18.10a ImbalanceDedupSeconds
-// pattern; same 30s default).
+// G22.8: dedupSeconds was a caller-supplied parameter,
+// now sourced from the per-service field (s.dedupSeconds,
+// built from pankou_config.dedup_seconds). Matches
+// OrderBookImbalanceService.Compute which uses the same
+// field for the same per-tick dedup semantic. The
+// 30s default (G18.10a ImbalanceDedupSeconds const) is
+// still used when config is zero.
 //
 // Returns the LockType that was written (crossed / locked
 // / unknown) in LockResult.LockType, or empty string if
@@ -79,7 +94,6 @@ func (s *BookLockSignalService) DetectAndWrite(
 	tsCode string,
 	bid, ask decimal.Decimal,
 	signalTime time.Time,
-	dedupSeconds int,
 ) (BookLockResult, error) {
 	if tsCode == "" {
 		return BookLockResult{}, ErrBadRequest
@@ -105,15 +119,17 @@ func (s *BookLockSignalService) DetectAndWrite(
 		lockType = model.BookLockTypeCrossed
 	}
 
-	// Dedup: skip if a recent row exists. Same pattern as
-	// G18.10a ImbalanceDedupSeconds. Looking back 30s
+	// Dedup: skip if a recent row exists. Uses
+	// s.dedupSeconds (G22.8: was ImbalanceDedupSeconds
+	// const + caller-supplied parameter; now the
+	// per-service field). Looking back 30s by default
 	// means we write at most 1 row per 30s for the same
 	// (ts_code, lock_type) state — matches the
 	// 10s hot-tier tick cadence (~3 ticks before re-fire).
-	if dedupSeconds > 0 {
+	if s.dedupSeconds > 0 {
 		var count int64
 		err := s.db.WithContext(ctx).Model(&model.BookLockSignal{}).
-			Where("ts_code = ? AND signal_time >= ?", tsCode, signalTime.Add(-time.Duration(dedupSeconds)*time.Second)).
+			Where("ts_code = ? AND signal_time >= ?", tsCode, signalTime.Add(-time.Duration(s.dedupSeconds)*time.Second)).
 			Count(&count).Error
 		if err != nil {
 			return BookLockResult{}, Wrap(fmt.Sprintf("book_lock.dedup: %v", err), ErrInternal)
@@ -121,7 +137,7 @@ func (s *BookLockSignalService) DetectAndWrite(
 		if count > 0 {
 			return BookLockResult{
 				Action: "deduped",
-				Note:   fmt.Sprintf("%s within last %ds", lockType, dedupSeconds),
+				Note:   fmt.Sprintf("%s within last %ds", lockType, s.dedupSeconds),
 			}, nil
 		}
 	}

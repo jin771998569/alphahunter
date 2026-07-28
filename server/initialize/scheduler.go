@@ -70,12 +70,25 @@ func InitScheduler(
 	// Phase G14.1: seed DB from yaml if empty, then register
 	// every DB row with the live cron. After this point the
 	// admin UI drives the table directly.
+	// G22.8: populate PollerTimeouts from pankou_config so
+	// operator tuning (depth_*/large_order_* timeouts) reaches
+	// the 4 poller closures. 0 fields fall back to the
+	// G18.5 hardcoded defaults via resolvedDepthTimeouts /
+	// resolvedLargeOrderTimeouts.
 	deps := jobs.DispatchDeps{
 		Mgr:         mgr,
 		DB:          db,
 		AnalysisSvc: analysisSvc,
 		NotifyMgr:   notifyMgr,
 		ForecastSvc: forecastSvc,
+		PollerTimeouts: jobs.PankouPollerTimeouts{
+			DepthHotTimeout:          global.AH_CONFIG.PankouConfig.DepthHotTimeout,
+			DepthColdTimeout:         global.AH_CONFIG.PankouConfig.DepthColdTimeout,
+			DepthRequestTimeout:      global.AH_CONFIG.PankouConfig.DepthRequestTimeout,
+			LargeOrderHotTimeout:     global.AH_CONFIG.PankouConfig.LargeOrderHotTimeout,
+			LargeOrderColdTimeout:    global.AH_CONFIG.PankouConfig.LargeOrderColdTimeout,
+			LargeOrderRequestTimeout: global.AH_CONFIG.PankouConfig.LargeOrderRequestTimeout,
+		},
 	}
 
 	if err := seedSchedulerJobs(db, cfg.Jobs, loc); err != nil {

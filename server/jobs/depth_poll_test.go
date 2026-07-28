@@ -106,7 +106,7 @@ func depthRow(tsCode string, snapshotTime time.Time, side string, level int, pri
 }
 
 func TestDepthPollHot_NilSvcErrors(t *testing.T) {
-	job := DepthPollHot(nil, nil, nil, nil, nil)
+	job := DepthPollHot(nil, nil, nil, nil, nil, PankouPollerTimeouts{})
 	if _, err := job(); err == nil {
 		t.Fatal("expected error when svc nil")
 	}
@@ -116,7 +116,7 @@ func TestDepthPollHot_EmptyHotListSkips(t *testing.T) {
 	db := depthPollTestDB(t)
 	svc := service.NewDepthService(db, nil)
 	src := &fakeDepthSource{}
-	job := DepthPollHot(svc, nil, src, db, zap.NewNop())
+	job := DepthPollHot(svc, nil, src, db, zap.NewNop(), PankouPollerTimeouts{})
 	rows, err := job()
 	if err != nil {
 		t.Fatalf("hot list empty: %v", err)
@@ -152,7 +152,7 @@ func TestDepthPollHot_InsertsAndComputesSignals(t *testing.T) {
 		t.Fatalf("pre-insert: %v", err)
 	}
 
-	job := DepthPollHot(depthSvc, cancelSvc, src, db, zap.NewNop())
+	job := DepthPollHot(depthSvc, cancelSvc, src, db, zap.NewNop(), PankouPollerTimeouts{})
 	if _, err := job(); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestDepthPollHot_SkipsErrNoData(t *testing.T) {
 	src := &fakeDepthSource{errByCode: map[string]error{
 		"600519.SH": source.ErrNoData,
 	}}
-	job := DepthPollHot(svc, nil, src, db, zap.NewNop())
+	job := DepthPollHot(svc, nil, src, db, zap.NewNop(), PankouPollerTimeouts{})
 	rows, err := job()
 	if err != nil {
 		t.Errorf("ErrNoData should be silent, got err: %v", err)
@@ -209,7 +209,7 @@ func TestDepthPollCold_SkipsHotCodes(t *testing.T) {
 	// to the watchlist via a second user.
 	seedWatchlist(t, db, 2, "600519.SH")
 
-	job := DepthPollCold(depthSvc, src, db, zap.NewNop())
+	job := DepthPollCold(depthSvc, src, db, zap.NewNop(), PankouPollerTimeouts{})
 	if _, err := job(); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestDepthPollCold_NoActiveCodesSkips(t *testing.T) {
 	// No stocks seeded.
 	svc := service.NewDepthService(db, zap.NewNop())
 	src := &fakeDepthSource{}
-	job := DepthPollCold(svc, src, db, zap.NewNop())
+	job := DepthPollCold(svc, src, db, zap.NewNop(), PankouPollerTimeouts{})
 	rows, err := job()
 	if err != nil {
 		t.Errorf("no active codes: %v", err)
@@ -351,5 +351,56 @@ func TestActiveCodes_ExcludesHotSet(t *testing.T) {
 	}
 	if len(codes) != 2 {
 		t.Errorf("codes = %v, want 2 (A.SH + C.SH, B.SH excluded)", codes)
+	}
+}
+
+// G22.8: PankouPollerTimeouts defaulting helpers. Verify
+// 0-or-explicit rule: a zero field on the operator's
+// config falls back to the G18.5 hardcoded default, an
+// explicit non-zero value passes through.
+func TestResolvedDepthTimeouts_Defaults(t *testing.T) {
+	hot, cold, request := resolvedDepthTimeouts(PankouPollerTimeouts{})
+	if hot != defaultDepthHotTimeout {
+		t.Errorf("hot = %s, want %s", hot, defaultDepthHotTimeout)
+	}
+	if cold != defaultDepthColdTimeout {
+		t.Errorf("cold = %s, want %s", cold, defaultDepthColdTimeout)
+	}
+	if request != defaultDepthRequestTimeout {
+		t.Errorf("request = %s, want %s", request, defaultDepthRequestTimeout)
+	}
+}
+
+func TestResolvedDepthTimeouts_Explicit(t *testing.T) {
+	hot, cold, request := resolvedDepthTimeouts(PankouPollerTimeouts{
+		DepthHotTimeout:     120_000_000_000, // 120s
+		DepthColdTimeout:    60 * 60_000_000_000, // 60m
+		DepthRequestTimeout: 10_000_000_000,   // 10s
+	})
+	if hot.Seconds() != 120 {
+		t.Errorf("hot = %s, want 120s", hot)
+	}
+	if cold.Minutes() != 60 {
+		t.Errorf("cold = %s, want 60m", cold)
+	}
+	if request.Seconds() != 10 {
+		t.Errorf("request = %s, want 10s", request)
+	}
+}
+
+func TestResolvedDepthTimeouts_PartialOverride(t *testing.T) {
+	// Operator only sets hot timeout; cold + request
+	// stay at 0 → fall back to defaults.
+	hot, cold, request := resolvedDepthTimeouts(PankouPollerTimeouts{
+		DepthHotTimeout: 45_000_000_000, // 45s
+	})
+	if hot.Seconds() != 45 {
+		t.Errorf("hot = %s, want 45s (operator override)", hot)
+	}
+	if cold != defaultDepthColdTimeout {
+		t.Errorf("cold = %s, want %s (default)", cold, defaultDepthColdTimeout)
+	}
+	if request != defaultDepthRequestTimeout {
+		t.Errorf("request = %s, want %s (default)", request, defaultDepthRequestTimeout)
 	}
 }

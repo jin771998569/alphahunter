@@ -2273,3 +2273,165 @@ func (s *DepthService) aggregateWithNow(ctx, tsCode, b, w, now time.Time) {
 - 2 chart 的 period state 开始分化（depth 想 1m，extra signals 想 5m）— 拆 panel + 拆 radio
 
 **参考**：G18.x.b 提交 `459dae8` `frontend/src/views/StockDetailView.vue:798-874` panel-body 顶部 `.extra-charts-grid` 2 chart layout + `reloadDepthAggregate` 函数 + watch period 触发 3 reload；G18.10/11c 提交 `d2bcae1` `frontend/src/views/StockDetailView.vue:798-812` 既有 `ExtraSignalsAggregateChart` 位置（迁移前是 1 chart 单 top，迁移后变 2 chart 左 depth 右 extra）。
+
+## Viper mapstructure DecodeHook 必须显式支持 shopspring/decimal.Decimal
+
+**陷阱**：viper 默认 DecodeHook 不认 `decimal.Decimal` 类型，yaml 里写 `imbalance_threshold: "0.7"`（decimal 必须 string 不能裸 float 否则 yaml 精度爆炸），`v.Unmarshal(&cfg)` 直接 panic：
+```
+unmarshal config failed: 1 error(s) decoding:
+* cannot decode 'string' into struct field PankouConfig.imbalance_threshold of type decimal.Decimal
+```
+or
+```
+expected a map or struct, got 'string'
+```
+
+**触发条件**：
+- 任何 `config.go` struct 含 `decimal.Decimal` 字段（mapstructure tag 标了 yaml key）
+- `v.Unmarshal(&global.AH_CONFIG)` 不带 DecodeHook 注入
+- G22.8 之前 PankouRetention 等 struct 全是 `time.Duration` / `int` / `bool` / `string` —— 不会踩
+
+**alphahunter 影响范围**：G22.8 起的 `PankouConfig.ImbalanceThreshold` / `PankouConfig.SpreadWideningRatio` 是首个 decimal 字段，后续 G22+ 任何 model 想加 money/pct 字段 config-driven 都会撞。
+
+**修法**（`server/initialize/config.go`）：
+
+```go
+import "github.com/go-viper/mapstructure/v2"
+import "github.com/shopspring/decimal"
+
+decimalHook := func(from, to reflect.Type, data any) (any, error) {
+    if to != reflect.TypeOf(decimal.Decimal{}) {
+        return data, nil
+    }
+    s, ok := data.(string)
+    if !ok {
+        return data, fmt.Errorf("decimal hook: expected string, got %T", data)
+    }
+    return decimal.NewFromString(s)
+}
+decOpt := func(d *mapstructure.DecoderConfig) {
+    d.DecodeHook = mapstructure.ComposeDecodeHookFunc(
+        d.DecodeHook,  // 保留 viper 默认 hook (time.Duration / string-to-int 等)
+        decimalHook,
+    )
+}
+if err := v.Unmarshal(&global.AH_CONFIG, decOpt); err != nil { ... }
+```
+
+**关键细节**：
+- **`mapstructure.ComposeDecodeHookFunc` 不要用 `d.DecodeHook = decimalHook`** —— 会覆盖 viper 默认 hook（`time.Duration` 跟 string-to-int 都是默认 hook 处理的，丢了就 spread_window / depth_hot_timeout 等 `time.Duration` 字段全部报错）
+- **用 `go-viper/mapstructure/v2`（不是 `mitchellh/mapstructure`）** —— viper 1.21 默认 import v2，混 v1 / v2 编译错
+- **decimal 字段 yaml 写 string `"0.7"` 不能写 float `0.7`** —— yaml 1.1 把 `0.7` 解析成 float64，decimal.NewFromString 期望 string；且 float 精度丢（`0.7` 实际是 `0.69999999999999996`）
+
+**排查路径**：
+1. 启动 panic "cannot decode 'string' into" → 命中本陷阱
+2. `v.Unmarshal` 不带 `decOpt` → 缺少 hook 注入
+3. 写 `d.DecodeHook = decimalHook`（不 Compose）→ 丢默认 hook，其他字段连环报错
+
+**参考**：G22.8 branch `g22.8-housekeep-config` `server/initialize/config.go:78-101` decimal hook 注入 + `server/config/config.go:247-265` PankouConfig 10 字段 + `server/config/config_test.go` 3 case（defaults/explicit/partial）。
+
+## PankouConfig 0-or-explicit rule — 9 字段跨 4 service/job 一致应用
+
+**陷阱**：G20.3 cleanup 给 `PankouConfig.SpreadWindow` 立了"0 = G18.5 default / 非零 = override"规则，但 G22.8 一次性扩 9 字段时容易在 service 跟 job 各自单独实现"0 fallback"逻辑，散落在多个 if 分支里。
+
+**alphahunter 的实际选择**（G22.8）：**helper 集中 + closure 入口 resolve 一次**：
+- `jobs/resolvedDepthTimeouts(cfg) (hot, cold, request time.Duration)` —— 3 field 0 → G18.5 const
+- `jobs/resolvedLargeOrderTimeouts(cfg) (hot, cold, request time.Duration)` —— 3 field 0 → G18.5 const
+- `service.NewOrderBookImbalanceService` / `NewSpreadSignalService` / `NewBookLockSignalService` —— constructor 内部 resolve cfg field
+
+调用 pattern：
+```go
+func DepthPollHot(svc, cancelSvc, src, db, log, timeouts PankouPollerTimeouts) func() (int, error) {
+    hotTimeout, _, reqTimeout := resolvedDepthTimeouts(timeouts)  // ← 入口 resolve 一次
+    return func() (int, error) {
+        ctx, cancel := context.WithTimeout(context.Background(), hotTimeout)
+        // ... closure 内 hotTimeout 已经是 effective value，0 不会是 0
+    }
+}
+```
+
+**关键细节**：
+- **`IsZero()` 不是 `== nil`** —— `decimal.Decimal` 的零值是 `"0"`（不是 nil），`cfg.ImbalanceThreshold.IsZero()` 是正确判断；`cfg.SpreadWideningRatio.IsZero()` 同理
+- **int 字段用 `<= 0`** —— `cfg.DedupSeconds` 是 int，operator 写 -1 也 fallback 到 const（防御负数）
+- **`time.Duration` 字段用 `== 0`** —— `time.Duration` 是 `int64` 别名，0 等同 `0*time.Nanosecond`；`0 == time.Duration(0)` 是 `true`；直接判等
+- **不要在 closure 内部反复判 0** —— `resolvedDepthTimeouts` 在 closure factory 调用一次，结果传给 inner func；hot path 一次 ctx.WithTimeout 0 fallback 不可能发生
+
+**反例（不要这样做）**：
+```go
+// ❌ 散落 if fallback
+func (s *Service) Compute(...) {
+    if s.imbalanceThreshold.IsZero() {
+        s.imbalanceThreshold, _ = decimal.NewFromString(ImbalanceThreshold)
+    }
+    // 每个 use site 都写一遍，operator override 改完 service 跟 const 不一致
+}
+
+// ❌ closure 内部重复判 0
+return func() (int, error) {
+    hot := timeouts.DepthHotTimeout
+    if hot == 0 { hot = defaultDepthHotTimeout }
+    ctx, cancel := context.WithTimeout(..., hot)
+    // ... hot 在 hot path 每次调用都判
+}
+```
+
+**何时不需要 helper**：
+- 字段数量 1（直接 inline 判 0 + fallback）
+- 字段在 caller 已知非零（operator 必须显式传，无 default 路径）
+- struct 没用上 G18.5 const 作 fallback
+
+**何时需要 helper**：
+- 同 struct 多个 0-or-explicit field（3+ 个，如 PankouPollerTimeouts 6 个）
+- field 跨多个 closure / service 共享（DepthPollHot + DepthPollCold + LargeOrderPollHot + LargeOrderPollCold 都拉同一 struct）
+- 0 路径有 const 默认值（不是空跑 / 不是 panic）
+
+**参考**：G22.8 branch `g22.8-housekeep-config` `server/jobs/depth_poll.go:60-93` `resolvedDepthTimeouts` + `resolvedLargeOrderTimeouts` helpers + 6 default const；`server/service/extra_signals_service.go:122-144` `NewOrderBookImbalanceService` 入口 resolve pattern。
+
+## DispatchDeps 多 init site 同步：operator config 改一处全 site 生效
+
+**陷阱**：G22.8 给 `jobs.DispatchDeps` 加 `PollerTimeouts PankouPollerTimeouts` 字段，operator 在 config.yaml 改了 `depth_hot_timeout: 120s`，期望 live cron 跟 admin UI re-registration 都用新值。但 `DispatchDeps` 在两处构造：
+- `initialize/scheduler.go:73` —— live cron 启动时
+- `initialize/scheduler_manager.go:53` —— admin UI resolver
+
+**任一处漏 populate PollerTimeouts** → 一个走 config override、一个走 zero-value G18.5 default，operator 切 config 后行为不一致（admin UI re-registration 用 default，live cron 第一次启动用 override；或反之）。
+
+**alphahunter 的实际选择**：两处 init site 都从 `global.AH_CONFIG.PankouConfig` 拉同一组 6 字段填充，注释明确"same wiring as initialize/scheduler.go"，避免单边改：
+```go
+// initialize/scheduler.go (live cron)
+deps := jobs.DispatchDeps{
+    Mgr: mgr, DB: db, ...
+    PollerTimeouts: jobs.PankouPollerTimeouts{
+        DepthHotTimeout:          global.AH_CONFIG.PankouConfig.DepthHotTimeout,
+        DepthColdTimeout:         global.AH_CONFIG.PankouConfig.DepthColdTimeout,
+        // ... 6 字段
+    },
+}
+
+// initialize/scheduler_manager.go (admin UI resolver) — 同 pattern + 注释 "same wiring as initialize/scheduler.go"
+```
+
+**关键细节**：
+- **不要写 `populatePollerTimeouts(&deps)` helper** —— helper 藏 6 字段映射，code review 看不出"两处 init site 同步"；inline 6 字段映射看着重复但暴露所有耦合点
+- **init site 加新字段时，cross-check 两处都加** —— grep `jobs.DispatchDeps{` 找所有 init site，每个都 review
+- **Test 覆盖两个 init site** —— `TestScheduler_BuildJobFuncRecognizesG4Jobs` 这种 indirect test 只过 live cron；admin UI resolver 没 direct test，新字段加进来需要手动 verify
+
+**反例（不要这样做）**：
+```go
+// ❌ 单边改：live cron 用 config，admin UI resolver 漏 PollerTimeouts
+// initialize/scheduler.go
+deps := jobs.DispatchDeps{ ..., PollerTimeouts: jobs.PankouPollerTimeouts{...} }
+// initialize/scheduler_manager.go ← 漏！
+deps := jobs.DispatchDeps{ ..., /* PollerTimeouts 缺省 zero-value */ }
+// 结果：operator 改 depth_hot_timeout: 120s, live cron 走 120s, admin UI re-registration 走 90s default
+```
+
+**何时需要双 site 同步**：
+- `jobs.DispatchDeps` / 类似 deps struct 跨多个 init site 构造
+- 任何 config-driven field 加进 deps struct（spread_window / poller_timeouts / lock_ttl 等）
+- admin UI re-registration 路径有独立 resolver（vs 只用 live cron 一次注册）
+
+**何时不需要**：
+- deps struct 只在一个 init site 构造（live cron only，admin UI 走 DB 直接读）
+- config 改完需要 server restart 才生效（viper WatchConfig 没启用），单点就够
+
+**参考**：G22.8 branch `g22.8-housekeep-config` `server/initialize/scheduler.go:73-95` live cron 填充 + `server/initialize/scheduler_manager.go:53-72` admin UI resolver 同步填充 + `server/jobs/dispatch.go:23-39` DispatchDeps struct 新 field。
