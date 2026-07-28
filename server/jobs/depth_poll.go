@@ -16,23 +16,81 @@ import (
 	"alphahunter/source"
 )
 
-// depthPollHotTimeout caps a single hot-tier tick. 100 codes ×
-// 1-2 HTTP calls each at ~500ms → ~50-100s worst case. We give
-// it 90s so a slow upstream doesn't bleed into the next tick.
-const depthPollHotTimeout = 90 * time.Second
+// PankouPollerTimeouts is the timeout-relevant subset of
+// alphahunter.config.PankouConfig. Lifted to a sub-struct
+// mirroring service.PankouSignalConfig but for the job
+// layer (the 6 poller timeouts). Sourced from
+// `pankou_config.depth_*` and `pankou_config.large_order_*`
+// in config.yaml. 0 = use the G18.5 hardcoded default.
+//
+// G22.8: jobs/depth_poll.go + jobs/large_order_poll.go both
+// take this struct (rather than reading global.AH_CONFIG
+// inside the closure) so the test suite can wire a
+// zero-or-explicit config without booting the global
+// config layer. main.go builds it once at startup and
+// passes to all 4 cron closures.
+type PankouPollerTimeouts struct {
+	DepthHotTimeout     time.Duration
+	DepthColdTimeout    time.Duration
+	DepthRequestTimeout time.Duration
 
-// depthPollColdTimeout caps a single cold-tier tick. 5400 codes
-// × 1 call at 200ms ≈ 18 minutes worst case. We give it 30
-// minutes so the cron can overlap (the next tick won't be
-// started by cron until the previous one finishes; the lock
-// pattern is a no-op here since depth_poll_cold and
-// depth_poll_hot are separate jobs with separate locks).
-const depthPollColdTimeout = 30 * time.Minute
+	LargeOrderHotTimeout     time.Duration
+	LargeOrderColdTimeout    time.Duration
+	LargeOrderRequestTimeout time.Duration
+}
 
-// depthPollRequestTimeout caps each individual source.FetchDepth
-// call. Short enough that a single hung upstream doesn't stall
-// the whole tick.
-const depthPollRequestTimeout = 5 * time.Second
+// Defaults: applied when the operator leaves the
+// corresponding config field at 0 (zero-or-explicit rule).
+// These match the G18.5 hardcoded values; the constants
+// below are the single source of truth.
+const (
+	defaultDepthHotTimeout     = 90 * time.Second
+	defaultDepthColdTimeout    = 30 * time.Minute
+	defaultDepthRequestTimeout = 5 * time.Second
+
+	defaultLargeOrderHotTimeout     = 60 * time.Second
+	defaultLargeOrderColdTimeout    = 30 * time.Minute
+	defaultLargeOrderRequestTimeout = 5 * time.Second
+)
+
+// resolvedDepthTimeouts returns the effective per-tick + per-
+// request timeouts for the depth poller, applying the
+// G18.5 hardcoded defaults for any field the operator
+// left at 0. 0 stays 0 (we use the defaults).
+func resolvedDepthTimeouts(cfg PankouPollerTimeouts) (hot, cold, request time.Duration) {
+	hot = cfg.DepthHotTimeout
+	if hot == 0 {
+		hot = defaultDepthHotTimeout
+	}
+	cold = cfg.DepthColdTimeout
+	if cold == 0 {
+		cold = defaultDepthColdTimeout
+	}
+	request = cfg.DepthRequestTimeout
+	if request == 0 {
+		request = defaultDepthRequestTimeout
+	}
+	return
+}
+
+// resolvedLargeOrderTimeouts returns the effective per-tick +
+// per-request timeouts for the large_order poller. Same
+// defaulting rule as resolvedDepthTimeouts.
+func resolvedLargeOrderTimeouts(cfg PankouPollerTimeouts) (hot, cold, request time.Duration) {
+	hot = cfg.LargeOrderHotTimeout
+	if hot == 0 {
+		hot = defaultLargeOrderHotTimeout
+	}
+	cold = cfg.LargeOrderColdTimeout
+	if cold == 0 {
+		cold = defaultLargeOrderColdTimeout
+	}
+	request = cfg.LargeOrderRequestTimeout
+	if request == 0 {
+		request = defaultLargeOrderRequestTimeout
+	}
+	return
+}
 
 // DepthPollHot is the hot-tier depth poller. 10s tick (cron
 // spec `*/10 * * * * *`). Processes a small "hot" code set
@@ -45,7 +103,14 @@ const depthPollRequestTimeout = 5 * time.Second
 // top-N from config covers the everyday user-facing codes
 // (大盘蓝筹 / 用户的自选股). Anything not in the hot set
 // lives in the cold tier (5min tick, no signal compute).
-func DepthPollHot(svc *service.DepthService, cancelSvc *service.CancelSignalService, src source.Source, db *gorm.DB, log *zap.Logger) func() (int, error) {
+//
+// G22.8: the per-tick + per-request timeouts are
+// caller-supplied (via PankouPollerTimeouts) so the
+// operator can tune them via pankou_config.depth_*
+// in config.yaml. 0 = use the G18.5 default
+// (defaultDepthHotTimeout = 90s, etc.).
+func DepthPollHot(svc *service.DepthService, cancelSvc *service.CancelSignalService, src source.Source, db *gorm.DB, log *zap.Logger, timeouts PankouPollerTimeouts) func() (int, error) {
+	hotTimeout, _, reqTimeout := resolvedDepthTimeouts(timeouts)
 	return func() (int, error) {
 		if svc == nil {
 			return 0, errors.New("depth_poll_hot: DepthService not wired")
@@ -62,13 +127,13 @@ func DepthPollHot(svc *service.DepthService, cancelSvc *service.CancelSignalServ
 			return 0, nil
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), depthPollHotTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), hotTimeout)
 		defer cancel()
 
 		totalRows := 0
 		totalSignals := 0
 		for _, code := range codes {
-			reqCtx, reqCancel := context.WithTimeout(ctx, depthPollRequestTimeout)
+			reqCtx, reqCancel := context.WithTimeout(ctx, reqTimeout)
 			rows, err := src.FetchDepth(reqCtx, code)
 			reqCancel()
 			if err != nil {
@@ -147,7 +212,8 @@ func DepthPollHot(svc *service.DepthService, cancelSvc *service.CancelSignalServ
 // If the upstream rate-limits, the cron + SkipIfStillRunning
 // config in the scheduler_jobs row will keep the next tick
 // from overlapping.
-func DepthPollCold(svc *service.DepthService, src source.Source, db *gorm.DB, log *zap.Logger) func() (int, error) {
+func DepthPollCold(svc *service.DepthService, src source.Source, db *gorm.DB, log *zap.Logger, timeouts PankouPollerTimeouts) func() (int, error) {
+	_, coldTimeout, reqTimeout := resolvedDepthTimeouts(timeouts)
 	return func() (int, error) {
 		if svc == nil {
 			return 0, errors.New("depth_poll_cold: DepthService not wired")
@@ -172,12 +238,12 @@ func DepthPollCold(svc *service.DepthService, src source.Source, db *gorm.DB, lo
 			return 0, nil
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), depthPollColdTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), coldTimeout)
 		defer cancel()
 
 		totalRows := 0
 		for _, code := range codes {
-			reqCtx, reqCancel := context.WithTimeout(ctx, depthPollRequestTimeout)
+			reqCtx, reqCancel := context.WithTimeout(ctx, reqTimeout)
 			rows, err := src.FetchDepth(reqCtx, code)
 			reqCancel()
 			if err != nil {

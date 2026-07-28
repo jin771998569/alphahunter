@@ -10,9 +10,12 @@ package initialize
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/shopspring/decimal"
 	"github.com/spf13/viper"
 
 	"alphahunter/core/secrets"
@@ -72,7 +75,31 @@ func InitConfig() {
 		}
 	}
 
-	if err := v.Unmarshal(&global.AH_CONFIG); err != nil {
+	// G22.8: re-unmarshal with a decoder that knows how
+	// to map yaml strings → shopspring/decimal.Decimal
+	// (otherwise viper fails on the pankou_config.
+	// imbalance_threshold / spread_widening_ratio
+	// fields with the "expected a map or struct, got
+	// 'string'" error). The DecodeHook signature is
+	// func(from, to reflect.Type, data any) (any, error);
+	// we only intercept decimal.Decimal targets.
+	decimalHook := func(from, to reflect.Type, data any) (any, error) {
+		if to != reflect.TypeOf(decimal.Decimal{}) {
+			return data, nil
+		}
+		s, ok := data.(string)
+		if !ok {
+			return data, fmt.Errorf("decimal hook: expected string, got %T", data)
+		}
+		return decimal.NewFromString(s)
+	}
+	decOpt := func(d *mapstructure.DecoderConfig) {
+		d.DecodeHook = mapstructure.ComposeDecodeHookFunc(
+			d.DecodeHook,
+			decimalHook,
+		)
+	}
+	if err := v.Unmarshal(&global.AH_CONFIG, decOpt); err != nil {
 		panic(fmt.Errorf("unmarshal config failed: %w", err))
 	}
 	global.AH_VP = v

@@ -47,6 +47,12 @@ import (
 // event. 0.7 means a book that's ≥70% one-sided. Below
 // 0.7 the book is "tilted but not extreme" — common for
 // most active stocks and not worth a signal row.
+//
+// G22.8: was a package const, now a per-service field
+// sourced from `pankou_config.imbalance_threshold` in
+// config.yaml. The const is kept as the default value
+// used by NewOrderBookImbalanceService (so tests that
+// don't set config get the old behavior).
 const ImbalanceThreshold = "0.7"
 
 // SpreadWideningRatio is the curr/baseline spread ratio
@@ -54,6 +60,11 @@ const ImbalanceThreshold = "0.7"
 // spread is 50% wider than the recent 5min mean. 1.2x is
 // too noisy (every thin-stock tick fires); 2.0x misses
 // the gradual "liquidity is drying up" pattern.
+//
+// G22.8: was a package const, now a per-service field
+// sourced from `pankou_config.spread_widening_ratio`.
+// The const is kept as the default value used by
+// NewSpreadSignalService.
 const SpreadWideningRatio = "1.5"
 
 // SpreadWindowMinutes is the rolling window the spread
@@ -78,20 +89,58 @@ const defaultSpreadWindow = 5 * time.Minute
 // this window. Same pattern as G18.4 cancel_signal
 // (which has a similar dedup via the (ts_code,
 // signal_time) unique key on a different table).
+//
+// G22.8: was a package const, now a per-service field
+// sourced from `pankou_config.dedup_seconds` in config.yaml.
+// The const is kept as the default value used by
+// NewOrderBookImbalanceService + NewBookLockSignalService
+// (both share the same per-tick dedup window).
 const ImbalanceDedupSeconds = 30
 
 // OrderBookImbalanceService computes imbalance signals
 // from depth_snapshot rows.
 type OrderBookImbalanceService struct {
-	db *gorm.DB
+	db  *gorm.DB
 	log *zap.Logger
+	// imbalanceThreshold is the |imbalance| magnitude that
+	// triggers an imbalance_buy_extreme / imbalance_sell_extreme
+	// row. Parsed from pankou_config.imbalance_threshold in
+	// config.yaml; falls back to decimal.RequireFromString
+	// (ImbalanceThreshold const) when zero/empty.
+	//
+	// G22.8: was a package const read directly. Now a
+	// per-service field so operator can tune without
+	// re-compile (zero-or-explicit rule).
+	imbalanceThreshold decimal.Decimal
+	// dedupSeconds is the lookback window for the
+	// "skip if a recent row exists" check. Used by
+	// imbalance + book_lock (both share the same
+	// per-tick dedup). Sourced from pankou_config.dedup_seconds.
+	dedupSeconds int
 }
 
-func NewOrderBookImbalanceService(db *gorm.DB, log *zap.Logger) *OrderBookImbalanceService {
+// NewOrderBookImbalanceService wires the service with the
+// PankouConfig-derived threshold + dedup values. Pass 0
+// (or the zero-value decimal) to fall back to the
+// G18.10a defaults (0.7 / 30s).
+func NewOrderBookImbalanceService(db *gorm.DB, log *zap.Logger, cfg PankouSignalConfig) *OrderBookImbalanceService {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &OrderBookImbalanceService{db: db, log: log}
+	threshold := cfg.ImbalanceThreshold
+	if threshold.IsZero() {
+		threshold, _ = decimal.NewFromString(ImbalanceThreshold)
+	}
+	dedup := cfg.DedupSeconds
+	if dedup <= 0 {
+		dedup = ImbalanceDedupSeconds
+	}
+	return &OrderBookImbalanceService{
+		db:                 db,
+		log:                log,
+		imbalanceThreshold: threshold,
+		dedupSeconds:       dedup,
+	}
 }
 
 // ComputeResult is the outcome of one Compute call. The
@@ -101,8 +150,8 @@ func NewOrderBookImbalanceService(db *gorm.DB, log *zap.Logger) *OrderBookImbala
 // the common case (most snapshots don't cross the
 // threshold) and is not an error.
 type ComputeResult struct {
-	Action   string  // "inserted" / "below_threshold" / "deduped" / "no_data"
-	SignalID uint64  // 0 unless Action="inserted"
+	Action   string // "inserted" / "below_threshold" / "deduped" / "no_data"
+	SignalID uint64 // 0 unless Action="inserted"
 	Note     string
 }
 
@@ -116,8 +165,10 @@ func (s *OrderBookImbalanceService) Compute(ctx context.Context, tsCode string, 
 		return ComputeResult{}, Wrap("imbalance.Compute:empty-tsCode", ErrBadRequest)
 	}
 	// Dedup: did we already insert an imbalance signal
-	// for this ts_code within the last ImbalanceDedupSeconds?
-	dedupFrom := signalTime.Add(-time.Duration(ImbalanceDedupSeconds) * time.Second)
+	// for this ts_code within the last s.dedupSeconds?
+	// G22.8: was the ImbalanceDedupSeconds const; now the
+	// per-service field sourced from pankou_config.dedup_seconds.
+	dedupFrom := signalTime.Add(-time.Duration(s.dedupSeconds) * time.Second)
 	var existing int64
 	if err := s.db.WithContext(ctx).Model(&model.OrderBookImbalance{}).
 		Where("ts_code = ? AND signal_time >= ?", tsCode, dedupFrom).
@@ -136,7 +187,7 @@ func (s *OrderBookImbalanceService) Compute(ctx context.Context, tsCode string, 
 	type sumRow struct {
 		SnapshotTime time.Time
 		Side         string
-		Total decimal.Decimal
+		Total        decimal.Decimal
 	}
 	var rows []sumRow
 	err := s.db.WithContext(ctx).Raw(`
@@ -175,11 +226,12 @@ func (s *OrderBookImbalanceService) Compute(ctx context.Context, tsCode string, 
 	}
 	// imbalance = |bid - ask| / (bid + ask)
 	imbalance := bidTotal.Sub(askTotal).Div(total).Abs()
-	threshold, _ := decimal.NewFromString(ImbalanceThreshold)
-	if imbalance.LessThan(threshold) {
+	// G22.8: was the ImbalanceThreshold const; now the
+	// per-service field sourced from pankou_config.imbalance_threshold.
+	if imbalance.LessThan(s.imbalanceThreshold) {
 		return ComputeResult{
 			Action: "below_threshold",
-			Note:   fmt.Sprintf("imbalance=%s < %s", imbalance.String(), ImbalanceThreshold),
+			Note:   fmt.Sprintf("imbalance=%s < %s", imbalance.String(), s.imbalanceThreshold.String()),
 		}, nil
 	}
 	// Determine the signal type. Use the signed imbalance
@@ -229,6 +281,23 @@ func (s *OrderBookImbalanceService) GetByCode(ctx context.Context, tsCode string
 	return rows, nil
 }
 
+// PankouSignalConfig is the signal-relevant subset of
+// alphahunter.config.PankouConfig. Lifted to a sub-struct
+// so service constructors don't need to import the full
+// config package (avoids an import cycle) — main.go builds
+// this from global.AH_CONFIG.PankouConfig at boot.
+//
+// G22.8: this struct is the wire format for the 3 signal
+// thresholds (imbalance_threshold / spread_widening_ratio
+// / dedup_seconds). The 6 poller timeouts (depth / large_order)
+// are passed directly to the job layer (not the service
+// layer) because the jobs own the context.WithTimeout call.
+type PankouSignalConfig struct {
+	ImbalanceThreshold  decimal.Decimal
+	SpreadWideningRatio decimal.Decimal
+	DedupSeconds        int
+}
+
 // SpreadSignalService computes spread-widening events.
 //
 // G20.3 cleanup: Window is the rolling baseline duration.
@@ -237,6 +306,11 @@ func (s *OrderBookImbalanceService) GetByCode(ctx context.Context, tsCode string
 // pankou_config.spread_window in config.yaml. The const
 // default-spread_window above is the package-level
 // fallback used when no config is wired.
+//
+// G22.8: spreadWideningRatio is the curr/baseline ratio
+// that fires a spread_widening event. Was a package
+// const (SpreadWideningRatio = 1.5); now a per-service
+// field sourced from pankou_config.spread_widening_ratio.
 type SpreadSignalService struct {
 	db  *gorm.DB
 	log *zap.Logger
@@ -246,6 +320,11 @@ type SpreadSignalService struct {
 	// set it after construction; not safe to mutate
 	// after the cron starts.
 	Window time.Duration
+	// spreadWideningRatio is the curr/baseline ratio
+	// that fires a spread_widening event. Sourced from
+	// pankou_config.spread_widening_ratio; falls back to
+	// the SpreadWideningRatio const (1.5) when zero.
+	spreadWideningRatio decimal.Decimal
 	// bookLock is the G18.10 cleanup companion service
 	// that writes a book_lock_signal row when the L1
 	// is crossed/locked. Inline-called from Compute.
@@ -254,17 +333,27 @@ type SpreadSignalService struct {
 	bookLock *BookLockSignalService
 }
 
-// NewSpreadSignalService wires the service with a
-// caller-supplied window. Pass 0 to fall back to the
-// default (defaultSpreadWindow = 5m).
-func NewSpreadSignalService(db *gorm.DB, log *zap.Logger, window time.Duration) *SpreadSignalService {
+// NewSpreadSignalService wires the service with the
+// PankouConfig-derived window + ratio values. Pass 0
+// (or the zero-value decimal) to fall back to the
+// G18.10a defaults (5m window / 1.5 ratio).
+func NewSpreadSignalService(db *gorm.DB, log *zap.Logger, window time.Duration, cfg PankouSignalConfig) *SpreadSignalService {
 	if log == nil {
 		log = zap.NewNop()
 	}
 	if window < time.Minute {
 		window = defaultSpreadWindow
 	}
-	return &SpreadSignalService{db: db, log: log, Window: window}
+	ratio := cfg.SpreadWideningRatio
+	if ratio.IsZero() {
+		ratio, _ = decimal.NewFromString(SpreadWideningRatio)
+	}
+	return &SpreadSignalService{
+		db:                  db,
+		log:                 log,
+		Window:              window,
+		spreadWideningRatio: ratio,
+	}
 }
 
 // SetBookLockService wires the G18.10 cleanup companion
@@ -327,7 +416,7 @@ func (s *SpreadSignalService) Compute(ctx context.Context, tsCode string, signal
 		// case rather than nil-deref.
 		note := fmt.Sprintf("crossed/locked book: bid=%s ask=%s", curr.Bid1.String(), curr.Ask1.String())
 		if s.bookLock != nil {
-			blResult, blErr := s.bookLock.DetectAndWrite(ctx, tsCode, curr.Bid1, curr.Ask1, signalTime, ImbalanceDedupSeconds)
+			blResult, blErr := s.bookLock.DetectAndWrite(ctx, tsCode, curr.Bid1, curr.Ask1, signalTime)
 			if blErr != nil {
 				// don't fail the spread call on a book_lock
 				// write error — log warn and continue with
@@ -399,7 +488,7 @@ func (s *SpreadSignalService) Compute(ctx context.Context, tsCode string, signal
 	// Group by snapshot_time → (bid, ask) → spread.
 	byTS := map[time.Time]struct {
 		bid, ask decimal.Decimal
-		ok      bool
+		ok       bool
 	}{}
 	for _, r := range baRows {
 		v := byTS[r.SnapshotTime]
@@ -442,12 +531,13 @@ func (s *SpreadSignalService) Compute(ctx context.Context, tsCode string, signal
 		}, nil
 	}
 	ratio := currSpread.Div(baseline)
-	threshold, _ := decimal.NewFromString(SpreadWideningRatio)
-	if ratio.LessThan(threshold) {
+	// G22.8: was the SpreadWideningRatio const; now the
+	// per-service field sourced from pankou_config.spread_widening_ratio.
+	if ratio.LessThan(s.spreadWideningRatio) {
 		return ComputeResult{
 			Action: "below_threshold",
-			Note:   fmt.Sprintf("ratio=%s < %s (curr=%s baseline=%s)",
-				ratio.String(), SpreadWideningRatio, currSpread.String(), baseline.String()),
+			Note: fmt.Sprintf("ratio=%s < %s (curr=%s baseline=%s)",
+				ratio.String(), s.spreadWideningRatio.String(), currSpread.String(), baseline.String()),
 		}, nil
 	}
 	// Persist

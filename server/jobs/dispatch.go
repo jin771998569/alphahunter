@@ -27,6 +27,15 @@ type DispatchDeps struct {
 	NotifyMgr   *notify.Manager
 	ForecastSvc *service.ForecastService
 	ChipSvc     *service.ChipService
+	// PollerTimeouts (G22.8) is the per-job-config
+	// timeout block built from pankou_config in
+	// config.yaml. 0 = use the G18.5 hardcoded default
+	// (resolved inside each DepthPollHot / DepthPollCold
+	// / LargeOrderPollHot / LargeOrderPollCold
+	// closure via resolvedDepthTimeouts /
+	// resolvedLargeOrderTimeouts). Built once at boot
+	// in main.go from global.AH_CONFIG.PankouConfig.
+	PollerTimeouts PankouPollerTimeouts
 }
 
 // knownJobNames enumerates every job the dispatcher knows how to
@@ -34,27 +43,27 @@ type DispatchDeps struct {
 // in this switch, (2) add its name here, (3) add an entry to
 // config.yaml so it shows up in the admin page by default.
 var knownJobNames = map[string]struct{}{
-	"stock_list_sync":      {},
-	"kline_sync":           {},
-	"quote_sync":           {},
-	"index_list_sync":      {},
-	"industry_sync":        {},
-	"financial_sync":       {},
-	"daily_analysis":       {},
-	"forecast_batch":       {},
-	"snapshot_daily":       {},
+	"stock_list_sync":        {},
+	"kline_sync":             {},
+	"quote_sync":             {},
+	"index_list_sync":        {},
+	"industry_sync":          {},
+	"financial_sync":         {},
+	"daily_analysis":         {},
+	"forecast_batch":         {},
+	"snapshot_daily":         {},
 	"chip_distribution_sync": {},
-	"top_list_sync":        {},
-	"zt_pool_sync":         {},
-	"depth_poll_hot":       {},
-	"depth_poll_cold":      {},
-	"large_order_poll_hot": {},
-	"large_order_poll_cold": {},
-	"pankou_housekeep":     {},
-	"ai_pick_sync":         {},
-	"news_sync":            {},
-	"auto_trade_sync":      {},
-	"extra_signals_sync":   {},
+	"top_list_sync":          {},
+	"zt_pool_sync":           {},
+	"depth_poll_hot":         {},
+	"depth_poll_cold":        {},
+	"large_order_poll_hot":   {},
+	"large_order_poll_cold":  {},
+	"pankou_housekeep":       {},
+	"ai_pick_sync":           {},
+	"news_sync":              {},
+	"auto_trade_sync":        {},
+	"extra_signals_sync":     {},
 }
 
 // KnownJobName reports whether the scheduler knows how to run a
@@ -85,6 +94,13 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		// should have caught this earlier, but be defensive.
 		return nil, false
 	}
+	// G22.8: bind the per-tick + per-request poller timeouts
+	// from the dispatcher deps (built once at boot in
+	// main.go from pankou_config in config.yaml). All 4
+	// poller closures below accept this struct directly; 0
+	// fields fall back to the G18.5 hardcoded defaults via
+	// resolvedDepthTimeouts / resolvedLargeOrderTimeouts.
+	timeouts := deps.PollerTimeouts
 	switch name {
 	case "stock_list_sync":
 		return RunWithLogging(deps.DB, name,
@@ -194,8 +210,11 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		// manager's trySources fallback the hot tier used to
 		// log "not implemented" every 10s tick and never reach
 		// the akshare adapter that actually implements the call.
+		// G22.8: pass the PankouPollerTimeouts built from
+		// pankou_config.depth_* (operator can tune without
+		// re-compile; 0 = G18.5 default).
 		return RunWithLogging(deps.DB, name,
-			DepthPollHot(global.AH_DEPTH_SVC, global.AH_CANCEL_SIGNAL_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
+			DepthPollHot(global.AH_DEPTH_SVC, global.AH_CANCEL_SIGNAL_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts), lock, lockTTL), true
 
 	case "depth_poll_cold":
 		if global.AH_DEPTH_SVC == nil {
@@ -203,7 +222,7 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			return nil, false
 		}
 		return RunWithLogging(deps.DB, name,
-			DepthPollCold(global.AH_DEPTH_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
+			DepthPollCold(global.AH_DEPTH_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts), lock, lockTTL), true
 
 	case "large_order_poll_hot":
 		if global.AH_LARGE_ORDER_SVC == nil {
@@ -211,7 +230,7 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			return nil, false
 		}
 		return RunWithLogging(deps.DB, name,
-			LargeOrderPollHot(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
+			LargeOrderPollHot(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts), lock, lockTTL), true
 
 	case "large_order_poll_cold":
 		if global.AH_LARGE_ORDER_SVC == nil {
@@ -219,7 +238,7 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			return nil, false
 		}
 		return RunWithLogging(deps.DB, name,
-			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
+			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts), lock, lockTTL), true
 
 	case "ai_pick_sync":
 		// Phase G19.3: post-close daily pick batch. Skips

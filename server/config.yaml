@@ -393,15 +393,52 @@ pankou_retention:
   cancel_retention: 24h
   large_order_retention: 720h  # 30 天 = 30 * 24h
 
-# G20.3 cleanup: pankou_config 调 G18.10 派生信号参数
-# (原来 hardcoded 在 extra_signals_service.go). 当前只
-# 暴露 spread_window (spread_widening 的 rolling baseline);
-# 其它参数 (imbalance_threshold / dedup_seconds) 还是 const,
-# G18.x follow-up 视情况再 config 化.
+# G20.3 cleanup + G22.8: pankou_config 调 G18.10 派生信号
+# 参数 + G18.5 poller timeouts (原来 hardcoded 在
+# extra_signals_service.go + depth_poll.go / large_order_poll.go).
 #
-# 设 < 1m 会被 NewSpreadSignalService fallback 到 5m (跟
-# hardcoded default 一致). 0 = 用 default.
-#   调小 (e.g. 2m) → 更敏感, 信号更频繁
-#   调大 (e.g. 15m) → baseline 更平滑, 减少假信号
+# 每个字段都 0-or-explicit: 0 (或空) = 用 G18.10a / G18.5
+# hardcoded default. 改 config 不需要重编译, 改完 + restart
+# 即可生效.
+#
+# 派生信号参数 (signal thresholds):
+#   imbalance_threshold: |imbalance| >= 这个值才 fire
+#     imbalance_buy/sell_extreme. 默认 "0.7" (70% book tilt).
+#     调低 (e.g. "0.5") → 更多信号, 更多噪声
+#   spread_widening_ratio: curr_spread / baseline_spread >= 这个值
+#     才 fire spread_widening. 默认 "1.5" (1.5x 5min baseline).
+#     调低 (e.g. "1.2") → 更多信号
+#   dedup_seconds: dedup lookback 窗口, imbalance + book_lock 共享.
+#     默认 30 (跟 10s hot tick cadence 对齐, 约 3 tick 后再 fire).
+#
+# Poller timeouts (G18.5 两层轮询):
+#   depth_hot_timeout:        单次 hot tick cap (100 code × ~500ms → 90s 默认)
+#   depth_cold_timeout:       单次 cold tick cap (5400 code × ~200ms → 30m 默认)
+#   depth_request_timeout:    单个 source.FetchDepth HTTP cap (5s 默认)
+#   large_order_hot_timeout:  depth 但 60s 默认 (large_order response 较重)
+#   large_order_cold_timeout: 同 depth 30m 默认
+#   large_order_request_timeout: 同 depth 5s 默认
+#
+# Spread window (G20.3 cleanup):
+#   spread_window: spread_widening 的 rolling baseline 长度. 默认 5m.
+#     设 < 1m 会被 NewSpreadSignalService fallback 到 5m.
+#     调小 (e.g. 2m) → 更敏感
+#     调大 (e.g. 15m) → baseline 更平滑
 pankou_config:
+  # G18.10a signal thresholds
+  imbalance_threshold: "0.7"
+  spread_widening_ratio: "1.5"
+  dedup_seconds: 30
+
+  # G18.5 depth poller timeouts
+  depth_hot_timeout: 90s
+  depth_cold_timeout: 30m
+  depth_request_timeout: 5s
+
+  # G18.5 large order poller timeouts
+  large_order_hot_timeout: 60s
+  large_order_cold_timeout: 30m
+  large_order_request_timeout: 5s
+
+  # G20.3 cleanup spread baseline
   spread_window: 5m

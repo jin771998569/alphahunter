@@ -13,24 +13,25 @@ import (
 	"alphahunter/source"
 )
 
-// largeOrderPollHotTimeout caps a single hot-tier tick. Less
-// data per code than depth (1 row per tier, 4 tiers = 4 rows),
-// so we can be tighter.
-const largeOrderPollHotTimeout = 60 * time.Second
-
-// largeOrderPollColdTimeout caps a single cold-tier tick.
-// 5400 codes × 1 call / 5min ≈ 18 req/s, similar to depth.
-const largeOrderPollColdTimeout = 30 * time.Minute
-
-// largeOrderPollRequestTimeout caps each individual source
-// call. Same as depth.
-const largeOrderPollRequestTimeout = 5 * time.Second
+// G22.8: the per-tick + per-request timeouts for the
+// large_order poller now come from PankouPollerTimeouts
+// (see depth_poll.go for the defaulting helper). The
+// G18.5 hardcoded consts (defaultLargeOrderHotTimeout /
+// defaultLargeOrderColdTimeout / defaultLargeOrderRequestTimeout
+// in depth_poll.go) are the single source of truth for
+// the defaults.
 
 // LargeOrderPollHot is the hot-tier large-order poller. 10s
 // tick. Mirrors DepthPollHot's hot list: watchlist ∪ config
 // hot codes. Per call, one row per (ts_code, tier) is upserted
 // via clause.OnConflict (G16.7).
-func LargeOrderPollHot(svc *service.LargeOrderService, src source.Source, db *gorm.DB, log *zap.Logger) func() (int, error) {
+//
+// G22.8: the per-tick + per-request timeouts are
+// caller-supplied (via PankouPollerTimeouts) so the
+// operator can tune them via pankou_config.large_order_*
+// in config.yaml. 0 = use the G18.5 default.
+func LargeOrderPollHot(svc *service.LargeOrderService, src source.Source, db *gorm.DB, log *zap.Logger, timeouts PankouPollerTimeouts) func() (int, error) {
+	hotTimeout, _, reqTimeout := resolvedLargeOrderTimeouts(timeouts)
 	return func() (int, error) {
 		if svc == nil {
 			return 0, errors.New("large_order_poll_hot: LargeOrderService not wired")
@@ -47,7 +48,7 @@ func LargeOrderPollHot(svc *service.LargeOrderService, src source.Source, db *go
 			return 0, nil
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), largeOrderPollHotTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), hotTimeout)
 		defer cancel()
 
 		totalRows := 0
@@ -59,7 +60,7 @@ func LargeOrderPollHot(svc *service.LargeOrderService, src source.Source, db *go
 		since := time.Now().AddDate(0, 0, -1)
 
 		for _, code := range codes {
-			reqCtx, reqCancel := context.WithTimeout(ctx, largeOrderPollRequestTimeout)
+			reqCtx, reqCancel := context.WithTimeout(ctx, reqTimeout)
 			rows, err := src.FetchLargeOrder(reqCtx, code, since)
 			reqCancel()
 			if err != nil {
@@ -97,7 +98,8 @@ func LargeOrderPollHot(svc *service.LargeOrderService, src source.Source, db *go
 // list. No special signal compute (large_order is its own
 // signal — the hot tier's 10s tick is where the interesting
 // flow shows up).
-func LargeOrderPollCold(svc *service.LargeOrderService, src source.Source, db *gorm.DB, log *zap.Logger) func() (int, error) {
+func LargeOrderPollCold(svc *service.LargeOrderService, src source.Source, db *gorm.DB, log *zap.Logger, timeouts PankouPollerTimeouts) func() (int, error) {
+	_, coldTimeout, reqTimeout := resolvedLargeOrderTimeouts(timeouts)
 	return func() (int, error) {
 		if svc == nil {
 			return 0, errors.New("large_order_poll_cold: LargeOrderService not wired")
@@ -122,13 +124,13 @@ func LargeOrderPollCold(svc *service.LargeOrderService, src source.Source, db *g
 			return 0, nil
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), largeOrderPollColdTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), coldTimeout)
 		defer cancel()
 
 		totalRows := 0
 		since := time.Now().AddDate(0, 0, -1)
 		for _, code := range codes {
-			reqCtx, reqCancel := context.WithTimeout(ctx, largeOrderPollRequestTimeout)
+			reqCtx, reqCancel := context.WithTimeout(ctx, reqTimeout)
 			rows, err := src.FetchLargeOrder(reqCtx, code, since)
 			reqCancel()
 			if err != nil {

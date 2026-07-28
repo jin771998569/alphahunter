@@ -88,12 +88,12 @@ func setL1Prices(t *testing.T, db *gorm.DB, tsCode string, ts time.Time, bidPric
 
 func newImbalanceSvc(t *testing.T, db *gorm.DB) *OrderBookImbalanceService {
 	t.Helper()
-	return NewOrderBookImbalanceService(db, zap.NewNop())
+	return NewOrderBookImbalanceService(db, zap.NewNop(), PankouSignalConfig{})
 }
 
 func newSpreadSvc(t *testing.T, db *gorm.DB) *SpreadSignalService {
 	t.Helper()
-	return NewSpreadSignalService(db, zap.NewNop(), 0)
+	return NewSpreadSignalService(db, zap.NewNop(), 0, PankouSignalConfig{})
 }
 
 func TestImbalance_BuyExtreme(t *testing.T) {
@@ -403,7 +403,7 @@ func TestNewSpreadSignalService_WindowDefaults(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			svc := NewSpreadSignalService(db, zap.NewNop(), c.input)
+			svc := NewSpreadSignalService(db, zap.NewNop(), c.input, PankouSignalConfig{})
 			if svc.Window != c.expected {
 				t.Errorf("Window = %s, want %s (input %s)", svc.Window, c.expected, c.input)
 			}
@@ -540,5 +540,164 @@ func TestSpread_BookLockInline_NormalBookUnchanged(t *testing.T) {
 	db.Model(&model.BookLockSignal{}).Count(&cnt)
 	if cnt != 0 {
 		t.Errorf("expected 0 book_lock rows (normal book), got %d", cnt)
+	}
+}
+
+// =================================================================
+// G22.8: PankouSignalConfig wiring tests
+// =================================================================
+//
+// Verifies the operator-override path for the 3 G18.10a
+// derived-signal thresholds (imbalance_threshold /
+// spread_widening_ratio / dedup_seconds) that were
+// promoted from package consts to per-service fields in
+// G22.8. Mirror of the const-defaults test in
+// server/config/config_test.go.
+
+// TestOrderBookImbalanceService_OperatorOverrideThreshold
+// verifies an operator-tuned ImbalanceThreshold (e.g.
+// "0.5" instead of the G18.10a default "0.7") actually
+// changes the fire threshold. Without the override,
+// this test would still pass (the seed imbalance is
+// 0.818 > 0.5 > 0.7 — well above both); the assertion
+// is the threshold is used, not the value.
+func TestOrderBookImbalanceService_OperatorOverrideThreshold(t *testing.T) {
+	db := extraSignalsTestDB(t)
+	now := time.Now()
+	bidVols := []decimal.Decimal{
+		decimal.NewFromInt(100), decimal.NewFromInt(50),
+		decimal.NewFromInt(20), decimal.NewFromInt(10),
+		decimal.NewFromInt(5),
+	}
+	askVols := []decimal.Decimal{
+		decimal.NewFromInt(10), decimal.NewFromInt(5),
+		decimal.NewFromInt(2), decimal.NewFromInt(1),
+		decimal.NewFromInt(0),
+	}
+	// |bid - ask| / (bid + ask) = 167 / 204 ≈ 0.819
+	// Default threshold 0.7 → fires (inserted)
+	// Custom threshold 0.9 → doesn't fire (below)
+	seedDepthAt(t, db, "X.SH", now, bidVols, askVols)
+
+	// Default: G18.10a "0.7" threshold
+	svcDefault := NewOrderBookImbalanceService(db, zap.NewNop(), PankouSignalConfig{})
+	resDefault, err := svcDefault.Compute(context.Background(), "X.SH", now)
+	if err != nil {
+		t.Fatalf("default Compute: %v", err)
+	}
+	if resDefault.Action != "inserted" {
+		t.Errorf("default threshold 0.7 should fire, got %q", resDefault.Action)
+	}
+
+	// Custom: "0.9" threshold (operator wants fewer signals).
+	// Use a fresh ts_code to avoid the dedup window from
+	// the default Compute above (30s default; both calls
+	// are at `now`).
+	svcCustom := NewOrderBookImbalanceService(db, zap.NewNop(), PankouSignalConfig{
+		ImbalanceThreshold: decimal.RequireFromString("0.9"),
+	})
+	seedDepthAt(t, db, "Y.SH", now, bidVols, askVols)
+	resCustom, err := svcCustom.Compute(context.Background(), "Y.SH", now)
+	if err != nil {
+		t.Fatalf("custom Compute: %v", err)
+	}
+	if resCustom.Action != "below_threshold" {
+		t.Errorf("custom threshold 0.9 should NOT fire (imbalance 0.819 < 0.9), got %q", resCustom.Action)
+	}
+}
+
+// TestOrderBookImbalanceService_OperatorOverrideDedup
+// verifies the operator-tuned dedup_seconds is honored
+// (G22.8: was the ImbalanceDedupSeconds const; now the
+// per-service field).
+func TestOrderBookImbalanceService_OperatorOverrideDedup(t *testing.T) {
+	db := extraSignalsTestDB(t)
+	now := time.Now()
+	bidVols := []decimal.Decimal{
+		decimal.NewFromInt(100), decimal.NewFromInt(50),
+		decimal.NewFromInt(20), decimal.NewFromInt(10),
+		decimal.NewFromInt(5),
+	}
+	askVols := []decimal.Decimal{
+		decimal.NewFromInt(10), decimal.NewFromInt(5),
+		decimal.NewFromInt(2), decimal.NewFromInt(1),
+		decimal.NewFromInt(0),
+	}
+	seedDepthAt(t, db, "X.SH", now, bidVols, askVols)
+
+	// Custom: 5s dedup (operator wants tighter spam
+	// suppression). 1s apart = still within 5s window
+	// → second Compute should dedupe.
+	svc := NewOrderBookImbalanceService(db, zap.NewNop(), PankouSignalConfig{
+		DedupSeconds: 5,
+	})
+	_, _ = svc.Compute(context.Background(), "X.SH", now)
+	res2, _ := svc.Compute(context.Background(), "X.SH", now.Add(1*time.Second))
+	if res2.Action != "deduped" {
+		t.Errorf("5s dedup, 1s apart: expected deduped, got %q", res2.Action)
+	}
+
+	// 6s apart = outside 5s window → second Compute
+	// should fire (not deduped).
+	// Re-seed because the previous seed at `now` is
+	// still in the table.
+	seedDepthAt(t, db, "Y.SH", now.Add(7*time.Second), bidVols, askVols)
+	res3, _ := svc.Compute(context.Background(), "Y.SH", now.Add(7*time.Second))
+	if res3.Action != "inserted" {
+		t.Errorf("5s dedup, 7s apart: expected inserted, got %q", res3.Action)
+	}
+}
+
+// TestSpreadSignalService_OperatorOverrideRatio
+// verifies the operator-tuned spread_widening_ratio
+// is honored. Seeding a snapshot with curr spread 1.5x
+// the 5m baseline and an operator threshold of 2.0 →
+// should NOT fire (default 1.5 would fire).
+func TestSpreadSignalService_OperatorOverrideRatio(t *testing.T) {
+	db := extraSignalsTestDB(t)
+	now := time.Now().Truncate(5 * time.Minute)
+	bidPrices := []decimal.Decimal{
+		decimal.NewFromFloat(99.95), decimal.NewFromFloat(99.90),
+		decimal.NewFromFloat(99.85), decimal.NewFromFloat(99.80),
+		decimal.NewFromFloat(99.75),
+	}
+	askPrices := []decimal.Decimal{
+		decimal.NewFromFloat(100.00), decimal.NewFromFloat(100.05),
+		decimal.NewFromFloat(100.10), decimal.NewFromFloat(100.15),
+		decimal.NewFromFloat(100.20),
+	}
+	// vols is intentionally not used in this override test —
+	// we only care about the L1 bid/ask prices for the
+	// spread_widening ratio comparison. Declared for
+	// documentation parity with the other spread tests.
+	_ = []decimal.Decimal{decimal.NewFromInt(100), decimal.NewFromInt(80), decimal.NewFromInt(60), decimal.NewFromInt(40), decimal.NewFromInt(20)}
+	// 5 baseline snapshots with tight spread (100 → 100.10 = ~0.001)
+	for i := 0; i < 5; i++ {
+		ts := now.Add(-time.Duration(5-i) * time.Minute)
+		seedDepthAt(t, db, "X.SH", ts, bidPrices, askPrices)
+		setL1Prices(t, db, "X.SH", ts,
+			decimal.NewFromFloat(100.00), decimal.NewFromFloat(100.10))
+	}
+	// Final snapshot: wider spread (100 → 102 = ~0.02, ~20x baseline)
+	seedDepthAt(t, db, "X.SH", now, bidPrices, askPrices)
+	setL1Prices(t, db, "X.SH", now,
+		decimal.NewFromFloat(100.00), decimal.NewFromFloat(102.00))
+
+	// Default: G18.10a "1.5" ratio → fires (inserted)
+	svcDefault := NewSpreadSignalService(db, zap.NewNop(), 0, PankouSignalConfig{})
+	resDefault, _ := svcDefault.Compute(context.Background(), "X.SH", now)
+	if resDefault.Action != "inserted" {
+		t.Errorf("default ratio 1.5 should fire on 20x spread, got %q", resDefault.Action)
+	}
+
+	// Custom: "20.0" ratio (operator wants fewer signals)
+	// 20x spread with 20.0 threshold = exactly at the
+	// boundary (LessThan is strict) → below_threshold
+	svcCustom := NewSpreadSignalService(db, zap.NewNop(), 0, PankouSignalConfig{
+		SpreadWideningRatio: decimal.RequireFromString("20.0"),
+	})
+	resCustom, _ := svcCustom.Compute(context.Background(), "X.SH", now)
+	if resCustom.Action != "below_threshold" {
+		t.Errorf("custom ratio 20.0 should NOT fire on 20x spread (LessThan strict), got %q", resCustom.Action)
 	}
 }

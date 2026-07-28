@@ -5,7 +5,11 @@
 // the YAML keys exactly.
 package config
 
-import "time"
+import (
+	"time"
+
+	"github.com/shopspring/decimal"
+)
 
 // Server is the HTTP server block.
 type Server struct {
@@ -155,18 +159,18 @@ type Depth struct {
 // pankou_housekeep cron prunes:
 //
 //   - DepthRetention:      how long a depth_snapshot row lives
-//                            before being pruned. Default 1h
-//                            (G18.0~G18.8 hardcoded value).
+//     before being pruned. Default 1h
+//     (G18.0~G18.8 hardcoded value).
 //   - CancelRetention:     how long a cancel_signal row lives
-//                            before being pruned. Default 24h
-//                            (the derived signal is short-lived
-//                            by nature; keeping it 7+ days
-//                            doesn't add signal value).
+//     before being pruned. Default 24h
+//     (the derived signal is short-lived
+//     by nature; keeping it 7+ days
+//     doesn't add signal value).
 //   - LargeOrderRetention: how long a large_order row lives
-//                            before being pruned. Default 30d
-//                            (institutional flow has a longer
-//                            tail; analysts may want 60-90d for
-//                            weekly/monthly review).
+//     before being pruned. Default 30d
+//     (institutional flow has a longer
+//     tail; analysts may want 60-90d for
+//     weekly/monthly review).
 //
 // Override pattern: set in config.yaml's `pankou_retention:`
 // block; the cron reads via global.AH_CONFIG at registration
@@ -184,28 +188,79 @@ type PankouRetention struct {
 	LargeOrderRetention time.Duration `mapstructure:"large_order_retention"`
 }
 
-// PankouConfig block (G20.3 cleanup). Configures the
-// G18.10 derived-signal computation parameters that
-// were hardcoded in the G18.10a service layer:
+// PankouConfig block (G20.3 cleanup + G22.8). Configures
+// the G18.10 derived-signal computation parameters and
+// the G18.5 poller timeouts that were hardcoded in the
+// service / job layer.
 //
-//   - SpreadWindow: the rolling baseline duration the
-//     spread_widening signal uses. Default 5m (preserves
-//     the G18.10a behavior). Operator can tune down
-//     (e.g. 2m) for a more reactive signal or up (e.g.
-//     15m) for a smoother baseline.
+// All 10 fields are 0-or-explicit: a value of 0 (or empty
+// for the thresholds) means "use the G18.10a/G18.5 hardcoded
+// default" — same as the G20.3 cleanup SpreadWindow rule.
 //
 // Override pattern: set in config.yaml's `pankou_config:`
-// block; the value is read at boot via global.AH_CONFIG
-// and passed to NewSpreadSignalService. No re-deploy
-// needed for tuning — just a config edit + restart.
+// block; values are read at boot via global.AH_CONFIG
+// and passed to NewOrderBookImbalanceService /
+// NewSpreadSignalService / DepthPollHot etc. No
+// re-deploy needed for tuning — just a config edit +
+// restart.
 //
-// Validation: a value < 1m is rejected by
-// NewSpreadSignalService (falls back to 5m). 0 = use
-// the default. Same "no auto-fallback once operator
-// wires the block" rule as PankouRetention — if you
-// write `spread_window: 30s` you get the 5m fallback
-// and a log warn at boot (TODO: add the warn).
+// ## Signal thresholds (G18.10a derived-signal params)
+//
+//   - ImbalanceThreshold:  the |imbalance| magnitude that
+//     fires an imbalance_buy_extreme / imbalance_sell_extreme
+//     row. Default "0.7" (decimal-string; 70% book tilt).
+//     Lower (e.g. "0.5") → more signals, more noise.
+//
+//   - SpreadWideningRatio: the curr/baseline spread ratio
+//     that fires a spread_widening row. Default "1.5"
+//     (1.5x the 5min rolling baseline). Lower (e.g. "1.2")
+//     → more signals.
+//
+//   - DedupSeconds: the lookback window for the
+//     "skip if a recent row exists" check. Used by
+//     imbalance + book_lock (both share the same
+//     per-tick dedup). Default 30. Matches the 10s
+//     hot-tier tick cadence (~3 ticks before re-fire).
+//
+// ## Poller timeouts (G18.5 two-tier pollers)
+//
+//   - DepthHotTimeout / DepthColdTimeout: cap on a single
+//     hot/cold tier tick. Default 90s / 30m. See
+//     server/jobs/depth_poll.go header for the
+//     worst-case math (100 codes × ~500ms = 50-100s).
+//
+//   - DepthRequestTimeout: cap on each individual
+//     source.FetchDepth HTTP call. Default 5s. Short
+//     enough that a single hung upstream doesn't stall
+//     the whole tick.
+//
+//   - LargeOrderHotTimeout / LargeOrderColdTimeout:
+//     same shape as depth (60s / 30m default).
+//
+//   - LargeOrderRequestTimeout: 5s default.
+//
+// Validation: each service / job constructor enforces
+// the "0 = use default" rule and clamps sub-1s values
+// to a 1s minimum. Setting a value < 1s does NOT crash
+// — it falls back to the documented default and a
+// debug log line is emitted.
 type PankouConfig struct {
+	// Signal thresholds (G18.10a)
+	ImbalanceThreshold  decimal.Decimal `mapstructure:"imbalance_threshold"`
+	SpreadWideningRatio decimal.Decimal `mapstructure:"spread_widening_ratio"`
+	DedupSeconds        int             `mapstructure:"dedup_seconds"`
+
+	// Depth poller timeouts (G18.5)
+	DepthHotTimeout     time.Duration `mapstructure:"depth_hot_timeout"`
+	DepthColdTimeout    time.Duration `mapstructure:"depth_cold_timeout"`
+	DepthRequestTimeout time.Duration `mapstructure:"depth_request_timeout"`
+
+	// Large order poller timeouts (G18.5)
+	LargeOrderHotTimeout     time.Duration `mapstructure:"large_order_hot_timeout"`
+	LargeOrderColdTimeout    time.Duration `mapstructure:"large_order_cold_timeout"`
+	LargeOrderRequestTimeout time.Duration `mapstructure:"large_order_request_timeout"`
+
+	// G20.3 cleanup: spread_widening rolling baseline
 	SpreadWindow time.Duration `mapstructure:"spread_window"`
 }
 
@@ -292,23 +347,23 @@ type Metrics struct {
 
 // Config is the top-level struct that mirrors config.yaml.
 type Config struct {
-	Server        Server        `mapstructure:"server"`
-	Log           Log           `mapstructure:"log"`
-	DB            DB            `mapstructure:"db"`
-	Redis         Redis         `mapstructure:"redis"`
-	JWT           JWT           `mapstructure:"jwt"`
-	Auth          Auth          `mapstructure:"auth"`
-	DataSource    DataSource    `mapstructure:"data_source"`
-	FinancialSync FinancialSync `mapstructure:"financial_sync"`
-	LLM           LLM           `mapstructure:"llm"`
-	Scheduler     Scheduler     `mapstructure:"scheduler"`
-	News          News          `mapstructure:"news"`
-	Notify        Notify        `mapstructure:"notify"`
-	DailyAnalysis DailyAnalysis `mapstructure:"daily_analysis"`
-	WS            WS            `mapstructure:"ws"`
-	Forecast      Forecast      `mapstructure:"forecast"`
-	Metrics       Metrics       `mapstructure:"metrics"`
-	Depth         Depth         `mapstructure:"depth"`
+	Server          Server          `mapstructure:"server"`
+	Log             Log             `mapstructure:"log"`
+	DB              DB              `mapstructure:"db"`
+	Redis           Redis           `mapstructure:"redis"`
+	JWT             JWT             `mapstructure:"jwt"`
+	Auth            Auth            `mapstructure:"auth"`
+	DataSource      DataSource      `mapstructure:"data_source"`
+	FinancialSync   FinancialSync   `mapstructure:"financial_sync"`
+	LLM             LLM             `mapstructure:"llm"`
+	Scheduler       Scheduler       `mapstructure:"scheduler"`
+	News            News            `mapstructure:"news"`
+	Notify          Notify          `mapstructure:"notify"`
+	DailyAnalysis   DailyAnalysis   `mapstructure:"daily_analysis"`
+	WS              WS              `mapstructure:"ws"`
+	Forecast        Forecast        `mapstructure:"forecast"`
+	Metrics         Metrics         `mapstructure:"metrics"`
+	Depth           Depth           `mapstructure:"depth"`
 	PankouRetention PankouRetention `mapstructure:"pankou_retention"`
 	PankouConfig    PankouConfig    `mapstructure:"pankou_config"`
 }
