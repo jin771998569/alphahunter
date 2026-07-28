@@ -10,7 +10,7 @@ vi.mock('@/api/http', () => ({
   http: { get: mockedGet },
 }))
 
-import { fetchDepthByCode, fetchDepthHistory, toNum, type DepthByCodeResp, type DepthHistoryResp } from '@/api/depth'
+import { fetchDepthByCode, fetchDepthHistory, fetchDepthAggregateByCode, toNum, type DepthByCodeResp, type DepthHistoryResp } from '@/api/depth'
 
 const mockedHttpGet = vi.mocked(mockedGet)
 
@@ -114,5 +114,86 @@ describe('fetchDepthHistory', () => {
     mockedHttpGet.mockResolvedValue({ data: { ts_code: 'X.SH', minutes: 30, count: 0, items: [] } })
     await fetchDepthHistory('abcdef.sh')
     expect(mockedHttpGet.mock.calls[0][0]).toBe('/v1/depth/abcdef.sh/history')
+  })
+})
+
+// G18.x.b: depth volume profile (per-period buy/sell
+// volume). Same shape as the sibling fetchers — 404→null,
+// non-404→throw, URL-encoded ts_code, period token
+// forwarded as a query param.
+
+const sampleDepthBucket = {
+  bucket_start: '2026-07-22T10:00:00Z',
+  bid_volume_total: '500',
+  ask_volume_total: '300',
+  bid_amount_total: '50000',
+  ask_amount_total: '30000',
+  bid_order_count: 5,
+  ask_order_count: 3,
+  snapshot_count: 6,
+}
+
+describe('fetchDepthAggregateByCode', () => {
+  it('returns the parsed payload on 200', async () => {
+    const payload = {
+      ts_code: '600519.SH',
+      period: '5m',
+      minutes: 60,
+      count: 1,
+      items: [sampleDepthBucket],
+    }
+    mockedHttpGet.mockResolvedValue({ data: payload })
+    const got = await fetchDepthAggregateByCode('600519.SH', { period: '5m' })
+    expect(got).toEqual(payload)
+    expect(mockedHttpGet).toHaveBeenCalledWith(
+      '/v1/depth/600519.SH/aggregate',
+      { params: { period: '5m' } },
+    )
+  })
+
+  it('omits period when not provided (server default 5m)', async () => {
+    mockedHttpGet.mockResolvedValue({
+      data: { ts_code: 'X', period: '5m', minutes: 60, count: 0, items: [] },
+    })
+    await fetchDepthAggregateByCode('X.SH')
+    expect(mockedHttpGet.mock.calls[0][1]).toEqual({ params: {} })
+  })
+
+  it('forwards 1m / 15m period tokens correctly', async () => {
+    mockedHttpGet.mockResolvedValue({
+      data: { ts_code: 'X', period: '1m', minutes: 30, count: 0, items: [] },
+    })
+    await fetchDepthAggregateByCode('X.SH', { period: '1m' })
+    expect(mockedHttpGet.mock.calls[0][1]).toEqual({ params: { period: '1m' } })
+
+    mockedHttpGet.mockResolvedValue({
+      data: { ts_code: 'X', period: '15m', minutes: 120, count: 0, items: [] },
+    })
+    await fetchDepthAggregateByCode('X.SH', { period: '15m' })
+    expect(mockedHttpGet.mock.calls[1][1]).toEqual({ params: { period: '15m' } })
+  })
+
+  it('returns null on 404', async () => {
+    mockedHttpGet.mockRejectedValue({ response: { status: 404 } })
+    expect(await fetchDepthAggregateByCode('999999.SH')).toBeNull()
+  })
+
+  it('returns null without a network call when tsCode is empty', async () => {
+    expect(await fetchDepthAggregateByCode('')).toBeNull()
+    expect(mockedHttpGet).not.toHaveBeenCalled()
+  })
+
+  it('URL-encodes tsCode', async () => {
+    mockedHttpGet.mockResolvedValue({
+      data: { ts_code: 'X', period: '5m', minutes: 60, count: 0, items: [] },
+    })
+    await fetchDepthAggregateByCode('abcdef.sh')
+    expect(mockedHttpGet.mock.calls[0][0]).toBe('/v1/depth/abcdef.sh/aggregate')
+  })
+
+  it('rethrows non-404 errors', async () => {
+    const err = { response: { status: 500 }, message: 'internal' }
+    mockedHttpGet.mockRejectedValue(err)
+    await expect(fetchDepthAggregateByCode('X.SH')).rejects.toBe(err)
   })
 })

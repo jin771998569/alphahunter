@@ -14,6 +14,7 @@ declare module 'vue' {
     ChipDistributionChart: typeof import('./components/ChipDistributionChart.vue')['default']
     ChipMetricsPanel: typeof import('./components/ChipMetricsPanel.vue')['default']
     DepthLadderChart: typeof import('./components/DepthLadderChart.vue')['default']
+    DepthProfilePanel: typeof import('./components/DepthProfilePanel.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElButton: typeof import('element-plus/es')['ElButton']
     ElDatePicker: typeof import('element-plus/es')['ElDatePicker']

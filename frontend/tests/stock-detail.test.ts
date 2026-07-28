@@ -24,6 +24,7 @@ vi.mock('@/api/chip', () => ({
 
 vi.mock('@/api/depth', () => ({
   fetchDepthByCode: vi.fn(),
+  fetchDepthAggregateByCode: vi.fn().mockResolvedValue(null),
 }))
 
 vi.mock('@/api/large_order', () => ({
@@ -212,6 +213,12 @@ vi.mock('@/components/BookLockPanel.vue', () => ({
   default: {
     props: ['tsCode', 'data'],
     template: '<div data-test="book-lock-panel-stub" :data-tscode="tsCode" :data-len="data ? data.length : 0" />',
+  },
+}))
+vi.mock('@/components/DepthProfilePanel.vue', () => ({
+  default: {
+    props: ['data', 'height'],
+    template: '<div data-test="depth-profile-panel-stub" :data-len="data && data.items ? data.items.length : 0" :data-period="data && data.period ? data.period : \'\'" />',
   },
 }))
 
@@ -422,15 +429,21 @@ describe('StockDetailView', () => {
     vi.mocked(fetchSpreadSignalByCode).mockResolvedValue(null)
     vi.mocked(fetchBookLockByCode).mockResolvedValue(null)
 
+    const { fetchDepthAggregateByCode } = await import('@/api/depth')
+    vi.mocked(fetchDepthAggregateByCode).mockResolvedValue(null)
+
     const wrapper = mountView()
     await flushPromises()
 
     expect(fetchImbalanceByCode).toHaveBeenCalledWith('600519.SH', { minutes: 60 })
     expect(fetchSpreadSignalByCode).toHaveBeenCalledWith('600519.SH', { minutes: 60 })
     expect(fetchBookLockByCode).toHaveBeenCalledWith('600519.SH', { minutes: 60 })
+    // G18.x.b: depth aggregate default period is 5m
+    expect(fetchDepthAggregateByCode).toHaveBeenCalledWith('600519.SH', { period: '5m' })
     expect(wrapper.html()).toContain('data-test="imbalance-panel-stub"')
     expect(wrapper.html()).toContain('data-test="spread-panel-stub"')
     expect(wrapper.html()).toContain('data-test="book-lock-panel-stub"')
+    expect(wrapper.html()).toContain('data-test="depth-profile-panel-stub"')
     expect(wrapper.html()).toContain('data-tscode="600519.SH"')
     // 0 rows on null
     expect(wrapper.html()).toContain('data-len="0"')
