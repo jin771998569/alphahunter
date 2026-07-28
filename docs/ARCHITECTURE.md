@@ -1,8 +1,9 @@
-# alphahunter · 架构设计 v2.0
+# alphahunter · 架构设计 v2.1
 
 > 项目代号：`alphahunter`
-> 文档版本：v2.0（Go era）
+> 文档版本：**v2.1（Go era · G18.x 同步）**
 > 适用人群：项目 owner / 后续协作者 / AI 编码 agent
+> 上一版本：v2.0（G12 时代快照，已严重过时，本版本补全 G13-G18.x 全部增量）
 > 上一版本：[v1.0 Python era（已 archive）](#附录-v10-python-era-归档) —— 历史快照，跟当前代码已脱钩，请勿参考实现细节
 
 ---
@@ -13,13 +14,19 @@
 - §2 技术栈选型（带理由）
 - §3 系统架构图
 - §4 项目目录结构（Go era 实际布局）
-- §5 数据库 Schema（24 张表）
+- §5 数据库 Schema（**36 张表**，G18.x 同步）
 - §6 核心模块设计
-- §7 API 设计（Gin v1 实际路由）
+- §7 API 设计（Gin v1 实际路由，覆盖 G18.x 全部端点）
 - §8 性能 / 安全
-- §9 实施路线图（G0-G12 已完成，G13+ TBD）
+- §9 实施路线图（**G0-G18.x 已完成**，G19+ 增量方向）
 - §10 风险 & 待确认事项
 - §11 交付物 & 文档链接
+
+**v2.1 相对 v2.0 的主要变更**：
+- §5 新增 12 张表（盘口派生 5 + 龙虎榜 2 + 涨停 1 + 筹码 1 + 资讯 1 + 选股 1 + paper_trade position_transaction / portfolio_snapshot + 调度 scheduler_jobs）
+- §7 新增 G14~G18.x 全部 API 端点（scheduler / news / paper-trade / extra-signals / depth-aggregate / book-lock / ai-pick）
+- §9 路线图从 G12 推进到 G18.x
+- §10 风险清单补 G18.10 spread_window config 化 / per-fill source 待 owner 验证 等新增项
 
 ---
 
@@ -196,85 +203,107 @@ trigger → AnalysisService.CreateReport
 
 ---
 
-## 4. 项目目录结构（Go era 实际布局）
+## 4. 项目目录结构（Go era 实际布局 · v2.1 同步）
 
 ```
 alphahunter/
 ├── server/                        # Go 1.22+ · Gin + GORM + Viper + Zap + robfig/cron
 │   ├── main.go                    # 入口：按依赖顺序调用 initialize/*
-│   ├── api/v1/                    # HTTP handler 层（11 个文件 + 2 个 test）
+│   ├── api/v1/                    # HTTP handler 层（~25 个文件）
 │   │   ├── market.go              # /stocks /stocks/:code /kline /quote /indices /industries
+│   │   ├── market_ws.go           # /ws/market /ws/stats（G14+）
 │   │   ├── analysis.go            # /analyses (LLM dashboard)
 │   │   ├── analysis_tech.go       # /analysis/:ts_code + /analysis/batch (G11)
 │   │   ├── agent.go               # /agent/* (G10.9)
+│   │   ├── ai_pick.go             # /ai-pick/* (G19.1)
+│   │   ├── auth.go                # /auth/signup + /auth/login (G7.1)
 │   │   ├── backtest.go            # /backtest/* (G12.3)
+│   │   ├── cancel_signal.go       # /cancel-signal/:tsCode (G18.4)
+│   │   ├── chip.go                # /chip/:tsCode (G16.4)
+│   │   ├── depth.go               # /depth/:tsCode + /history + /aggregate (G18.0 / G18.x.a)
+│   │   ├── extra_signals.go       # /orderbook-imbalance + /spread-signal + /book-lock (G18.10a + cleanup)
+│   │   ├── financial.go           # /stocks/:code/financial + /history (G5)
+│   │   ├── forecast.go            # /forecast/rank + /forecast/:code (G13.4)
+│   │   ├── health.go              # /health
+│   │   ├── industry.go            # /industries + /industry/:code/stocks
+│   │   ├── large_order.go         # /large-order/:tsCode (G18.4)
+│   │   ├── news.go                # /news/* (G21.1)
+│   │   ├── paper_trade.go         # /paper-trade/* (G20.0 / G20.3)
+│   │   ├── portfolio.go + position.go + transaction.go + watchlist.go
+│   │   ├── scheduler.go + scheduler_config.go  # /system/scheduler + /jobs CRUD (G3 / G14.1)
+│   │   ├── snapshot.go            # /snapshot/* (周期快照)
 │   │   ├── stock.go               # /stock/count
-│   │   ├── scheduler.go           # /system/scheduler + /system/scheduler/run
-│   │   └── health.go              # /health
-│   ├── service/                   # 业务服务层
+│   │   ├── top_list.go            # /top-list/* (G17.0)
+│   │   ├── ws_helper.go           # WS 通用 helper
+│   │   └── zt_pool.go             # /zt-pool/* (G17.1)
+│   ├── service/                   # 业务服务层（~25 个文件 + 2 子包）
 │   │   ├── market_service.go      # DB-first；kline 命中走 source.Manager 回写
 │   │   ├── analysis_service.go    # LLM 决策仪表盘
-│   │   ├── tech_analysis_service.go # G11 技术分析
-│   │   ├── tech_payload.go        # G11 indicator/signal/pattern payload 拼装
-│   │   ├── backtest_service.go    # 回测 run 编排
-│   │   ├── g11_signal_strategy.go # G11SignalStrategy: MACross(5,20)
-│   │   ├── news_aggregator.go     # 新闻 + 简单中文情绪打分
+│   │   ├── tech_analysis_service.go + tech_payload.go  # G11 技术分析
+│   │   ├── backtest_service.go + g11_signal_strategy.go
+│   │   ├── chip_service.go        # G16 筹码分布
+│   │   ├── depth_service.go + large_order_service.go + cancel_signal_service.go  # G18.0 / G18.4
+│   │   ├── extra_signals_service.go + book_lock_service.go  # G18.10a / cleanup（orderbook_imbalance / spread_signal / book_lock 3 service 共一文件）
+│   │   ├── ai_pick_service.go + auto_trade_service.go + paper_trade_service.go  # G19 / G20
+│   │   ├── news_service.go + news_aggregator.go  # G21
+│   │   ├── portfolio_service.go + position_service.go + transaction_service.go + auth_service.go  # G7 + G20
+│   │   ├── top_list_service.go + zt_pool_service.go  # G17
+│   │   ├── forecast_service.go + financial_service.go + industry_service.go
+│   │   ├── scheduler_config.go    # G14.1 DB-driven job CRUD
 │   │   ├── errors.go              # service 共享 sentinel errors
-│   │   ├── agent/                 # Agent 策略问股子包
-│   │   │   ├── agent_service.go   # 多轮持久化 + 6 策略
-│   │   │   └── helpers.go
+│   │   ├── agent/                 # Agent 策略问股子包（G10.9）
+│   │   │   ├── agent_service.go + helpers.go
 │   │   └── prompt/                # LLM prompt 模板子包
 │   │       └── builder.go
 │   ├── backtest/                  # 回测引擎（纯函数式，无 DB / HTTP 依赖）
-│   │   ├── engine.go              # 事件驱动 + onTrade callback
-│   │   ├── metrics.go             # 年化 / 夏普 / 最大回撤 / 胜率 / 盈亏比
-│   │   └── strategies.go          # 内置策略 registry
+│   │   ├── engine.go + metrics.go + strategies.go
 │   ├── indicator/                 # G11 技术指标纯函数包
-│   │   ├── indicator.go           # MA / EMA / MACD / KDJ / BOLL / RSI
-│   │   ├── signal.go              # 金叉死叉 / 突破 / 超买超卖
-│   │   └── pattern.go             # 头肩顶 / 头肩底 / 双底 / 双顶 / 三角 / 通道
-│   ├── jobs/                      # robfig/cron 调度任务
-│   │   ├── stock_list_sync.go     # 每周日全量
-│   │   ├── index_list_sync.go     # 指数列表
-│   │   ├── industry_sync.go       # 行业分类
-│   │   ├── kline_sync.go          # 日 K 增量
-│   │   ├── quote_sync.go          # 实时快照
-│   │   ├── daily_analysis.go      # 工作日 18:00 跑 LLM 决策 + 推送
-│   │   └── job_log.go             # JobLog 落库 + 失败重试封装
+│   │   ├── indicator.go + signal.go + pattern.go
+│   ├── jobs/                      # robfig/cron 调度任务（~20 个文件）
+│   │   ├── dispatch.go + lock.go + job_log.go + test_helpers.go  # 基础设施
+│   │   ├── stock_list_sync.go + index_list_sync.go + industry_sync.go + kline_sync.go + quote_sync.go + quote_push.go
+│   │   ├── financial_sync.go + financial_upsert.go
+│   │   ├── daily_analysis.go      # LLM 决策 + 推送
+│   │   ├── depth_poll.go + large_order_poll.go + extra_signals_sync.go  # G18.0/4/10 + cleanup
+│   │   ├── pankou_housekeep.go    # G18.9 config 化 retention
+│   │   ├── chip_distribution_sync.go + top_list_sync.go + zt_pool_sync.go + forecast_batch.go  # G16 / G17 / G13.4
+│   │   ├── ai_pick_sync.go + auto_trade_sync.go + news_sync.go + snapshot_daily.go  # G19 / G20 / G21
 │   ├── source/                    # 外部数据源（HTTP 调用，不绑 SDK）
 │   │   ├── source.go + manager.go # 抽象接口 + provider registry
-│   │   ├── akshare/               # akshare HTTP 客户端（kline/quote/index/industry/stock）
-│   │   ├── tushare/               # tushare token 鉴权版
+│   │   ├── akshare/               # kline/quote/index/industry/stock/large_order/chip
+│   │   ├── tushare/               # token 鉴权版
+│   │   ├── tencent/               # 腾讯财经备用源
 │   │   ├── llm/                   # Mock + OpenAI-compatible + Manager
 │   │   ├── news/                  # eastmoney 实时新闻 + mock
 │   │   └── notify/                # 6 通道 + Manager
-│   ├── model/                     # GORM 模型
-│   │   ├── stock.go               # stock
-│   │   ├── index_basic.go         # index_basic
-│   │   ├── industry.go            # industry
-│   │   ├── kline.go               # kline_daily + kline_30m
-│   │   ├── quote_realtime.go      # quote_realtime
-│   │   ├── financial.go           # financial_balance/cashflow/income/indicator
-│   │   ├── forecast.go            # prediction + model_training + industry_snapshot
-│   │   ├── user.go                # user + watchlist + portfolio + position + job_log
+│   ├── model/                     # GORM 模型（24 文件，36 张表）
+│   │   ├── stock.go + index_basic.go + industry.go
+│   │   ├── kline.go + quote_realtime.go + depth_snapshot.go (G18.0)
+│   │   ├── large_order.go + cancel_signal.go (G18.4) + orderbook_imbalance.go + spread_signal.go (G18.10a) + book_lock_signal.go (cleanup)
+│   │   ├── financial.go + forecast.go + signal.go
+│   │   ├── ai_pick.go (G19)
+│   │   ├── top_list.go (G17.0) + zt_pool.go (G17.1) + chip.go (G16) + news.go (G21)
+│   │   ├── user.go                # user + watchlist + portfolio + position + position_transaction + portfolio_snapshot + job_log (G7 / G14.3 / G20)
 │   │   ├── decision_dashboard.go  # analysis_reports + agent_conversations
-│   │   ├── signal.go              # tech_analysis_results + signal_points
-│   │   └── backtest.go            # backtest_runs + backtest_trades
+│   │   ├── scheduler.go           # G14.1 scheduler_jobs
+│   │   ├── paper_trade.go (G20.1)
+│   │   ├── backtest.go            # backtest_runs + backtest_trades
+│   │   ├── request/ + response/   # DTO（部分 handler 用）
+│   │   ├── automigrate.go         # GORM AutoMigrate 注册入口
+│   │   └── errors.go
 │   ├── initialize/                # 启动顺序（每子系统一个文件）
 │   │   ├── config.go + log.go + gorm.go + redis.go
-│   │   ├── source_manager.go      # 含 MarketService 装配
-│   │   ├── llm_manager.go + news_manager.go + notify_manager.go
-│   │   ├── analysis_manager.go + agent_manager.go
-│   │   ├── tech_analysis_manager.go + backtest_manager.go
+│   │   ├── source_manager.go + llm_manager.go + news_manager.go + notify_manager.go
+│   │   ├── analysis_manager.go + agent_manager.go + tech_analysis_manager.go + backtest_manager.go
 │   │   ├── scheduler.go + router.go
 │   ├── core/                      # 跨服务基础设施
 │   │   └── scheduler.go           # robfig/cron 封装 + EntryID + PrevRun
-│   ├── global/                    # 13 个 AH_* 单例
-│   │   └── global.go              # AH_CONFIG/VP/LOG/DB/REDIS/SOURCE_MGR/LLM_MGR/...
-│   ├── middleware/                # Zap logger + CORS
-│   ├── router/                    # Gin 路由注册
-│   │   └── router.go              # 唯一一处注册路由
-│   ├── config/                    # Viper 配置 struct
+│   ├── global/                    # 22 个 AH_* 单例
+│   │   └── global.go              # AH_CONFIG/VP/LOG/DB/REDIS/SOURCE_MGR/LLM_MGR/NEWS_AGG/...
+│   ├── middleware/                # Zap logger + CORS + recovery
+│   ├── router/                    # Gin 路由注册（63 端点集中点）
+│   │   └── router.go
+│   ├── config/                    # Viper 配置 struct（含 G18.9 PankouConfig / G20.3 PankouConfig.SpreadWindow）
 │   ├── plugin/                    # 预留：可插拔能力
 │   ├── docs/                      # swagger 生成产物（预留）
 │   ├── resource/                  # 静态资源（预留）
@@ -285,12 +314,15 @@ alphahunter/
 │
 ├── frontend/                      # Vue 3 + TS 5 + Vite + Element Plus + ECharts
 │   ├── src/
-│   │   ├── views/                 # 13 个视图（Dashboard/StockDetail/Industry/...）
-│   │   ├── api/                   # 8 个 axios 客户端（market/analyses/agent/backtest/...）
+│   │   ├── views/                 # ~15 个视图（Dashboard/StockDetail/Industry/Portfolio/Auth/Scheduler/...）
+│   │   ├── api/                   # ~15 个 axios 客户端（market/analyses/agent/backtest/extra_signals/depth/...）
+│   │   ├── components/            # ~25 个公共组件（KLine / IndustryPie / ImbalancePanel / SpreadSignalPanel / BookLockPanel / DepthProfilePanel / ExtraSignalsAggregateChart / CancelSignalBarChart / ...）
+│   │   ├── composables/           # useWebSocket / useTheme
+│   │   ├── utils/                 # cancel_signal_buckets / extra_signals_buckets / large_order_aggregates
 │   │   ├── router/                # Vue Router 配置
-│   │   ├── components/            # 公共组件（KLine / IndustryPie / ...）
+│   │   ├── stores/                # Pinia stores（用户 / 自选 / 调度）
 │   │   └── main.ts
-│   ├── tests/                     # vitest
+│   ├── tests/                     # vitest（~30 个 test 文件，315+ tests）
 │   ├── vite.config.ts             # dev proxy → http://localhost:8888
 │   └── vitest.config.ts           # 独立配置，不 merge vite 插件
 │
@@ -300,39 +332,51 @@ alphahunter/
 │
 ├── docker/                        # Dockerfile + nginx 配置
 ├── docs/
-│   ├── ARCHITECTURE.md            # 本文档
-│   └── GOTCHAS.md                 # 项目级踩坑集中地
+│   ├── ARCHITECTURE.md            # 本文档（v2.1）
+│   ├── PHASES.md                  # 实施阶段详情（v2.1 同步，~50 阶段）
+│   └── GOTCHAS.md                 # 项目级踩坑集中地（v2.1 累计 50+ 条）
 ├── docker-compose.yml             # 多 profile：mysql / redis / backend / frontend
 ├── AGENTS.md                      # AI agent 协作规约
 └── README.md
 ```
 
+**v2.1 vs v2.0 增量（仅列出新增 / 大改）**：
+- `api/v1/`: 11 → 25 文件（+14: ai_pick / auth / cancel_signal / chip / depth / extra_signals / financial / forecast / industry / large_order / news / paper_trade / portfolio / position / scheduler_config / snapshot / top_list / transaction / watchlist / ws_helper / zt_pool）
+- `service/`: ~10 → ~25 文件（+15: chip / depth / large_order / cancel_signal / extra_signals / book_lock / ai_pick / auto_trade / paper_trade / news / portfolio / position / transaction / auth / top_list / zt_pool / scheduler_config）
+- `model/`: 10 → 24 文件（+14: depth_snapshot / large_order / cancel_signal / orderbook_imbalance / spread_signal / book_lock_signal / ai_pick / chip / top_list / zt_pool / news / scheduler / paper_trade / automigrate + request/response 子包）
+- `jobs/`: 7 → ~20 文件（+13: depth_poll / large_order_poll / extra_signals_sync / pankou_housekeep / chip_distribution_sync / top_list_sync / zt_pool_sync / forecast_batch / ai_pick_sync / auto_trade_sync / news_sync / snapshot_daily / financial_upsert）
+- `source/`: 5 → 6 子包（+tencent/）
+- `global/`: 13 → 22 单例（+AH_BOOK_LOCK_SVC / AH_PAPER_TRADE_HDL 等）
+- `frontend/components/`: ~10 → ~25（+ImbalancePanel / SpreadSignalPanel / BookLockPanel / DepthProfilePanel / ExtraSignalsAggregateChart / CancelSignalBarChart / LargeOrderSideFlow / CancelSignalBadge / AIPickBadge / NewsPanel / ...）
+- `frontend/utils/`: 0 → 3 工具函数（cancel_signal_buckets / extra_signals_buckets / large_order_aggregates）
+
 ---
 
-## 5. 数据库 Schema（24 张表）
+## 5. 数据库 Schema（36 张表）
 
 > 主键策略：**自增 BIGINT** + 业务唯一键（如 `ts_code + trade_date`）联合唯一约束
 > 时间字段：K 线 / 报告期用 **DATE**；快照 / 实时用 **DATETIME(3)** 毫秒精度
 > 字符集：**utf8mb4 / utf8mb4_unicode_ci**
 > 索引：**(ts_code, trade_date DESC)** 等组合索引覆盖核心查询
-> 迁移：启动时 `global.AH_DB.AutoMigrate(...)`（见 `main.go:67`），幂等可重复跑
+> 迁移：启动时 `global.AH_DB.AutoMigrate(...)`（见 `server/model/automigrate.go`），幂等可重复跑
+> **v2.1 同步**：G13-G18.x 阶段新增 12 张表，从 v2.0 的 24 张扩展到 36 张
 
-### 5.1 元数据表（4 张）
+### 5.1 元数据表（3 张）
 
 | 表名 | 模型 | 主键 / 唯一键 | 核心字段 |
 | --- | --- | --- | --- |
 | `stock` | `model.Stock` | id / `ts_code` UNIQUE | ts_code, symbol, name, industry, industry_code, market, list_date, is_active, extra(JSON) |
 | `index_basic` | `model.IndexBasic` | id / `ts_code` UNIQUE | ts_code, name, market, publisher, category, list_date, is_active |
 | `industry` | `model.Industry` | id / `code` UNIQUE | code, name, level, parent_code |
-| `industry_snapshot` | `model.IndustrySnapshot` | id / `(industry_code, snapshot_date)` UNIQUE | pe_avg, pb_avg, change_pct_*, net_inflow, top_stocks(JSON) |
 
-### 5.2 行情表（3 张）
+### 5.2 行情表（4 张）
 
 | 表名 | 模型 | 唯一键 | 核心字段 |
 | --- | --- | --- | --- |
 | `kline_daily` | `model.KlineDaily` | `(ts_code, trade_date)` | open/high/low/close, pre_close, change_pct, vol, amount, turnover_rate, adj_factor |
 | `kline_30m` | `model.Kline30M` | `(ts_code, trade_time)` | open/high/low/close, vol, amount |
 | `quote_realtime` | `model.QuoteRealtime` | id 自增 | ts_code, snapshot_time, price, bid1/ask1/volume, 索引 `(ts_code, snapshot_time)` |
+| `depth_snapshot` | `model.DepthSnapshot` (G18.0) | `(ts_code, snapshot_time, side, level)` UNIQUE | ts_code, snapshot_time, side(buy/sell), level(1-10), price, volume, order_count |
 
 ### 5.3 基本面表（4 张）
 
@@ -350,36 +394,75 @@ alphahunter/
 | `tech_analysis_results` | `model.TechAnalysisResult` | id / `(ts_code, trade_date, timeframe)` | indicator_payload(JSON), signal_summary, pattern_summary, computed_at |
 | `signal_points` | `model.SignalPoint` | id / 索引 `(ts_code, trade_date)` | kind (MA_CROSS/MACD/BOLL/KDJ/RSI/PATTERN), direction, strength, payload(JSON) |
 
-### 5.5 AI / LLM 表（4 张，G10）
+### 5.5 AI / 选股 / 预测表（5 张）
 
 | 表名 | 模型 | 唯一键 | 核心字段 |
 | --- | --- | --- | --- |
-| `analysis_reports` | `model.AnalysisReport` | id | ts_code, status(pending/success/failed), score, recommendation, summary, dashboard(JSON), error |
-| `agent_conversations` | `model.AgentConversation` | id | session_id, ts_code, strategy_id, title, messages(JSON), last_message_at |
-| `prediction` | `model.Prediction` | id / 索引 `(ts_code, predict_date DESC)` | model_name, target_date, horizon, direction, prob_up/down, predicted_return, confidence, features(JSON), is_actual_filled, actual_return |
-| `model_training` | `model.ModelTraining` | id / 索引 `(model_name, version)` | train_start/end, metrics(JSON), params(JSON), artifact_path, status, started_at, finished_at |
+| `analysis_reports` | `model.AnalysisReport` (G10) | id | ts_code, status(pending/success/failed), score, recommendation, summary, dashboard(JSON), error |
+| `agent_conversations` | `model.AgentConversation` (G10) | id | session_id, ts_code, strategy_id, title, messages(JSON), last_message_at |
+| `prediction` | `model.Prediction` (G10) | id / 索引 `(ts_code, predict_date DESC)` | model_name, target_date, horizon, direction, prob_up/down, predicted_return, confidence, features(JSON), is_actual_filled, actual_return |
+| `model_training` | `model.ModelTraining` (G10) | id / 索引 `(model_name, version)` | train_start/end, metrics(JSON), params(JSON), artifact_path, status, started_at, finished_at |
+| `ai_pick` | `model.AIPick` (G19) | id / 索引 `(ts_code, predict_date)` | as_of, action(buy/sell/hold), confidence, reason, raw_response(JSON), created_at |
 
-### 5.6 回测表（2 张，G12）
+### 5.6 龙虎榜 / 涨停 / 筹码 / 资讯（4 张）
+
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `top_list` | `model.TopList` (G17.0) | id / 索引 `(trade_date, ts_code)` | trade_date, ts_code, name, close, change_pct, net_buy, net_buy_pct, buy_amount, sell_amount, total_amount, turnover_rate, net_amount, net_rate, amount_rate, ts_sum, tag(涨停/炸板/...), listed_reason |
+| `zt_pool` | `model.ZtPool` (G17.1) | id / 索引 `(trade_date, ts_code)` | trade_date, ts_code, name, zt_price, change_pct, zt_time, zt_type, reason, amount, lp_amount, lp_count, zs_amount, turnover_rate, fund_amount, is_new, is_again, limit_order |
+| `chip_distribution_results` | `model.ChipDistributionResult` (G16) | id / 索引 `(ts_code, trade_date)` | ts_code, trade_date, buckets(JSON: price → volume), main_cost, cost_50, cost_90, concentration |
+| `news_article` | `model.NewsArticle` (G21) | id / 索引 `(ts_code, published_at DESC)` | ts_code, source, title, summary, url, content_hash, language, sentiment_score, published_at |
+
+### 5.7 盘口派生信号表（5 张，G18.0 + G18.10 + G18.10 cleanup）
+
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `large_order` | `model.LargeOrder` (G18.4) | id / 索引 `(ts_code, trade_date, side)` | ts_code, trade_date, time, side(buy/sell), tier(超大/大/中), level, price, volume, amount, net_amount |
+| `cancel_signal` | `model.CancelSignal` (G18.4) | id / 索引 `(ts_code, signal_time)` | ts_code, signal_time, side(buy/sell), level, price, volume_before, volume_drop, signal_type(rapid_drop/sudden_clear) |
+| `orderbook_imbalance` | `model.OrderBookImbalance` (G18.10a) | id / 索引 `(ts_code, signal_time)` | ts_code, signal_time, bid_total, ask_total, imbalance_pct, signal_type(imbalance_buy_extreme/sell_extreme), levels_used |
+| `spread_signal` | `model.SpreadSignal` (G18.10a) | id / 索引 `(ts_code, signal_time)` | ts_code, signal_time, bid1, ask1, curr_spread_pct, baseline_spread_pct, ratio, signal_type(spread_widening), window_minutes |
+| `book_lock_signal` | `model.BookLockSignal` (G18.10 cleanup) | id / 索引 `(ts_code, signal_time)` | ts_code, signal_time, bid1, ask1, lock_type(crossed/locked/unknown) |
+
+**关键设计**：5 张表统一 `(ts_code, signal_time)` 复合索引 + 10s hot tier 写入 + 30s dedup；详见 §6.4 派生信号章节。
+
+### 5.8 行业 / 调度表（2 张）
+
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `industry_snapshot` | `model.IndustrySnapshot` (G10) | id / `(industry_code, snapshot_date)` UNIQUE | industry_code, snapshot_date, pe_avg, pb_avg, change_pct_*, net_inflow, top_stocks(JSON) |
+| `scheduler_jobs` | `model.SchedulerJob` (G14) | id / `name` UNIQUE | name, description, cron_expr, enabled, last_run_at, next_run_at, last_status, last_error, created_at, updated_at |
+
+**v2.0 没覆盖**：`industry_snapshot` 在 v2.0 §5.1 元数据表里，v2.1 归到行业类（更准确）；`scheduler_jobs` 是 G14 新增，DB-driven 调度核心。
+
+### 5.9 用户 / 自选 / 组合 / 模拟交易（8 张，G7 + G14 + G20）
+
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `user` | `model.User` (G7) | id / `username` UNIQUE | username, email, password_hash(bcrypt), is_active, created_at |
+| `watchlist` | `model.Watchlist` (G7) | id / `(user_id, ts_code, group_name)` UNIQUE | user_id, ts_code, group_name, sort_order, note |
+| `portfolio` | `model.Portfolio` (G7) | id / 索引 `(user_id)` | user_id, name, initial_cash, is_paper(G20), created_at |
+| `position` | `model.Position` (G7) | id / `(portfolio_id, ts_code)` UNIQUE | portfolio_id, ts_code, shares, avg_cost, open_date, note |
+| `position_transaction` | `model.PositionTransaction` (G20) | id / 索引 `(portfolio_id, ts_code, trade_date DESC)` | portfolio_id, ts_code, trade_date, side(buy/sell), price, qty, notional, source(manual/auto_ai_pick), source_pick_id, note |
+| `portfolio_snapshot` | `model.PortfolioSnapshot` (G20) | id / 索引 `(portfolio_id, snapshot_at DESC)` | portfolio_id, snapshot_at, total_value, cash, position_value, realized_pnl, unrealized_pnl |
+| `paper_trade` | `model.PaperTrade` (G20.1) | id / 索引 `(ts_code, trade_date DESC)` | user_id, ts_code, trade_date, side(buy/sell), price, qty, source(ai_pick/manual), ai_pick_id, pnl, status |
+| `job_log` | `model.JobLog` (G14.3) | id / 索引 `(job_name, started_at DESC)` | job_name, status, started_at, finished_at, records_affected, error_message |
+
+**v2.0 vs v2.1 差异**：
+- v2.0 §5.7 写"5 张"用户域（user / watchlist / portfolio / position / job_log），job_log 当时还没建（是 G14.3 跟 scheduler_jobs 一起加的）
+- v2.1 补 4 张：position_transaction（G20 paper-trade 用）/ portfolio_snapshot（G20 净值快照）/ paper_trade（G20.1）/ scheduler_jobs（移到 §5.8 行业/调度）
+
+### 5.10 回测表（2 张，G12）
 
 | 表名 | 模型 | 唯一键 | 核心字段 |
 | --- | --- | --- | --- |
 | `backtest_runs` | `model.BacktestRun` | id | strategy_id, ts_code, start_date, end_date, initial_cash, metrics(JSON), equity_curve(JSON), config(JSON), status, finished_at |
 | `backtest_trades` | `model.BacktestTrade` | id / 索引 `(run_id, trade_date)` | run_id, trade_date, side(buy/sell), price, qty, notional, commission, realized_pnl, note |
 
-### 5.7 用户 / 自选 / 组合（5 张，G7）
-
-| 表名 | 模型 | 唯一键 | 核心字段 |
-| --- | --- | --- | --- |
-| `user` | `model.User` | id / `username` UNIQUE | username, email, password_hash(bcrypt), is_active, created_at |
-| `watchlist` | `model.Watchlist` | id / `(user_id, ts_code, group_name)` UNIQUE | user_id, ts_code, group_name, sort_order, note |
-| `portfolio` | `model.Portfolio` | id / 索引 `(user_id)` | user_id, name, initial_cash, created_at |
-| `position` | `model.Position` | id / `(portfolio_id, ts_code)` UNIQUE | portfolio_id, ts_code, shares, avg_cost, open_date, note |
-| `job_log` | `model.JobLog` | id / 索引 `(job_name, started_at DESC)` | job_name, status, started_at, finished_at, records_affected, error_message |
-
-**24 张表总览**：
-- 元数据 4 + 行情 3 + 基本面 4 + 技术 2 + AI/LLM 4 + 回测 2 + 用户域 5 = **24**
+**36 张表总览**（v2.1 同步）：
+- 元数据 3 + 行情 4 + 基本面 4 + 技术 2 + AI/选股 5 + 龙虎榜/涨停/筹码/资讯 4 + 盘口派生 5 + 行业/调度 2 + 用户域 8 + 回测 2 = **36**
 
 > **Schema 演进纪律**：新建表 / 加列都通过 GORM model 的 struct tag 描述，启动时 `AutoMigrate` 自动同步。**不引入 alembic / migrate CLI**（AGENTS.md §3 已说明）；改动后跑一遍 `go test ./model` 验证 model 与 DB 一致。
+> **v2.1 特别提示**：v2.0 §5.7 把 job_log 列在用户域（24 张表计算时是 5+0=5），但实际 job_log 是 G14.3 跟 scheduler_jobs 配套的审计表；v2.1 拆开并按主类别归位。
 
 ---
 
@@ -555,17 +638,23 @@ core.Scheduler 包装 robfig/cron v3
 ## 7. API 设计
 
 > 实际路由见 `server/router/router.go`。下方表与代码 1:1 对齐，加新路由只改一个文件。
+> **v2.1 同步**：G14-G18.x 阶段新增 ~30 个端点（scheduler CRUD / forecast / chip / top-list / zt-pool / depth / large-order / cancel-signal / orderbook-imbalance / spread-signal / book-lock / depth-aggregate / ai-pick / news / paper-trade / auth），从 v2.0 的 ~15 端点扩展到 62 端点（不含 WS）。
 
-### 7.1 系统 / 诊断
+### 7.1 系统 / 诊断 / 调度
 
 | 方法 | 路径 | Handler | 说明 |
 | --- | --- | --- | --- |
 | GET | `/health` | `v1.HealthHandler` | k8s probe 约定，不带 `/api` 前缀 |
 | GET | `/api/v1/stock/count` | `v1.StockCountHandler` | stock 表行数快速校验 |
-| GET | `/api/v1/system/scheduler` | `v1.SchedulerHandler` | 列出所有 job 及其 next run |
+| GET | `/api/v1/system/scheduler` | `v1.SchedulerHandler` | 列出所有运行中 job 及其 next run（G3） |
 | POST | `/api/v1/system/scheduler/run` | `v1.RunJobHandler` | 手动触发 job（同步执行，返回结果） |
+| GET | `/api/v1/system/scheduler/jobs` | `v1.ListSchedulerJobsHandler` | 列出 DB 中注册的 job（G14.1 CRUD 起点） |
+| POST | `/api/v1/system/scheduler/jobs` | `v1.CreateSchedulerJobHandler` | 创建新 job（DB-driven，不再写 YAML） |
+| GET | `/api/v1/system/scheduler/jobs/:name` | `v1.GetSchedulerJobHandler` | 单个 job 详情 |
+| PUT | `/api/v1/system/scheduler/jobs/:name` | `v1.UpdateSchedulerJobHandler` | 更新 cron / enabled / 描述 |
+| DELETE | `/api/v1/system/scheduler/jobs/:name` | `v1.DeleteSchedulerJobHandler` | 删除 job |
 
-### 7.2 行情（G4.2）
+### 7.2 行情（G4.2 + G4.7）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -576,8 +665,11 @@ core.Scheduler 包装 robfig/cron v3
 | GET | `/api/v1/stocks/quote` | 批量报价 `?codes=600519.SH,000001.SZ` |
 | GET | `/api/v1/indices` | 指数列表 |
 | GET | `/api/v1/industries` | 行业列表（按 level 过滤） |
+| GET | `/api/v1/stocks/:code/financial` | 个股最新财务快照（G5） |
+| GET | `/api/v1/stocks/:code/financial/history` | 个股历史财报 |
+| GET | `/api/v1/industry/:code/stocks` | 行业成分股 |
 
-### 7.3 AI 决策 / Agent（G10.2-G10.9）
+### 7.3 AI 决策 / Agent / 选股（G10.2-G10.9 + G19）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -588,28 +680,84 @@ core.Scheduler 包装 robfig/cron v3
 | POST | `/api/v1/agent/chat` | 多轮对话（session_id + strategy_id + question） |
 | GET | `/api/v1/agent` | 会话列表 |
 | GET | `/api/v1/agent/:id` | 单会话历史 messages |
+| GET | `/api/v1/ai-pick?date=YYYY-MM-DD` | 某日全部 ai_pick（G19.1） |
+| GET | `/api/v1/ai-pick/code/:tsCode?days=N` | 单 code 历史 ai_pick |
+| GET | `/api/v1/ai-pick/code/:tsCode/latest` | 单 code 最新 ai_pick |
+| GET | `/api/v1/ai-pick/generate` | GET mirror（前端偶尔用 GET） |
+| POST | `/api/v1/ai-pick/generate` | 触发 LLM 选股（body: `{ts_code, as_of?}`） |
 
-### 7.4 技术分析（G11.4）
+### 7.4 技术分析 / 预测（G11.4 + G13.4）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/analysis/:ts_code` | 单只股票的技术分析（指标 + 信号 + 形态） |
 | POST | `/api/v1/analysis/batch` | 批量（券商 / 自选股场景） |
+| GET | `/api/v1/forecast/rank` | 预测排名榜（G13.4 batch 持久化） |
+| GET | `/api/v1/forecast/:code` | 单只预测详情 |
 
-> 与 `/analyses`（LLM dashboard）路径上故意区分开——前者是纯指标管线，后者是 LLM 决策报告。
+### 7.5 筹码 / 龙虎榜 / 涨停 / 资讯（G16.4 + G17.0 + G17.1 + G21.1）
 
-### 7.5 回测（G12.3）
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/chip/:ts_code` | 单只筹码分布（G16.4） |
+| GET | `/api/v1/top-list?date=YYYY-MM-DD` | 龙虎榜日榜（G17.0） |
+| GET | `/api/v1/top-list/code/:tsCode?days=N` | 单 code 龙虎榜历史 |
+| GET | `/api/v1/zt-pool?date=YYYY-MM-DD` | 涨停板日榜（G17.1） |
+| GET | `/api/v1/zt-pool/code/:tsCode?days=N` | 单 code 涨停历史 |
+| GET | `/api/v1/news?date=YYYY-MM-DD` | 资讯 / 公告日榜（G21.1） |
+| GET | `/api/v1/news/code/:tsCode?days=N` | 单 code 资讯历史 |
+| GET | `/api/v1/news/code/:tsCode/latest?limit=N` | 单 code 最新 N 篇 |
+
+### 7.6 盘口深度 / 大单 / 撤单代理（G18.0 + G18.4 + G18.10 + G18.10 cleanup + G18.x.a）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/depth/:tsCode` | 最新 1 个 snapshot（20 row = 2 side × 10 level，G18.0） |
+| GET | `/api/v1/depth/:tsCode/history?minutes=N` | time-windowed history（G18.4 配合 G18.5 前端 chart） |
+| GET | `/api/v1/depth/:tsCode/aggregate?period=1m/5m/15m` | bucketed volume profile（G18.x.a backend aggregation） |
+| GET | `/api/v1/large-order/:tsCode?minutes=N` | 大单流（日聚合 per tier，G18.4） |
+| GET | `/api/v1/cancel-signal/:tsCode?minutes=N` | 撤单代理事件（G18.4，proxy heuristic 非真实撤单） |
+| GET | `/api/v1/orderbook-imbalance/:tsCode?minutes=N` | 订单簿不平衡事件（G18.10a） |
+| GET | `/api/v1/spread-signal/:tsCode?minutes=N` | L1 价差扩大事件（G18.10a，window 5m 默认可通过 `pankou_config.spread_window` 配） |
+| GET | `/api/v1/book-lock/:tsCode?minutes=N` | L1 倒挂 / 锁价事件（G18.10 cleanup，bid ≥ ask 触发） |
+
+> **G18.10a 三表对同一份 depth_snapshot 数据算三种 anomaly**：imbalance (|bid-ask|/(bid+ask) ≥ 0.7) / spread_widening (curr_spread / 5min_baseline ≥ 1.5x) / book_lock (bid ≥ ask)。三者都骑 10s hot tier tick，30s dedup。详见 §6.4 派生信号 + docs/PHASES.md G18.10a。
+
+### 7.7 模拟交易（G20.0 + G20.3 + G20.3 ext）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/paper-trade/summary` | 用户模拟组合总览（cash + 持仓 + 净值） |
+| GET | `/api/v1/paper-trade/win-rate?days=N&min_confidence=X` | 胜率（含 G20.3 ext 置信度过滤） |
+| GET | `/api/v1/paper-trade/equity-curve?days=N&min_confidence=X` | 净值曲线（含 G20.3 ext 置信度过滤） |
+
+> 模拟交易"不写新表"，复用 `portfolio.is_paper` + `position_transaction.source` + `position_transaction.source_pick_id` 列区分真实/模拟/手工/AI 选股来源。详细见 §6.7 + docs/PHASES.md G20.0。
+
+### 7.8 回测（G12.3 + G12.7 async）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/backtest/strategies` | 可用策略列表 |
 | POST | `/api/v1/backtest/run` | 跑回测（同步返回 metrics + equity_curve + trades） |
+| POST | `/api/v1/backtest/async-run` | 异步回测（长任务 G12.7 加的，避免 HTTP timeout） |
 | GET | `/api/v1/backtest/runs` | 历史 runs |
 | GET | `/api/v1/backtest/runs/:id` | 单次 run 详情 |
 
-### 7.6 WebSocket
+### 7.9 鉴权（G7.1）
 
-> 当前未启用（Go era 暂未迁入；Python era 时代 `/ws/market` 计划在 G14+ 重新引入，参见 §9）。
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/v1/auth/signup` | 注册（开发期，无邀请码） |
+| POST | `/api/v1/auth/login` | 登录（返回 access + refresh JWT） |
+
+### 7.10 WebSocket
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/ws/market` | 实时行情推送（G14+ 重新引入，承接 Python era 的 `/ws/market` 计划） |
+| GET | `/api/v1/ws/stats` | WS 连接 / 订阅统计（监控用） |
+
+**62 端点 v2.1 完整覆盖**：7.1 调度 9 + 7.2 行情 10 + 7.3 AI 12 + 7.4 技术 4 + 7.5 筹码/榜单 8 + 7.6 盘口 8 + 7.7 模拟 3 + 7.8 回测 5 + 7.9 鉴权 2 + 7.10 WS 2 = 63（不重复计算 `/ai-pick/generate` GET mirror）。**v2.0 时 15 端点 → v2.1 63 端点**（+48 增量）。
 
 ---
 
@@ -636,12 +784,14 @@ core.Scheduler 包装 robfig/cron v3
 
 ## 9. 实施路线图
 
-### 9.1 已完成（main 分支 39 个 commit，HEAD = `9224cf0`）
+### 9.1 已完成（main 分支 200+ commit，HEAD = `91823a7`）
+
+> **v2.1 同步**：G13-G18.x 阶段全部完成（详见 `docs/PHASES.md` 每个 phase section）。下表只列**阶段级别**摘要，详细子阶段见 PHASES.md。
 
 | 阶段 | 内容 | 关键 commit |
 | --- | --- | --- |
 | **G0** | Go 重启脚手架 / Viper+GORM+Zap / `/health` / CORS | `02bcc84` |
-| **G1** | GORM 模型（24 张表） | `02bcc84` |
+| **G1** | GORM 模型（24 张表 v2.0 baseline） | `02bcc84` |
 | **G2** | 数据源层（akshare / tushare HTTP client + Manager 抽象） | `f42fac5` |
 | **G3** | robfig/cron 调度 + jobs + JobLog | `7e360d6` |
 | **G4** | 行情 API（DB-first + jobs sync） | `d88c466` → `feda8ce` |
@@ -653,27 +803,48 @@ core.Scheduler 包装 robfig/cron v3
 | **G10** | LLM Intelligence Suite（G10.0-G10.10） | `e3a055b` → `f3cdf2a` |
 | **G11** | 技术分析重做（指标引擎 / 信号 / 形态 / LLM 集成 / K 线 UI） | `a58a5be` → `e6dba30` |
 | **G12** | 回测（引擎 / API / UI / G11 策略 / auto-init DB） | `7d7482a` → `70ddc7e` |
+| **G13** | 预测落地（forecast batch 持久化 + scheduler 配 + 前端） | `1bc49a2` → `3a99c0f` |
+| **G14** | 调度 UI（DB-driven config + CRUD API + admin 页面） | `fec9514` |
+| **G14.3** | 调度 ops UI（job_log 审计 / 健康检查） | `6de73f3` |
+| **G15** | 数据同步 meta（zombie job_log cleanup 等） | `80a3131` |
+| **G16** | 筹码分布（service + REST + G16.4 schema + 测试） | G16.x 多 commit |
+| **G17.0** | 龙虎榜（top_list 表 + service + REST + 前端） | G17.0 |
+| **G17.1** | 涨停板（zt_pool 表 + service + REST + 前端） | G17.1 |
+| **G17.5** | 龙虎榜 / 涨停 UI polish | `f6c9576` 等 |
+| **G18.0-G18.5** | 盘口（depth_snapshot + large_order + cancel_signal + 3-cell panel） | G18.0-G18.5 |
+| **G18.9** | 盘口 config 化 retention | `a13cdc6` |
+| **G18.10** | order-book imbalance + spread signal + book lock | `c634534` → `521ea59` |
+| **G18.11** | 撤单柱状图 + 大单 side-flow bar + 盘口跨周期 | `f6c9576` → `1cb68b5` |
+| **G18.10/11 cleanup** | book_lock signal + period aggregation | `521ea59` → `64db36a` |
+| **G19** | AI 选股（ai_pick 表 + LLM generate + REST + 4 档 verdict badge） | G19.0-G19.5 |
+| **G20** | 模拟交易（paper-trade service + summary / win-rate / equity-curve） | G20.0-G20.4 |
+| **G20.3 ext** | paper-trade min_confidence filter | `348b9bd` |
+| **G20.3 cleanup** | spread_window config 化 + data-too-stale warn | `effb4df` → `cb52f77` |
+| **G21** | 资讯 / 公告（news 表 + aggregator + REST + 前端） | G21.0-G21.4 |
+| **G18.x** | depth period aggregation（volume profile over time） | `362254c` → `459dae8` |
 
-### 9.2 下一阶段方向（G13+ · **待 owner 拍板**）
+> 详细 commit hash 列表参见 `git log --oneline main` + `docs/PHASES.md` 每个 phase 行的"关键 commit"列。
 
-> 不预设路线，由 owner 根据实际使用情况定先后。下面是候选方向，每条都标了**前置依赖**和**预期收益**。
+### 9.2 下一阶段方向（G22+ · **待 owner 拍板**）
+
+> 不预设路线，由 owner 根据实际使用情况定先后。下面是候选方向，每条都标了**前置依赖**和**预期收益**。**v2.1 新增**：相比 v2.0 的 9 个 G13.x 候选，已 G13-G18.x 完成的就不再列；新增 long-term follow-up（per-fill source / housekeep / agent 平台化等）。
 
 | 候选 | 前置依赖 | 预期收益 | 风险 |
 | --- | --- | --- | --- |
-| **G13.1 — 回测异步化**（长任务走 job + 进度轮询） | 当前 POST 同步返回（G12.3） | 大数据量回测不阻塞 HTTP 连接；前端可显示进度 | 引入异步任务 ID 协议，前端要改造 |
-| **G13.2 — WebSocket 实时推送**（/ws/market 行情 + /ws/job 任务进度） | Redis pub/sub（已具备 AH_REDIS） | 行情实时性 + 回测进度可视化 | 鉴权 / 心跳 / 断线重连 |
-| **G13.3 — 预测模型落地**（G6 已搭 schema + 框架，缺实际 sklearn 模型） | 历史 K 线 + 财务数据已具备（跑 G4.3 + G5.2 job） | 完整闭环：数据 → 特征 → 模型 → 推理 → UI | 模型准确率天花板需 owner 接受"参考信号非交易信号" |
-| **G13.4 — 港股 / 美股扩展** | akshare 已支持；tushare 需另开 pro token | 数据范围从 A 股扩到全球主要市场 | 时区 / 交易日历 / 复权规则差异 |
-| **G13.5 — 多用户 + 权限** | 当前 user 表 + JWT 已具备 | 支持多人共用 / 团队场景 | 数据库 schema 微调 + 前端登录态切换 |
-| **G13.6 — Prometheus + Grafana 监控** | 无 | 服务可观测性 | 中等工作量，主要是 metrics 埋点 |
-| **G13.7 — 接口限流**（slowapi-go / 自实现 token bucket） | 无 | 防滥用 + 防 akshare 频次限制 | 限流策略要 owner 拍 |
-| **G13.8 — 回测策略市场**（用户上传自定义策略 + 共享） | backtest/ 引擎已抽象 Strategy 接口 | 社区化 | 安全沙箱 + 审核流程 |
-| **G13.9 — 实盘交易接入** | ⚠️ 不在首期（监管 + 合规复杂） | 真正闭环 | 合规 / 风控 / 资金账户；建议显式不做 |
+| **G22.1 — per-fill source 接入**（东财资金明细） | eastmoney push2his 公开端点可访问（dev box 不可达，需 owner 验证） | 大单 + book_lock 升级为真实逐笔成交；精度比 daily-aggregated 高 1 个数量级 | 网络受限 / 反爬 / G18.11b large_order `Price=0` 已有注释需重构 |
+| **G22.2 — depth profile 涨跌幅 / 板块归类视图** | G18.x.a volume profile 已具备 | 按板块归类深度走势，发现板块整体异动 | 行业分类准确度依赖 stock.industry_code |
+| **G22.3 — Agent 平台化**（多策略调度 + 用户自建） | G10 agent_conversations 已具备 | 让 owner 自定义 6 个策略之外的对话模板 | 策略沙箱 + 审核流程 |
+| **G22.4 — paper-trade 实盘对照**（拉券商 API 真实成交） | ⚠️ 监管 + 合规复杂 | 模拟 → 实盘闭环 | 建议显式不做（G13.9 同源） |
+| **G22.5 — Prometheus + Grafana 监控** | 无 | 服务可观测性（job 失败率 / API P99 / DB QPS） | 中等工作量，主要是 metrics 埋点 |
+| **G22.6 — 接口限流**（slowapi-go / 自实现 token bucket） | 无 | 防滥用 + 防 akshare 频次限制 | 限流策略要 owner 拍 |
+| **G22.7 — WebSocket 任务进度**（/ws/job 复用 G14.3 ops UI） | Redis pub/sub（已具备 AH_REDIS） | 回测 + 调度进度可视化 | 鉴权 / 心跳 / 断线重连 |
+| **G22.8 — housekeep 配置化收尾**（PankouConfig 已有，其他 retention 跟进） | G18.9 PankouConfig pattern 已具备 | 统一 retention / dedup window 调参入口 | 单点改动需扩 model + service + cron 3 处 |
+| **G22.9 — phase0~9 legacy worktree 清理** | 无 | 减少 worktree 列表噪音 | 7 个老 worktree 一次性 archive |
 
 **建议优先级（仅供参考）**：
-1. **G13.3 预测模型** —— 已有 schema / 框架，是「数据 → 投研」闭环的最后一环
-2. **G13.2 WebSocket** —— 行情实时性是 A 股投研刚需
-3. **G13.1 异步回测** —— 当前同步 POST 大数据量会 timeout
+1. **G22.1 per-fill source** —— G18.x 已把 daily-aggregated 信号做到极致，per-fill 是下一档精度的必经之路
+2. **G22.5 Prometheus 监控** —— job 失败率现在只能看 job_log 表（要写 SQL），监控能 surface 异常
+3. **G22.7 WebSocket 任务进度** —— 回测 + 调度执行时长现在 503/timeout 风险大，WS 推送是更友好的 UX
 
 ### 9.3 工程纪律（贯穿所有阶段）
 
@@ -692,25 +863,34 @@ core.Scheduler 包装 robfig/cron v3
 
 | 风险                       | 应对                                                                              |
 | -------------------------- | --------------------------------------------------------------------------------- |
-| akshare 频繁调用被封       | 已加 jobs 调度限频；下一步（G13.7）加应用层限流                                   |
-| 实时行情延迟               | akshare 是聚合源，秒级延迟；高频需求后期换券商 L2（G13.2 后）                    |
-| AI 预测准确率天花板         | UI 已强调"参考信号非交易信号"；G13.3 上线时再统一文案                             |
-| 数据合规                   | **不接入实盘交易接口**（G13.9 仍建议显式不做）                                    |
+| akshare 频繁调用被封       | 已加 jobs 调度限频；下一步（G22.6）加应用层限流                                   |
+| 实时行情延迟               | akshare 是聚合源，秒级延迟；高频需求后期换券商 L2                                |
+| AI 预测准确率天花板         | UI 已强调"参考信号非交易信号"；G19 verdict badge 4 档分级                          |
+| 数据合规                   | **不接入实盘交易接口**（G22.4 仍建议显式不做）                                    |
 | 单兵开发节奏               | worktree 分块 + 每块 < 1 天可 review                                               |
-| SQLite vs MySQL 行为差异   | GORM zero-value / DATETIME 精度等差异已在 [`docs/GOTCHAS.md`](./GOTCHAS.md) 集中记录 |
-| ARCHITECTURE.md 与代码漂移 | 本次重写对齐了 main HEAD（`9224cf0`）；后续每次大改动 owner 应主动要求同步文档  |
+| SQLite vs MySQL 行为差异   | GORM zero-value / DATETIME 精度等差异已在 [`docs/GOTCHAS.md`](./GOTCHAS.md) 集中记录（v2.1 累计 50+ 条） |
+| ARCHITECTURE.md 与代码漂移 | **v2.1 同步 G18.x 后**：PHASES.md 是 ground truth（每个 phase commit 后立即 append），ARCHITECTURE.md 滞后 1-2 阶段；G22.x 收尾时再做 v2.2 同步 |
+| 数据源 push2his 公开端点不可达 | dev box 网络受限，akshare 实时行情 + eastmoney 大单 / 资金明细公开端点偶发不可达；dev 部署前 owner 必须手验 |
+| per-fill source 数据精度差距 | 当前 G18.11b large_order `Price=0` 硬编码（eastmoney daily-aggregated per tier 不返 per-fill），book_lock 同样只有 L1 价格；G22.1 接入东财资金明细前这些"per-tick"信号都只是 daily-aggregated proxy |
+| spread_window / 派生信号参数硬编码 | G18.10a 多数 const hardcoded（`ImbalanceThreshold=0.7` / `SpreadWideningRatio=1.5` / `ImbalanceDedupSeconds=30`）；G20.3 cleanup a 只把 `SpreadWindowMinutes` 提到 config，其余仍 hardcoded；G22.8 跟进 |
+| Cron enabled 开关 yaml-vs-DB 漂移 | G14 把 job 迁到 DB-driven config 后 `config.yaml` 里的 `scheduler.jobs[].enabled` 字段被 Viper merge 时覆盖 DB 配置；老 job 改 DB 不会生效；详见 PHASES.md G14 已知遗留 |
+| 大数据量深度分桶内存压力 | G18.x.a 24h × 6 tick × 20 row = 57.6k row，limit 200k 设了 sanity check；超 200k 走 `ORDER BY DESC LIMIT N` 子查询还是 client-side 截断？G22.8 收尾统一 housekeep |
+| 静态资源 frontend 跨 worktree node_modules | monorepo + git worktree 切分支时，frontend/node_modules 不会自动带过来；fastest 复用主仓：`rm -f node_modules && ln -s ../../../frontend/node_modules node_modules`（绝对路径，不是相对）；详见 [`docs/GOTCHAS.md`](./GOTCHAS.md#frontend-node_modules-symlink-陷阱) |
+| 派 5 个 worktree 跨 minute boundary flake test | G18.x.a Aggregate 内部用 `time.Now()` 算 partial-bucket 边界，test fixture 用 `time.Date(...)` 跟 service 差几年 SQL 永远 miss；解法是 service 加 `aggregateWithNow` private variant 给 test pin time，public `Aggregate` 走 `time.Now()`；详见 GOTCHAS.md |
 
 ### 待确认 / 已决策
 
 1. ✅ **项目代号**：`alphahunter`
 2. ✅ **包名**：`alphahunter`（go module path）
 3. ✅ **数据库**：`MySQL 8.0`（utf8mb4 / utf8mb4_unicode_ci，无分区）
-4. ✅ **数据源主选**：`akshare` 主 + `tushare` 备
+4. ✅ **数据源主选**：`akshare` 主 + `tushare` 备；**per-fill 数据源（东财资金明细）待 owner 验证可访问性后再接**
 5. ✅ **LLM**：OpenAI-compatible 协议（Mock + 真实 provider 都走同一抽象）
 6. ✅ **UI 库**：`Element Plus`
-7. ⏳ **G13+ 优先级** —— 候选见 §9.2，owner 拍板
-8. ⏳ **WebSocket 鉴权机制** —— G13.2 上线前需定
-9. ⏳ **限流策略** —— G13.7 上线前需定（按 IP / 按 user / 按接口分级？）
+7. ✅ **G13-G18.x 全部完成**（200+ commit，36 张表，63 端点）
+8. ⏳ **G22+ 优先级** —— 候选见 §9.2，owner 拍板
+9. ⏳ **WebSocket 鉴权机制** —— G22.7 上线前需定
+10. ⏳ **限流策略** —— G22.6 上线前需定（按 IP / 按 user / 按接口分级？）
+11. ⏳ **per-fill 数据源端点 + 反爬策略** —— G22.1 开工前 owner 验证可访问性 + 选型
 
 ---
 
@@ -718,9 +898,10 @@ core.Scheduler 包装 robfig/cron v3
 
 | 文档 | 路径 | 状态 |
 | --- | --- | --- |
-| 架构文档（本文件） | [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) | v2.0 Go era（本次重写） |
-| 项目级踩坑集中地 | [`docs/GOTCHAS.md`](./GOTCHAS.md) | 维护中 |
-| 项目门面 | [`README.md`](../README.md) | v1.7（覆盖 G10 套件） |
+| 架构文档（本文件） | [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) | **v2.1 Go era · G18.x 同步**（本次重写） |
+| 实施阶段详情 | [`docs/PHASES.md`](./PHASES.md) | **v2.1 同步**（G0-G18.x 全部，~50 阶段，50+ 已知遗留条目） |
+| 项目级踩坑集中地 | [`docs/GOTCHAS.md`](./GOTCHAS.md) | 维护中（v2.1 累计 50+ 条，涵盖 G13-G18.x 高频踩坑） |
+| 项目门面 | [`README.md`](../README.md) | v1.7（覆盖 G10 套件；G18.x 同步建议下个 phase 单独走） |
 | AI agent 协作规约 | [`AGENTS.md`](../AGENTS.md) | v1.0 |
 | 后端启动 / 测试 / 代码质量 | [`server/README.md`](../server/README.md) | 需更新（G12 后） |
 | 前端启动 / 类型检查 / 构建 | [`frontend/README.md`](../frontend/README.md) | 需更新（G11.5 后） |
