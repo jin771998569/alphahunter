@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -212,6 +213,262 @@ func (s *DepthService) DeleteOlderThan(ctx context.Context, cutoff time.Time) (i
 		)
 	}
 	return res.RowsAffected, nil
+}
+
+// DepthBucket is the per-period volume aggregate returned by
+// Aggregate. One row per (ts_code, bucket_start) covering
+// the [since, now) window. Fields:
+//
+//   - bucket_start:      UTC minute-aligned left edge
+//   - bid_volume_total:  sum of volume (in 手) for side='buy',
+//                        all levels, all snapshots in the bucket
+//   - ask_volume_total:  same for side='sell'
+//   - bid_amount_total:  sum of price × volume for buy side
+//                        (the "money waiting on the bid")
+//   - ask_amount_total:  same for ask side
+//   - bid_order_count:   sum of order_count for buy side
+//   - ask_order_count:   same for ask side
+//   - snapshot_count:    distinct snapshot_time values in the
+//                        bucket — useful for "how many ticks
+//                        fired" telemetry
+//
+// G18.x.a: this is the "volume profile over time" series.
+// The frontend G18.x.b renders bid/ask volume as a stacked
+// bar chart (one bar per bucket) so the operator can see
+// "did the bid stack grow or shrink over the last 60 min".
+//
+// Volume / amount are decimal — same units as the source
+// (手 for volume, 元 for amount at price × volume).
+type DepthBucket struct {
+	BucketStart     time.Time
+	BidVolumeTotal  decimal.Decimal
+	AskVolumeTotal  decimal.Decimal
+	BidAmountTotal  decimal.Decimal
+	AskAmountTotal  decimal.Decimal
+	BidOrderCount   int64
+	AskOrderCount   int64
+	SnapshotCount   int
+}
+
+// Aggregate buckets the [now - windowMinutes, now) depth
+// history for tsCode into fixed-width UTC-aligned buckets
+// and returns per-bucket buy/sell totals. Used by the
+// G18.x.b frontend "volume profile over time" panel
+// (G18.x.a follow-up).
+//
+// Design notes:
+//
+//   - **No new table, no new cron.** The G18.3 hot poller
+//     already writes 1 depth_snapshot per (ts_code, side,
+//     level) every 10s. Aggregate reads from the same
+//     table — zero new IO, zero new scheduling.
+//
+//   - **Single SQL fetch + in-memory bucket.** At 60min ×
+//     6 ticks/min × 20 rows = 7200 rows per code per
+//     minute-resolution aggregation, or 60min × 6 ticks/min
+//     × 20 rows = 7200 rows (same) for 1min bucket. Worst
+//     case is 24h × 6 × 20 = 2880 × 20 = 57,600 rows for
+//     a 1-day 1m window. All under 100k rows, well within
+//     in-memory bucketing cost on Go map[time.Time]*struct.
+//
+//   - **UTC minute alignment** (same as G18.11a
+//     bucketCancelSignals + G18.10/11c bucketExtraSignals)
+//     so the same instant always lands in the same bucket
+//     regardless of when the function is called. The UI
+//     converts bucket_start to local time for display.
+//
+//   - **Partial "current" bucket excluded** — events at
+//     e.g. 10:30:30 won't show up in the 10:30-10:35
+//     bucket when caller passes now=10:30. This keeps
+//     bar heights comparable.
+//
+//   - **Empty buckets are emitted** so the bar chart
+//     shows a contiguous x-axis (e.g. 10:00-10:05 had 0
+//     ticks, 10:05-10:10 had 3 ticks).
+//
+// bucketMinutes clamped to [1, 60]. windowMinutes
+// clamped to [bucketMinutes, 1440] (matches the G18.4
+// depth/history clamp; the depth table is 1h TTL per
+// G18.3 housekeeping so larger windows are no-ops).
+func (s *DepthService) Aggregate(
+	ctx context.Context,
+	tsCode string,
+	bucketMinutes int,
+	windowMinutes int,
+) ([]DepthBucket, error) {
+	// Delegate to the time-pinnable variant with the
+	// current wall clock. Tests use aggregateWithNow
+	// directly to pin time and avoid cross-minute-boundary
+	// flakiness.
+	return s.aggregateWithNow(ctx, tsCode, bucketMinutes, windowMinutes, time.Now())
+}
+
+// aggregateWithNow is the testable variant of Aggregate
+// — caller supplies `now` so the partial-current-bucket
+// boundary and the bucket math are deterministic. Public
+// callers (handlers) go through Aggregate; tests call
+// this directly with a fixed `now` to avoid wall-clock
+// drift across the test setup / Aggregate call boundary.
+func (s *DepthService) aggregateWithNow(
+	ctx context.Context,
+	tsCode string,
+	bucketMinutes int,
+	windowMinutes int,
+	now time.Time,
+) ([]DepthBucket, error) {
+	tsCode = trimUpper(tsCode)
+	if tsCode == "" {
+		return nil, ErrBadRequest
+	}
+	bm := bucketMinutes
+	if bm < 1 {
+		bm = 1
+	}
+	if bm > 60 {
+		bm = 60
+	}
+	wm := windowMinutes
+	if wm < bm {
+		wm = bm
+	}
+	if wm > 1440 {
+		wm = 1440
+	}
+
+	bucketMs := int64(bm) * 60_000
+	windowMs := int64(wm) * 60_000
+	// Exclude partial current bucket (same boundary as
+	// the G18.11a / G18.10/11c bucket helpers).
+	currentBucketStartMs := (now.UnixMilli() / bucketMs) * bucketMs
+	firstBucketStartMs := currentBucketStartMs - windowMs
+	filterStart := time.UnixMilli(firstBucketStartMs)
+	filterEnd := time.UnixMilli(currentBucketStartMs)
+
+	// Single fetch: GORM's (ts_code, snapshot_time)
+	// composite index covers the WHERE, and the index
+	// ordering matches our ORDER BY so the planner
+	// returns rows in chronological order without a sort.
+	// Bound the row count to 200k as a sanity check — at
+	// 20 rows/snapshot and 10s hot tick, 200k = 16.7h of
+	// snapshots for a single code, well above the
+	// retention cap. If we see this fire, the cron is
+	// going wild or retention is broken.
+	var rows []model.DepthSnapshot
+	if err := s.db.WithContext(ctx).
+		Where("ts_code = ? AND snapshot_time >= ? AND snapshot_time < ?", tsCode, filterStart, filterEnd).
+		Order("snapshot_time asc, side asc, level asc").
+		Limit(200000).
+		Find(&rows).Error; err != nil {
+		return nil, Wrap(fmt.Sprintf("Depth.Aggregate: %v", err), ErrInternal)
+	}
+
+	// Walk rows and aggregate into per-bucket, per-side
+	// sums. We use a single Map keyed by
+	// bucket_start_unix_ms (int64) so we don't allocate
+	// a time.Time per lookup.
+	type bucketAcc struct {
+		bucketStart    time.Time
+		bidVol         decimal.Decimal
+		askVol         decimal.Decimal
+		bidAmt         decimal.Decimal
+		askAmt         decimal.Decimal
+		bidOrderCount  int64
+		askOrderCount  int64
+		snapshotTimes  map[int64]struct{} // dedup snapshot_time per bucket
+	}
+	accByBucket := make(map[int64]*bucketAcc, 64)
+	// Track the leftmost / rightmost populated bucket so
+	// we can range-walk later. Empty buckets BETWEEN
+	// populated ones are still emitted; buckets OUTSIDE
+	// [firstBucketStart, lastBucketStart] are skipped.
+	var (
+		firstSeenMs int64 = -1
+		lastSeenMs  int64 = -1
+	)
+
+	for _, r := range rows {
+		tsMs := r.SnapshotTime.UnixMilli()
+		// Drop any rows that landed in the partial current
+		// bucket (defensive — the SQL already excluded
+		// them, but the comparison is cheap).
+		if tsMs >= currentBucketStartMs {
+			continue
+		}
+		bucketKey := (tsMs / bucketMs) * bucketMs
+		acc, ok := accByBucket[bucketKey]
+		if !ok {
+			acc = &bucketAcc{
+				bucketStart:   time.UnixMilli(bucketKey),
+				snapshotTimes: make(map[int64]struct{}, 8),
+			}
+			accByBucket[bucketKey] = acc
+		}
+		// Price × volume (in 元) for the amount metric.
+		// Multiply first to keep precision, sum at the end.
+		amt := r.Price.Mul(r.Volume)
+		switch r.Side {
+		case "buy":
+			acc.bidVol = acc.bidVol.Add(r.Volume)
+			acc.bidAmt = acc.bidAmt.Add(amt)
+			acc.bidOrderCount += int64(r.OrderCount)
+		case "sell":
+			acc.askVol = acc.askVol.Add(r.Volume)
+			acc.askAmt = acc.askAmt.Add(amt)
+			acc.askOrderCount += int64(r.OrderCount)
+		default:
+			// Unknown side (defensive — the G18.1 source
+			// adapter only emits 'buy'/'sell'). Skip without
+			// counting rather than corrupting the bid/ask
+			// sums.
+			continue
+		}
+		// Dedup snapshot_time per bucket so the
+		// snapshot_count reflects distinct ticks, not
+		// 20x-per-tick (one per level per side).
+		acc.snapshotTimes[tsMs] = struct{}{}
+		if firstSeenMs == -1 || bucketKey < firstSeenMs {
+			firstSeenMs = bucketKey
+		}
+		if bucketKey > lastSeenMs {
+			lastSeenMs = bucketKey
+		}
+	}
+
+	// No data → return empty slice. Caller maps this to
+	// 404 (matches the G18.4 / G18.10b "no events" path).
+	if len(accByBucket) == 0 {
+		return []DepthBucket{}, nil
+	}
+
+	// Walk [firstSeenMs, lastSeenMs] in bucketMs steps
+	// and emit one row per bucket (including empty ones
+	// between first and last). Buckets outside
+	// [firstBucketStart, lastBucketStart] are skipped —
+	// they're the partial current bucket, already
+	// excluded by SQL.
+	lastBucketStart := lastSeenMs
+	firstBucketStart := firstSeenMs
+	out := make([]DepthBucket, 0, (lastBucketStart-firstBucketStart)/bucketMs+1)
+	for k := firstBucketStart; k <= lastBucketStart; k += bucketMs {
+		acc, ok := accByBucket[k]
+		if !ok {
+			out = append(out, DepthBucket{
+				BucketStart: time.UnixMilli(k),
+			})
+			continue
+		}
+		out = append(out, DepthBucket{
+			BucketStart:    acc.bucketStart,
+			BidVolumeTotal: acc.bidVol,
+			AskVolumeTotal: acc.askVol,
+			BidAmountTotal: acc.bidAmt,
+			AskAmountTotal: acc.askAmt,
+			BidOrderCount:  acc.bidOrderCount,
+			AskOrderCount:  acc.askOrderCount,
+			SnapshotCount:  len(acc.snapshotTimes),
+		})
+	}
+	return out, nil
 }
 
 // parseSQLiteTime parses a datetime string that may or may

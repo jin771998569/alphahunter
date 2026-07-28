@@ -158,15 +158,19 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/zt-pool/code/:tsCode", v1.GetZtPoolByCodeHandler)
 
 		// 盘口 (Phase G18.4) — depth + large order + cancel signal.
-		// 4 endpoints mirroring the G16 chip / G17 top_list shape:
+		// 5 endpoints mirroring the G16 chip / G17 top_list shape:
 		//   /depth/:tsCode                  → latest snapshot (20 rows)
 		//   /depth/:tsCode/history?minutes= → time-windowed history
+		//   /depth/:tsCode/aggregate?period=5m → bucketed volume profile
+		//                                       (G18.x.a; used by
+		//                                       G18.x.b frontend chart)
 		//   /large-order/:tsCode?minutes=   → daily-aggregated history
 		//   /cancel-signal/:tsCode?minutes= → recent cancel events
 		// The frontend (G18.5) will consume these for the per-stock
 		// 盘口 panel.
 		apiV1.GET("/depth/:tsCode", v1.GetDepthByCodeHandler)
 		apiV1.GET("/depth/:tsCode/history", v1.GetDepthHistoryHandler)
+		apiV1.GET("/depth/:tsCode/aggregate", v1.GetDepthAggregateByCodeHandler)
 		apiV1.GET("/large-order/:tsCode", v1.GetLargeOrderByCodeHandler)
 		apiV1.GET("/cancel-signal/:tsCode", v1.GetCancelSignalByCodeHandler)
 

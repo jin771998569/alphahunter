@@ -72,6 +72,89 @@ func GetDepthHistoryHandler(c *gin.Context) {
 	})
 }
 
+// PeriodToBucketMinutes maps the G18.10/11c 盘口 period
+// radio token to the bucket width in minutes. Default (and
+// the value when ?period= is missing or invalid) is 5m —
+// matches the prior hard-coded cancel-signal window so
+// existing 存量 users see no change on first load.
+//
+// The frontend will pass these tokens in the order they
+// appear on the radio; the table here is the same as the
+// G18.11c StockDetailView.cancelSignalMinutes computed
+// so the bucket width matches the cancel-signal bar chart
+// (1m/5m/15m radio → 1/5/15 min bucket).
+var periodToBucketMinutes = map[string]int{
+	"1m":  1,
+	"5m":  5,
+	"15m": 15,
+}
+
+// periodToWindowMinutes maps the period radio to the
+// fetch window in minutes. Wider windows for longer
+// periods so the bar count stays in the 8-30 range —
+// same as the G18.11c cancelSignalMinutes table.
+//
+//   1m  → 30min window, 1min bucket   = 30 bars
+//   5m  → 60min window, 5min bucket   = 12 bars (default)
+//   15m → 120min window, 15min bucket  = 8 bars
+var periodToWindowMinutes = map[string]int{
+	"1m":  30,
+	"5m":  60,
+	"15m": 120,
+}
+
+// GetDepthAggregateByCodeHandler serves
+// GET /v1/depth/:tsCode/aggregate?period=5m for the G18.x.b
+// frontend "volume profile over time" panel (G18.x.a
+// follow-up). period defaults to "5m", the same default
+// the cancel-signal bar chart uses (G18.11c).
+//
+// Returns bucketed per-period buy/sell volume + amount
+// totals + snapshot count. The G18.x.b frontend renders
+// bid/ask volume as a stacked bar chart with one bar per
+// bucket — so the operator can see "did the bid stack
+// grow or shrink over the last 60 minutes".
+//
+// 404 when no snapshots exist in the window (the poller
+// hasn't ticked for this code yet, or hot tier is off
+// — same semantics as the existing depth/history 404).
+// 503 when the service isn't wired.
+func GetDepthAggregateByCodeHandler(c *gin.Context) {
+	svc := mustDepthSvc(c)
+	if svc == nil {
+		return
+	}
+	tsCode := c.Param("tsCode")
+	period := c.DefaultQuery("period", "5m")
+	bucketMin, ok := periodToBucketMinutes[period]
+	if !ok {
+		// Unknown period → 400 (matches the cancel-signal
+		// period semantics: the radio sends a known token;
+		// a typo from a curl/Postman user is a real error
+		// worth surfacing).
+		writeError(c, http.StatusBadRequest,
+			errors.New("period must be one of: 1m, 5m, 15m"))
+		return
+	}
+	windowMin := periodToWindowMinutes[period]
+	buckets, err := svc.Aggregate(c.Request.Context(), tsCode, bucketMin, windowMin)
+	if err != nil {
+		writeDepthError(c, err)
+		return
+	}
+	if len(buckets) == 0 {
+		writeError(c, http.StatusNotFound, errors.New("no depth snapshots for code in window"))
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ts_code": tsCode,
+		"period":  period,
+		"minutes": windowMin,
+		"count":   len(buckets),
+		"items":   buckets,
+	})
+}
+
 // mustDepthSvc pulls the depth service singleton off the
 // gin context. Mirrors the mustChipSvc / mustTopListSvc
 // pattern from G16.2 / G17.4.
