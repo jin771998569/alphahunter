@@ -1029,6 +1029,30 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G18.x.a — depth period aggregation 后端（✅ branch `g18.x-depth-aggregate` `362254c`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.10/11c extra_signals 跟 cancel-signal 都已经按 period 聚合，但 depth_snapshot（每 10s tick 写 20 行）仍 hard-coded 最新 snapshot 展示，没有"过去 60min 买卖盘 volume 走势"。operator 想看"哪个 5min 窗口买盘 / 卖盘主导"以判断资金流向 |
+| 设计 | 新 `DepthService.Aggregate(ctx, tsCode, bucketMinutes, windowMinutes)` + 内部 `aggregateWithNow`（caller-pinned time 跟 G18.11a `bucketCancelSignals` 同样的纯函数模式）。1 次 SQL range query (`>= filterStart AND < filterEnd`) + in-memory `map[int64]*bucketAcc` bucketing，按 side switch 累加 volume / amount / order_count，按 snapshot_time dedup 出 snapshot_count（distinct tick count，不是 20x-per-tick）。返回 `[]DepthBucket{bucket_start, bid_volume_total, ask_volume_total, bid_amount_total, ask_amount_total, bid_order_count, ask_order_count, snapshot_count}` |
+| 关键 commit | `362254c` |
+| 关联文件 | `server/service/depth_service.go`（+`DepthBucket` struct + `Aggregate` + `aggregateWithNow` private + `decimal` import）+ `server/api/v1/depth.go`（+`GetDepthAggregateByCodeHandler` + `periodToBucketMinutes` / `periodToWindowMinutes` map + `writeDepthError` 复用）+ `server/router/router.go`（+`/v1/depth/:tsCode/aggregate` route）+ `server/service/depth_service_test.go`（+9 case：BasicBidAskTotals / EmptyBucketsVisible / PartialCurrentBucketExcluded / MultipleSnapshotsInOneBucket / NoData / EmptyTsCode / ClampsInputs / IgnoresUnknownSide / NilLogger）|
+| 关键决策 | **Backend aggregation（不是 client-side bucketing）**——depth 数据量比 cancel/extra 大 10x（60min × 6 tick/min × 20 row = 7200 row），前端 re-bucket 不合理；同 G18.10a 路线（imbalance 跟 spread 也 backend 算）保持架构一致。**No new table / no new cron**——复用 `depth_poll_hot` 10s tick 写的数据，零新 IO 零新调度。**Single SQL fetch + in-memory bucket**——O(n) where n≤100k，all in Go map，无外部依赖。**UTC minute alignment + partial current bucket 排除 + empty bucket 可见**——跟 G18.11a / G18.10/11c frontend bucketing helper 完全一致；3 个 chart 共享同一 bucket 边界语义，x-axis 对齐。**aggregateWithNow package-private**——公共 `Aggregate` wrapper 传 `time.Now()`，test 用 WithNow variant pin time 避免 wall-clock drift 跨 test setup 跟 service call boundary（踩了 4 次坑才稳定）。**Period map 跟 G18.11c / G18.10/11c 一致**——1m→30m/1m, 5m→60m/5m, 15m→120m/15m，3 chart bar 宽度同步。**side split via switch + unknown side silently skip**——防御性，源只发 buy/sell，但 schema 限制不严，跳比 panic 友好。**Limit 200k sanity check**——20 row/snap × 10s tick 下 200k = 16.7h 异常，retention 出问题报警 |
+| 已知遗留 | service 24/24 pass + 9 新 sub-case；jobs/model 需要 MySQL 跳过（pre-existing）；**handler 503 边界 case 未单独测**（只测了 service 路径，handler nil-safety 走 G18.4 既有 `mustDepthSvc` pattern） |
+
+## G18.x.b — depth volume profile 前端 panel（✅ branch `g18.x-b-depth-profile` `459dae8`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | G18.x.a 后端有了，需要 StockDetail 暴露"过去 60min 买卖盘 volume 走势"。跟 G18.10/11c `ExtraSignalsAggregateChart` 并列展示更完整：depth chart = 资金流走势，extra signals chart = 异常事件密度，两个 chart 一起回答"这个 code 在过去 N 分钟发生了啥" |
+| 设计 | 新 `DepthProfilePanel.vue`（ECharts stacked bar: bid_volume=红 / ask_volume=绿，A 股 convention 跟 G18.11b large-order side-flow 一致）。新 `fetchDepthAggregateByCode` API client 跟 sibling 同形态（404→null / non-404→throw / URL-encoded tsCode / period query param）。StockDetailView 集成：12th `Promise.allSettled` slot + `reloadDepthAggregate` 函数 + period watch 扩展触发 3 reload（cancel + extra signals + depth aggregate）。panel-body 顶部 2 chart cells in `.extra-charts-grid` (depth profile + extra signals)，下面才是 3-cell grid (imbalance / spread / book_lock) |
+| 关键 commit | `459dae8` |
+| 关联文件 | `frontend/src/api/depth.ts`（+`DepthBucket` + `DepthAggregateByCodeResp` + `DepthAggregatePeriod` + `fetchDepthAggregateByCode`）+ `frontend/src/components/DepthProfilePanel.vue`（新 ECharts 组件）+ `frontend/src/views/StockDetailView.vue`（+depthAggregateData ref + 12th slot + `reloadDepthAggregate` + watch period 触发 3 reload + `.extra-charts-grid` 2-col layout + panel-body 顶部 2 chart cells 排列）+ `frontend/tests/depth.test.ts`（+7 fetchDepthAggregateByCode case）+ `frontend/tests/stock-detail.test.ts`（+DepthProfilePanel stub + G18.x.b 集成 assertion）|
+| 关键决策 | **Stacked bar 而非 grouped**——bid + ask 是相对指标（净额 = bid - ask），stack 让视觉跟数字一致；grouped 在稀疏期柱子过细。**Color: bid=红 ask=绿**——A 股 convention 跟 G18.11b / G18.10 整套同色板；A 股 买盘 = up side 红，卖盘 = down side 绿。**Tooltip 加 净额 + snapshot count**——净额是 actionable signal（正=买盘主导，负=卖盘主导），snapshot count 提示"这个 bucket 有几个 tick"（涨跌停 / 停牌时 snapshot_count=0 提示数据断档）。**2 charts in `.extra-charts-grid`**——depth profile 跟 extra signals 是互补维度（资金流 + 异常事件），2-up 让用户并排扫一眼看出"哪 5min 同时有 volume 异动 + 异常事件"。**period default = '5m'**——跟 cancel + extra-signals 一致；period radio 切到 1m 时 depth chart 也 refetch 30min 数据，bar 数量同步变化。**1400px breakpoint 暂不加**——2 chart cells 1fr 1fr 在 1024+ 都还宽，user 反馈再考虑。**Default 行为 on null/404**——DepthProfilePanel 走 muted empty state；panel 独立降级（G18.5 / G19.4 pattern）|
+| 已知遗留 | 315/315 vitest 全过（308→315，+7 API + 1 stock-detail wiring）；build + lint 0 errors（267 pre-existing warning 不变）；**G18.x.c docs 已在本 commit 包含**；**per-fill depth source**（东财资金明细 拉真实逐笔成交）仍 long-term 候选，3-5 commit 估计 |
+
+---
+
 ## 维护说明
 
 - 每个新 phase 完成后 append 一节，commit 走 `docs(phases): add Gxx.y`

@@ -2158,3 +2158,118 @@ if !curr.Ask1.GreaterThan(curr.Bid1) {
 - 新加 signal 跟现有 4 个 period 语义不同（按 tick / 按 5min）——新 radio 独立
 
 **参考**：G18.10/11c 提交 `d2bcae1` `frontend/src/views/StockDetailView.vue:110-118` `extraSignalsMinutes` / `extraSignalsBucketMinutes` computed（共享 cancelSignal*）+ `:420-440` `reloadExtraSignals` 函数 + `:451-456` watch period 触发双 reload + `:733-759` 派生信号 panel-head radio 迁移；G18.11c 提交 `1cb68b5` 是 period radio 原始 盘口 panel-head 位置（迁移前的 anchor）。
+
+---
+
+## G18.x.a Backend aggregation for time-bucketed metrics — when NOT to client-side bucket
+
+**陷阱**：G18.11a (cancel-signal bar chart) + G18.10/11c (extra-signals bar chart) 都用 client-side bucketing（`bucketCancelSignals` / `bucketExtraSignals` 纯 JS 工具，no new endpoint）。G18.x.a (depth volume profile) 想沿用同样模式，但实际数据量让 client-side 不可行。
+
+**对比**：
+
+| 项 | cancel-signal | extra-signals (3 kinds) | depth-aggregate |
+| --- | --- | --- | --- |
+| Window × rate × row | 60min × ~2 event/min × 1 row = ~120 row | 60min × ~2 event/min × 3 row = ~360 row | 60min × 6 tick/min × 20 row = **7200 row** |
+| 1 天 window | ~2880 row | ~8640 row | **~172k row** |
+| Client-side bucketing | OK, sub-ms | OK, sub-ms | **JS 解析 ~172k 行的 decimal string, ~50ms+** — period 切换每次都卡 |
+
+**alphahunter 的实际选择**（G18.x.a）：跟 G18.10a (imbalance / spread) 一样 **backend aggregation**，不引入新 endpoint 也无法 client-side bucketing。`DepthService.Aggregate` 在 Go 服务端单次 SQL range query + in-memory map bucketing，O(n) where n≤100k。
+
+**反例（不要这样做）**：
+
+- 跟 G18.11a 一样 client-side 写个 `bucketDepthSnapshots(items, opts)` utility，前端 1 天窗口 172k row 解析 → period 切换每次都卡
+- 加 server-side pre-aggregated table（`depth_volume_5m` 之类） + 写 cron → 写放大 5min 一次，operator 调 1m period 时还要重算
+- 让前端自己算 1h window 然后 client-side bucket sub-bucket（1m / 5m / 15m）— 增加网络带宽 + 客户端解析负担，period 切换仍有 ~5ms lag
+
+**何时该 backend aggregation**：
+
+- 单 code × window × rate × row > 5000 — client-side 解析开始痛
+- 数据已经 server-side 持久化（depth_snapshot 已有 G18.1 / G18.3 写入路径）— 复用零额外 IO
+- 多 chart 共享同一 aggregation（`G18.10/11c + G18.x.a + G18.x.b` 都 5min bucket）— server-side 统一算一次，多 chart 复用
+
+**何时 client-side bucketing 更合适**：
+
+- 数据量小（cancel / extra signals 那种 ~100 row / window）
+- 需要 sub-bucket 灵活性（前端按需切更细颗粒）—— backend 给 1m window，前端 bucket 5s / 30s 都可以
+- 多个 client (web / mobile / CLI) 都消费——client-side bucketing 一次写好
+
+**参考**：G18.x.a 提交 `362254c` `server/service/depth_service.go:241-396` `Aggregate` + `aggregateWithNow`；G18.11a 提交 `f6c9576` `frontend/src/utils/cancel_signal_buckets.ts` 跟 G18.10/11c 提交 `d2bcae1` `frontend/src/utils/extra_signals_buckets.ts` 是 client-side 模式的两个 anchor。
+
+## G18.x.a 时间敏感 Go test 必须 caller-pinned now —— 跟 G18.11a `bucketCancelSignals(now)` 同模式
+
+**陷阱**：G18.x.a `DepthService.Aggregate` 内部用 `time.Now()` 算 partial-current-bucket 边界 + SQL range filter。写 test 时如果 fixture 用 `time.Date(2026, 7, 22, 10, 14, ...)` 这种 hard-coded 时间戳，跟 service 内的 `time.Now()` 差几年，SQL `WHERE snapshot_time >= ?` 永远不 match，bucket 返回 0。
+
+**踩坑顺序**（浪费了 ~30min debug）：
+1. fixture 用 `time.Date(2026, 7, 22, ...)` 跟 service `time.Now()` 差几年 → 0 bucket
+2. 改 `time.Now().Truncate(time.Minute)` 但 wall clock 在跑 test 跨过 minute boundary → 偶发 0 bucket
+3. 改 `time.Now().Add(30s).Truncate(5*time.Minute)` 想稳定 → 但 seed -2m / -4m 偶尔落 partial bucket
+4. 最后方案：service 加 private `aggregateWithNow(ctx, tsCode, b, w, now time.Time)`，public `Aggregate` 委托它传 `time.Now()`，test 直接调 WithNow 传 test-anchor 同一个 now
+
+**alphahunter 的实际选择**（`server/service/depth_service.go:241-262`）：
+
+```go
+// 公共 wrapper —— 真实场景
+func (s *DepthService) Aggregate(ctx, tsCode, b, w) {
+    return s.aggregateWithNow(ctx, tsCode, b, w, time.Now())
+}
+
+// 私有 testable variant —— caller-pinned time
+func (s *DepthService) aggregateWithNow(ctx, tsCode, b, w, now time.Time) {
+    // 内部所有 now.X() 都用 caller 传的 now
+    ...
+}
+```
+
+**关键设计点**：
+
+- **公共 API 不变** —— handler 仍调 `Aggregate` 不感知 underlying WithNow
+- **private 暴露给同 package 的 test** —— Go 私有跨 package 不允许，但同 package test 可见，零额外 export
+- **aggregateWithNow 不写文档** —— test-only API, 注释清楚"tests use this directly with a fixed now"
+- **避免 `Build context.WithValue` 传 now** —— 加 context 噪音，handler 不需要知道
+- **避免 mock clock (e.g. clockwork)** —— 加依赖, 现在方案零依赖
+
+**反例（不要这样做）**：
+
+- **让 test 跟 service 共享 `time.Now()`** —— wall clock 在 test setup / service call 之间跨 minute boundary 时偶发 flake
+- **加 global `var NowFunc = time.Now` testable hook** —— 全局可变状态，并发 test 互相污染
+- **给 service 加 `SetClock(c Clock)` 注入** —— 简单事情复杂化, 需要新 interface + 实现
+
+**何时 caller-pinned now 必要**：
+
+- 服务内有 `time.Now()` 用法 + 部分逻辑依赖 wall clock 跨 minute/hour 边界（partial-bucket / window / dedup / TTL 之类的判断）
+- test 写 fixture 用相对时间（`time.Now().Add(-X*time.Minute)`）但 service 内有独立 `time.Now()` —— 两边不同步
+- 偶尔 flake（test 在 minute 边界跨过时失败，平时通过）—— 100% 命中
+
+**何时不需要**：
+
+- service 内部全部用 caller 传参（API handler 传 time.Time）—— test 直接传固定值
+- fixture 用 `time.Date(...)` 跟 service 同步（需要 service 接受 now 参数或者全局锚点）
+- 测试不需要测时间相关逻辑（只测纯计算）
+
+**参考**：G18.x.a 提交 `362254c` `server/service/depth_service.go:241-262` Aggregate + aggregateWithNow 双签名；G18.11a 提交 `f6c9576` `frontend/src/utils/cancel_signal_buckets.ts:69-72` `bucketCancelSignals(items, { ..., now })` 是同模式在 JS 端的实现（caller-pinned now 防止 chart x-axis 跨 second/minute 漂移）。G18.20.3 cleanup `203107b` 同样模式用 `ORDER BY ... LIMIT 1` 代替 `MAX()` 解决 sqlite 跨 backend 时间 round-trip 问题。
+
+## G18.x.b 2 chart side-by-side 在 panel 顶部 — 共享 period radio 但分 panel 隔离职责
+
+**陷阱**：G18.10/11c `ExtraSignalsAggregateChart`（3-series stacked bar：imbalance / spread / book_lock 异常事件密度）已经在 派生信号 panel-body 顶部。G18.x.b 加 `DepthProfilePanel`（bid/ask volume profile）时考虑 2 种 layout：
+- **方案 A**：depth profile 加到现有 chart 旁边 — 2 chart 并排在 panel 顶部，下面 3 cells
+- **方案 B**：depth profile 开新 panel（在派生信号 跟 资讯 之间）—— 完全独立
+
+**alphahunter 的实际选择**：方案 A。理由：
+- **共享 period state** — depth 跟 extra signals 都用 `pankouPeriod`（1m/5m/15m），1 radio 控 4 fetch + 3 chart（cancel + extra signals + depth aggregate），不再加新 control
+- **概念互补** — depth profile = 资金流走势，extra signals = 异常事件密度，两个 chart 一起回答"这个 code 在过去 N 分钟发生了啥"，逻辑上属于"派生信号"panel
+- **避免 panel 数量膨胀** — StockDetail 现在 5 个 panel，再加就滚动更长
+- **可视化密度** — panel 顶部 2 chart 横排（1024+ width），下面 3 cell，下面是其他 panel，1 屏内可看完
+
+**反例（不要这样做）**：
+
+- 开新 panel "盘口 volume profile" —— 跟 派生信号 重叠概念，operator 切 2 panel 看相关数据
+- 把 depth profile 跟 large-order 放一起（都 volume 类）—— large_order 是 day-aggregated 跟 period 无关，period radio 影响 depth 但不影响 large_order，跨 panel 状态联动容易误读
+- 用 1 chart 4-series 整合 depth + extra signals —— book_lock 跟 imbalance 紫色 + 红色，bid 红色，全堆一起视觉过载
+
+**何时该拆 panel**：
+
+- chart 数量 ≥ 4，panel-body 太长（2 charts + 3 cells + extra annotations 已接近 1000px 高度）
+- chart 概念分属不同决策层（资金流 = 跟单决策 vs 异常事件 = 风控告警）— 拆 panel 让用户按决策上下文切换
+- 2 chart 的 period state 开始分化（depth 想 1m，extra signals 想 5m）— 拆 panel + 拆 radio
+
+**参考**：G18.x.b 提交 `459dae8` `frontend/src/views/StockDetailView.vue:798-874` panel-body 顶部 `.extra-charts-grid` 2 chart layout + `reloadDepthAggregate` 函数 + watch period 触发 3 reload；G18.10/11c 提交 `d2bcae1` `frontend/src/views/StockDetailView.vue:798-812` 既有 `ExtraSignalsAggregateChart` 位置（迁移前是 1 chart 单 top，迁移后变 2 chart 左 depth 右 extra）。
