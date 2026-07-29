@@ -30,6 +30,19 @@ type Client struct {
 	conn *websocket.Conn
 	send chan []byte
 
+	// unregisterFn is invoked by ReadPump's defer when the
+	// connection dies. Defaults to a closure that calls
+	// c.hub.Unregister; handlers using a non-Hub hub (G22.7
+	// JobHub) can override with SetUnregisterFn so the
+	// cleanup path lands on the right hub type.
+	//
+	// Untyped function field on purpose: Hub.Unregister and
+	// JobHub.Unregister share the signature `func(*Client)`
+	// but the receiver type differs, so we can't store either
+	// directly without a type assertion. A function value
+	// closes over whichever hub the handler wants.
+	unregisterFn func(*Client)
+
 	closeOnce sync.Once
 	closed    atomic.Bool
 
@@ -42,10 +55,46 @@ type Client struct {
 // NewClient builds a Client with the standard outbound buffer size.
 // The connection's read limit + initial read deadline are NOT set
 // here — ReadPump owns those so the values stay next to the handler.
+//
+// The unregister closure is wired to c.hub.Unregister by default;
+// callers using a different hub type (JobHub, future hubs) should
+// override with SetUnregisterFn.
 func NewClient(hub *Hub, conn *websocket.Conn) *Client {
-	return &Client{
+	c := &Client{
 		hub:  hub,
 		conn: conn,
+		send: make(chan []byte, SendBufSize),
+	}
+	if hub != nil {
+		c.unregisterFn = func(client *Client) { hub.Unregister(client) }
+	}
+	return c
+}
+
+// SetUnregisterFn overrides the function called from ReadPump's
+// defer to remove the client from its hub. Used by handlers that
+// register with a non-Hub hub (Phase G22.7 JobHub). Pass nil to
+// restore the default (c.hub.Unregister).
+//
+// fn is invoked synchronously from the ReadPump goroutine; it
+// must be safe to call from any goroutine (Hub.Unregister +
+// JobHub.Unregister both are).
+func (c *Client) SetUnregisterFn(fn func(*Client)) {
+	c.unregisterFn = fn
+}
+
+// NewTestClient returns a Client suitable for unit tests that drive
+// a hub's fanout path without a real websocket connection. The
+// send channel is the only field the fanout reads; hub and conn
+// stay nil. Production code MUST use NewClient(hub, conn) — the
+// pumps and the handler chain assume a live conn.
+//
+// G22.7: JobHub.Register / Hub.Register both treat the client
+// pointer as opaque (the lookup key is the (subs, client) pair,
+// not the client.hub field), so a NewTestClient is registered the
+// same way for either hub.
+func NewTestClient() *Client {
+	return &Client{
 		send: make(chan []byte, SendBufSize),
 	}
 }
@@ -93,6 +142,13 @@ func (c *Client) IsClosed() bool { return c.closed.Load() }
 // hub being passed around as a separate parameter.
 func (c *Client) Hub() *Hub { return c.hub }
 
+// Messages returns the outbound channel as a receive-only handle.
+// This exists for tests and for any future consumer that wants to
+// drain the queue without going through WritePump (which would
+// require a live websocket.Conn). Production code should use
+// WritePump / Send instead.
+func (c *Client) Messages() <-chan []byte { return c.send }
+
 // ReadPump reads frames from the socket and dispatches them via
 // onMessage. It blocks until the connection dies (read error,
 // peer close, ping timeout, oversized frame). The defer unregisters
@@ -105,7 +161,16 @@ func (c *Client) Hub() *Hub { return c.hub }
 // variant (msgpack, protobuf) can reuse it.
 func (c *Client) ReadPump(onMessage func(*Client, ClientMessage)) {
 	defer func() {
-		c.hub.Unregister(c)
+		if c.unregisterFn != nil {
+			c.unregisterFn(c)
+		} else if c.hub != nil {
+			// Defensive fallback: if a caller forgot to wire
+			// unregisterFn AND the hub is set, route through
+			// the market hub. Both cases only fire for
+			// misconfigured handlers; the market path is
+			// the historical default.
+			c.hub.Unregister(c)
+		}
 		c.Close()
 	}()
 	c.conn.SetReadLimit(MaxMessageSize)

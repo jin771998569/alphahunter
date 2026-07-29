@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"alphahunter/backtest"
+	"alphahunter/core/wshub"
 	"alphahunter/model"
 )
 
@@ -33,11 +34,24 @@ import (
 // The async path shares the "validate + kline + engine" core with
 // the sync path via executeBacktest(); persistence is the only
 // difference (Create new row vs. UPDATE existing pending row).
+//
+// Phase G22.7: BacktestService may also publish progress events to
+// a JobPublisher (the wshub-backed websocket hub). Emission is
+// opt-in via SetPublisher; if no publisher is set the service
+// behaves exactly as before. The publisher is only used on the
+// async path — sync runs are not subscribed to.
 type BacktestService struct {
 	db   *gorm.DB
 	mkt  *MarketService // for kline fetch — nullable (caller degrades to error)
 	log  *zap.Logger
 	wg   sync.WaitGroup // tracks in-flight async workers
+
+	// publishProgress is called from the async worker at every
+	// state transition. nil = no emission (sync runs + tests
+	// that don't care about progress). main.go wires the bus-
+	// backed publisher after both InitBacktestService and
+	// InitJobHub have run.
+	publishProgress JobPublisher
 }
 
 // NewBacktestService wires the service. db is required, mkt is
@@ -50,6 +64,38 @@ func NewBacktestService(db *gorm.DB, mkt *MarketService, log *zap.Logger) *Backt
 		log = zap.NewNop()
 	}
 	return &BacktestService{db: db, mkt: mkt, log: log}
+}
+
+// SetPublisher installs a JobPublisher for the async path. Pass
+// nil to disable emission. Safe to call once at boot; the field
+// is read by the worker goroutine, not mutated after the service
+// starts taking traffic.
+//
+// Why an interface (and not a *BusJobPublisher concrete type):
+// unit tests can pass a recording stub to assert "after
+// RunAsync, the publisher was called with these events". The
+// production path uses *BusJobPublisher which wraps a real hub.
+func (s *BacktestService) SetPublisher(p JobPublisher) {
+	s.publishProgress = p
+}
+
+// emitProgress is a thin wrapper that swallows nil-publisher
+// cases. Used by executeAsyncRun + RunAsync at every state
+// transition to push progress events to subscribed WS clients
+// (Phase G22.7). The progress float is a coarse 0.0 / 1.0
+// indicator — the G22.7 work is intentionally minimal
+// (started/completed/failed) and not a streaming progress bar.
+// A future phase can add a 0.6 mid-checkpoint between
+// kline-fetch and engine-run if dashboards need finer
+// granularity.
+//
+// All calls go through this helper so the "is the publisher
+// wired?" check lives in exactly one place.
+func (s *BacktestService) emitProgress(ctx context.Context, ev wshub.JobProgressEvent) {
+	if s.publishProgress == nil {
+		return
+	}
+	s.publishProgress.PublishProgress(ctx, ev)
 }
 
 // -----------------------------------------------------------------------------
@@ -191,6 +237,21 @@ func (s *BacktestService) RunAsync(ctx context.Context, req RunRequest) (*model.
 		return nil, Wrap("RunAsync:insert-pending", err)
 	}
 
+	// G22.7: emit a "pending" event so subscribers see the full
+	// lifecycle. Note that a late subscriber (one that opens the
+	// WS after the worker has already moved to "running") will
+	// miss this event; they can backfill via GET
+	// /backtest/runs/:id. A future "snapshot on subscribe" is
+	// tracked separately.
+	s.emitProgress(ctx, wshub.JobProgressEvent{
+		JobID:    pending.ID,
+		Kind:     "backtest",
+		Status:   model.BTStatusPending,
+		Progress: 0.0,
+		Message:  "queued",
+		TS:       time.Now(),
+	})
+
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -296,10 +357,34 @@ func (s *BacktestService) executeAsyncRun(jobID uint64, req RunRequest) {
 		// model hiccup to lose the outcome.
 	}
 
+	// G22.7: emit "running" AFTER the DB update so a poll of
+	// /backtest/runs/:id immediately after the event sees
+	// status=running, not status=pending.
+	s.emitProgress(bgCtx, wshub.JobProgressEvent{
+		JobID:    jobID,
+		Kind:     "backtest",
+		Status:   model.BTStatusRunning,
+		Progress: 0.0,
+		Message:  "started",
+		TS:       startedAt,
+	})
+
 	res, runErr := s.executeBacktest(bgCtx, req)
 	finishedAt := time.Now()
 	if runErr != nil {
 		s.markAsyncFailed(bgCtx, jobID, runErr, finishedAt)
+		// G22.7: failed event mirrors the row state — emitted
+		// AFTER markAsyncFailed returns so a follow-up poll sees
+		// status=failed. Progress is 1.0 (terminal) so dashboards
+		// can stop their spinners.
+		s.emitProgress(bgCtx, wshub.JobProgressEvent{
+			JobID:    jobID,
+			Kind:     "backtest",
+			Status:   model.BTStatusFailed,
+			Progress: 1.0,
+			Message:  runErr.Error(),
+			TS:       finishedAt,
+		})
 		return
 	}
 
@@ -338,7 +423,28 @@ func (s *BacktestService) executeAsyncRun(jobID uint64, req RunRequest) {
 			zap.Uint64("id", jobID),
 			zap.Error(perr))
 		s.markAsyncFailed(bgCtx, jobID, perr, finishedAt)
+		// Persist-failed path also gets a failed event.
+		s.emitProgress(bgCtx, wshub.JobProgressEvent{
+			JobID:    jobID,
+			Kind:     "backtest",
+			Status:   model.BTStatusFailed,
+			Progress: 1.0,
+			Message:  perr.Error(),
+			TS:       finishedAt,
+		})
+		return
 	}
+
+	// G22.7: terminal "success" event after the transaction commits
+	// so a follow-up poll sees status=success, not status=running.
+	s.emitProgress(bgCtx, wshub.JobProgressEvent{
+		JobID:    jobID,
+		Kind:     "backtest",
+		Status:   model.BTStatusSuccess,
+		Progress: 1.0,
+		Message:  "completed",
+		TS:       finishedAt,
+	})
 }
 
 // markAsyncFailed transitions a row to "failed" + writes

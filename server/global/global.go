@@ -117,6 +117,28 @@ var (
 	// goroutine is started by main.go in commit 2 of G13.2.
 	AH_WS_HUB *wshub.Hub
 
+	// AH_WS_BUS is the shared MessageBus instance backing BOTH the
+	// market hub (channel "ws.quote") and the job hub (channel
+	// "ws.job"). One bus + two channels is the natural model — the
+	// bus is a transport, channels are its namespaces. nil when
+	// config.ws.enabled=false. Set by InitWSHub in G22.7.
+	AH_WS_BUS wshub.MessageBus
+
+	// AH_JOB_HUB is the in-memory WebSocket pub/sub hub for job
+	// progress events (Phase G22.7). nil when the hub isn't wired
+	// (config.ws.enabled=false). Shares AH_WS_BUS with the market
+	// hub — same bus instance, different channel. The Run
+	// goroutine is started by main.go right after InitJobHub.
+	AH_JOB_HUB *wshub.JobHub
+
+	// AH_JOB_PUBLISHER is the service-layer publisher that
+	// services (BacktestService today, future cron-driven jobs)
+	// call to push progress events to AH_JOB_HUB. nil when the
+	// hub isn't wired. Constructed in main.go after both
+	// InitBacktestService and InitJobHub have run, then injected
+	// into BacktestService via SetPublisher.
+	AH_JOB_PUBLISHER *service.BusJobPublisher
+
 	// AH_AUTH_SVC is the auth service (Phase G7.1) — user signup,
 	// login, JWT issue / verify. Built in initialize/auth_manager.go
 	// after db + config are wired. Always non-nil (no provider gating

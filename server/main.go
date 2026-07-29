@@ -60,6 +60,18 @@ func main() {
 			}
 		}()
 	}
+	// G22.7: job-progress WebSocket hub. Shares the bus with the
+	// market hub (different channel), no separate push ticker —
+	// events are pushed by service-layer publishers (backtest
+	// service today, future cron-driven jobs). Initialized right
+	// after the market hub so the bus global is hot.
+	jobHub := initialize.InitJobHub()
+	var jobCancel context.CancelFunc
+	if jobHub != nil {
+		jobCtx, cancel := context.WithCancel(context.Background())
+		jobCancel = cancel
+		go jobHub.Run(jobCtx)
+	}
 	// LLM (Phase G10.0): independent of DB/Redis, but after config + log.
 	// Returns nil + nil if no providers are enabled (Phase G10.1+
 	// features will refuse to operate in that case).
@@ -84,6 +96,19 @@ func main() {
 	initialize.InitTechAnalysisService()
 	// Backtest service (Phase G12.3). Depends on DB + MarketService.
 	initialize.InitBacktestService()
+	// G22.7: wire the bus-backed JobPublisher into the backtest
+	// service. Must happen AFTER both BacktestService and
+	// InitJobHub are up. If either is nil (db missing or WS
+	// disabled), the publisher stays nil and BacktestService
+	// silently no-ops on emitProgress — the same behaviour as
+	// before G22.7.
+	if global.AH_JOB_HUB != nil && global.AH_BACKTEST_SVC != nil {
+		global.AH_JOB_PUBLISHER = service.NewBusJobPublisher(global.AH_JOB_HUB)
+		global.AH_BACKTEST_SVC.SetPublisher(global.AH_JOB_PUBLISHER)
+		global.AH_LOG.Info("backtest service: JobPublisher wired",
+			zap.String("phase", "G22.7"),
+		)
+	}
 	// Chip distribution service (Phase G16.2). Depends only on db;
 	// no source / LLM dependency. The G16.3 nightly job will write
 	// cached snapshots here; the G16.2 API endpoint reads them
@@ -304,6 +329,20 @@ func main() {
 	}
 	if wsHub != nil {
 		wsHub.Stop()
+	}
+	// G22.7: stop the job hub after the market hub. The order
+	// doesn't strictly matter (each hub has its own runloop and
+	// bus subscription) but stopping market first matches the
+	// "longest-running" → "shortest-running" convention so any
+	// late in-flight market tick doesn't try to reach a stopped
+	// job hub. Both use the same bus, so once the bus is closed
+	// (which we don't do explicitly — the process exit cleans
+	// up) every subscription ends.
+	if jobCancel != nil {
+		jobCancel()
+	}
+	if jobHub != nil {
+		jobHub.Stop()
 	}
 
 	// Drain in-flight async backtest workers before HTTP closes so

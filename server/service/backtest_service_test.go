@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"alphahunter/core/wshub"
 	"alphahunter/model"
 	"alphahunter/service"
 )
@@ -315,3 +316,112 @@ type counter struct{ n atomic.Int64 }
 
 func (c *counter) inc() { c.n.Add(1) }
 func (c *counter) val() int64 { return c.n.Load() }
+
+// ---- G22.7: JobPublisher integration ----
+
+// When the worker fails fast (mkt=nil → executeBacktest errors on
+// the kline fetch), the publisher should observe three events:
+//   - "pending"  emitted from RunAsync (synchronous, before the
+//     worker goroutine starts)
+//   - "running"  emitted from executeAsyncRun after the
+//     status→running UPDATE
+//   - "failed"   emitted from executeAsyncRun after the failure
+//     marker UPDATE
+//
+// Why we drain via a channel: BacktestService is the publisher's
+// caller; we don't have direct access to its internals. The
+// recording publisher exposes the captured events on a channel
+// the test reads.
+func TestRunAsync_EmitsProgressLifecycle_OnFailure(t *testing.T) {
+	db := newBacktestDB(t)
+	svc := service.NewBacktestService(db, nil, nil)
+
+	pub, ch := service.NewRecordingPublisher()
+	svc.SetPublisher(pub)
+
+	row, err := svc.RunAsync(context.Background(), validReq())
+	if err != nil {
+		t.Fatalf("RunAsync: %v", err)
+	}
+	svc.Wait()
+	waitForTerminal(t, db, row.ID, 2*time.Second)
+
+	// Drain all 3 events. The recording channel is buffered (size
+	// 16) so this won't block.
+	got := drainProgressEvents(t, ch, 3, 2*time.Second)
+
+	statuses := make([]string, len(got))
+	for i, e := range got {
+		statuses[i] = e.Status
+	}
+	want := []string{"pending", "running", "failed"}
+	if !equalStrings(statuses, want) {
+		t.Fatalf("statuses: got %v, want %v", statuses, want)
+	}
+
+	// job_id must be the row id on every event.
+	for i, e := range got {
+		if e.JobID != row.ID {
+			t.Errorf("event %d: JobID=%d, want %d", i, e.JobID, row.ID)
+		}
+		if e.Kind != "backtest" {
+			t.Errorf("event %d: Kind=%q, want backtest", i, e.Kind)
+		}
+	}
+
+	// progress must follow the lifecycle: 0.0 / 0.0 / 1.0.
+	// (Running doesn't have a meaningful intermediate checkpoint
+	// in the G22.7 work — see backtest_service.go's emitProgress
+	// comment.)
+	if got[0].Progress != 0.0 || got[1].Progress != 0.0 || got[2].Progress != 1.0 {
+		t.Errorf("progress sequence: %v / %v / %v",
+			got[0].Progress, got[1].Progress, got[2].Progress)
+	}
+}
+
+// SetPublisher(nil) restores the "no emission" behavior — the
+// existing tests that don't wire a publisher must stay green.
+// This is a regression guard for the "publisher field is nil-safe"
+// contract that the rest of the test file relies on.
+func TestRunAsync_NoPublisherIsNoop(t *testing.T) {
+	db := newBacktestDB(t)
+	svc := service.NewBacktestService(db, nil, nil)
+	// Note: do NOT call SetPublisher — the default zero value
+	// (nil) is the path under test.
+
+	_, err := svc.RunAsync(context.Background(), validReq())
+	if err != nil {
+		t.Fatalf("RunAsync: %v", err)
+	}
+	svc.Wait()
+	// No assertion needed — if the nil-publisher branch
+	// panicked, the test would fail at the Wait() call.
+}
+
+// drainProgressEvents reads up to n events from ch, with a timeout
+// per event. Returns the events in receive order.
+func drainProgressEvents(t *testing.T, ch <-chan wshub.JobProgressEvent, n int, timeout time.Duration) []wshub.JobProgressEvent {
+	t.Helper()
+	out := make([]wshub.JobProgressEvent, 0, n)
+	for i := 0; i < n; i++ {
+		select {
+		case ev := <-ch:
+			out = append(out, ev)
+		case <-time.After(timeout):
+			t.Fatalf("only received %d/%d events before %s", i, n, timeout)
+		}
+	}
+	return out
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

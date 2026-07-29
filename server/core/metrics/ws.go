@@ -11,7 +11,8 @@ import (
 //	ws_connections_total  counter {op}      op ∈ open | close | drop
 //	ws_messages_total     counter {direction, kind}
 //	                                          direction ∈ in | out
-//	                                          kind ∈ quote | error | control | other
+//	                                          kind ∈ quote | error | control |
+//	                                                 job_progress | other
 //	ws_dropped_total      counter {reason}  reason ∈ register | unregister |
 //	                                          subscribe | unsubscribe |
 //	                                          broadcast | slow_client
@@ -30,10 +31,13 @@ import (
 // core/metrics → core/wshub).
 //
 // Cardinality: op / direction / kind / reason are all fixed enums
-// (3 / 2 / 4 / 6 values respectively), so the worst-case series
-// count is ~3 + 8 + 6 = 17 — well within budget. ts_code is
-// intentionally NOT a label (a full A-share watch list would be
-// ~5k series per kind, killing the TSDB).
+// (3 / 2 / 5 / 6 values respectively), so the worst-case series
+// count is ~3 + 10 + 6 = 19 — well within budget. ts_code and
+// job_id are intentionally NOT labels (a full A-share watch list
+// would be ~5k series per kind; a backtest row id stream would
+// grow unbounded across days — killing the TSDB either way).
+// G22.7 added "job_progress" kind for the per-job progress hub; it
+// reuses the same counter (only the kind value differs).
 var (
 	// WSConnectionsTotal counts the connection lifecycle events
 	// observed by the hub. "open" is incremented on a successful
@@ -111,12 +115,12 @@ func RecordWSConnection(op string) {
 
 // RecordWSMessage is the entry point for message flow. direction
 // is "in" or "out"; kind is "quote" / "error" / "control" /
-// "other". Unknown kind values fall through to "other" so a
-// programming error in the caller doesn't silently drop the
-// counter increment.
+// "job_progress" / "other". Unknown kind values fall through to
+// "other" so a programming error in the caller doesn't silently
+// drop the counter increment.
 func RecordWSMessage(direction, kind string) {
 	switch kind {
-	case "quote", "error", "control":
+	case "quote", "error", "control", "job_progress":
 		// pass
 	default:
 		kind = "other"

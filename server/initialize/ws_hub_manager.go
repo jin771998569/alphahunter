@@ -71,8 +71,15 @@ func InitWSHub() *wshub.Hub {
 
 	hub := wshub.NewHub(global.AH_LOG, bus, busChannel)
 	global.AH_WS_HUB = hub
+	// G22.7: store the bus so InitJobHub can reuse it. Sharing
+	// the bus instance (rather than creating a second one) keeps
+	// the transport a single object — channels are the
+	// namespaces. In single-pod mode this is purely an in-process
+	// optimization; in multi-pod (Redis) mode it means one Redis
+	// client backs both ws.quote and ws.job.
+	global.AH_WS_BUS = bus
 	global.AH_LOG.Info("ws hub initialized",
-		zap.String("phase", "G14.1"),
+		zap.String("phase", "G14.1+G22.7"),
 		zap.String("bus_type", busType),
 		zap.String("bus_channel", busChannel),
 		zap.Duration("push_interval", global.AH_CONFIG.WS.PushInterval),
