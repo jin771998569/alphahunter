@@ -9,9 +9,13 @@ import {
   statusLabel,
   isTerminalStatus,
   isInFlightStatus,
+  isProgressTerminal,
   nextPollDelayMs,
+  clampProgress,
+  progressBarStatus,
   type Metrics,
   type EquityPoint,
+  type JobProgressEvent,
 } from '@/api/backtest'
 
 describe('backtest api helpers', () => {
@@ -122,5 +126,53 @@ describe('async lifecycle helpers (Phase G13.1)', () => {
     expect(nextPollDelayMs(0, 500, 100, 1000)).toBe(500)
     expect(nextPollDelayMs(3, 500, 100, 1000)).toBe(800)
     expect(nextPollDelayMs(20, 500, 100, 1000)).toBe(1000) // capped
+  })
+})
+
+// ---- G22.7: JobProgressEvent helpers ----
+
+describe('backtest job progress helpers', () => {
+  const ev = (overrides: Partial<JobProgressEvent> = {}): JobProgressEvent => ({
+    job_id: 1,
+    kind: 'backtest',
+    status: 'running',
+    progress: 0.5,
+    message: '',
+    ts: '2026-07-29T15:00:00+08:00',
+    ...overrides,
+  })
+
+  it('isProgressTerminal matches success / failed only', () => {
+    expect(isProgressTerminal(ev({ status: 'pending' }))).toBe(false)
+    expect(isProgressTerminal(ev({ status: 'running' }))).toBe(false)
+    expect(isProgressTerminal(ev({ status: 'success' }))).toBe(true)
+    expect(isProgressTerminal(ev({ status: 'failed' }))).toBe(true)
+    expect(isProgressTerminal(null)).toBe(false)
+    expect(isProgressTerminal(undefined)).toBe(false)
+  })
+
+  it('clampProgress clips out-of-range values to [0, 1]', () => {
+    expect(clampProgress(-0.5)).toBe(0)
+    expect(clampProgress(0)).toBe(0)
+    expect(clampProgress(0.5)).toBe(0.5)
+    expect(clampProgress(1)).toBe(1)
+    expect(clampProgress(1.5)).toBe(1)
+    expect(clampProgress(NaN)).toBe(0)
+    // Infinity is non-finite → clamp returns 0 (treated as "no
+    // signal yet", same as NaN). The implementation's first guard
+    // (`!Number.isFinite`) catches both.
+    expect(clampProgress(Infinity)).toBe(0)
+    expect(clampProgress(-Infinity)).toBe(0)
+  })
+
+  it('progressBarStatus returns the el-progress status by lifecycle', () => {
+    // No event yet → warning (yellow, indeterminate).
+    expect(progressBarStatus(null)).toBe('warning')
+    // In-flight → warning.
+    expect(progressBarStatus(ev({ status: 'pending' }))).toBe('warning')
+    expect(progressBarStatus(ev({ status: 'running' }))).toBe('warning')
+    // Terminal → success / exception.
+    expect(progressBarStatus(ev({ status: 'success' }))).toBe('success')
+    expect(progressBarStatus(ev({ status: 'failed' }))).toBe('exception')
   })
 })
