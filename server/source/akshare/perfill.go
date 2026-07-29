@@ -8,6 +8,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"alphahunter/core/metrics"
 	"alphahunter/model"
 	"alphahunter/source"
 )
@@ -104,12 +105,23 @@ const perfillFields1 = "f1,f2,f3,f4,f5,f6"
 // FetchPerFill implements Source.FetchPerFill. The `since` parameter
 // is interpreted as the lower bound on `trade_time`: bars with
 // trade_time < since are dropped from the response.
+//
+// G22.5.a: per-bar outcomes are recorded into core/metrics
+// (PerFillBarsTotal{outcome=...}) so dashboards can monitor
+// per-fill health independent of the broader source activity.
+// PerFillCallsTotal{status} tracks call-level success/failure
+// for SLOs. PerFillLastBarTimestamp records the most recent
+// bar's trade_time — a "stale" alert fires when this is
+// > 5min old during market hours (operator-side data
+// liveness check).
 func (s *Source) FetchPerFill(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
 	if tsCode == "" {
+		metrics.PerFillCallsTotal.WithLabelValues(s.Name(), "error").Inc()
 		return nil, source.Wrap("FetchPerFill:empty tsCode", source.ErrBadRequest)
 	}
 	secid, err := tsCodeToSecid(tsCode)
 	if err != nil {
+		metrics.PerFillCallsTotal.WithLabelValues(s.Name(), "error").Inc()
 		return nil, source.Wrap("FetchPerFill:"+err.Error(), source.ErrBadRequest)
 	}
 	// Default to a 30-min lookback if the caller doesn't pass `since`
@@ -128,34 +140,57 @@ func (s *Source) FetchPerFill(ctx context.Context, tsCode string, since time.Tim
 	_ = perfillHost    // reserved for future host override (tests swap klinePath)
 	body, err := s.client.GetHistory(ctx, path)
 	if err != nil {
+		metrics.PerFillCallsTotal.WithLabelValues(s.Name(), "error").Inc()
 		return nil, source.Wrap("FetchPerFill:"+err.Error(), source.ErrSourceUnavailable)
 	}
 	var resp eastmoneyKlineResp
 	if err := json.Unmarshal(body, &resp); err != nil {
+		metrics.PerFillCallsTotal.WithLabelValues(s.Name(), "error").Inc()
 		return nil, source.Wrap("FetchPerFill:decode:"+err.Error(), source.ErrInvalidResponse)
 	}
 	if resp.RC != 0 || resp.Data == nil {
+		metrics.PerFillCallsTotal.WithLabelValues(s.Name(), "error").Inc()
 		return nil, source.Wrap("FetchPerFill:non-zero-rc", source.ErrInvalidResponse)
 	}
 	if len(resp.Data.Klines) == 0 {
+		metrics.PerFillCallsTotal.WithLabelValues(s.Name(), "ok").Inc()
+		metrics.PerFillBarsTotal.WithLabelValues(s.Name(), "empty").Inc()
 		return nil, source.Wrap("FetchPerFill:empty", source.ErrNoData)
 	}
 
-	rows, err := parsePerFillRows(tsCode, resp.Data.Klines, since)
+	rows, err := parsePerFillRows(tsCode, s.Name(), resp.Data.Klines, since)
 	if err != nil {
 		// parsePerFillRows returns an error only when the parser
 		// itself failed (e.g. malformed CSV). A clean parser pass
 		// that drops every bar via the threshold filter returns
 		// (nil, nil) so the caller can distinguish "no data"
 		// (ErrNoData) from "invalid" (ErrInvalidResponse).
+		metrics.PerFillCallsTotal.WithLabelValues(s.Name(), "error").Inc()
 		return nil, source.Wrap("FetchPerFill:parse:"+err.Error(), source.ErrInvalidResponse)
 	}
+	// G22.5.a: mark the call successful (got past parse stage)
+	// regardless of whether bars passed the threshold filter —
+	// the filter is a normal outcome (perFillMinAmount too high
+	// for this code, or since too recent), not a failure.
+	metrics.PerFillCallsTotal.WithLabelValues(s.Name(), "ok").Inc()
 	if len(rows) == 0 {
 		// Filter dropped everything (since too recent, or all bars
 		// below threshold). The wire response itself was valid;
 		// no usable rows is a "no data" condition, not an "invalid
-		// response" condition.
+		// response" condition. Per-fill call still counts as ok
+		// (we got data; we just filtered it all out).
+		metrics.PerFillBarsTotal.WithLabelValues(s.Name(), "filtered_below_threshold").Inc()
 		return nil, source.Wrap("FetchPerFill:all-filtered", source.ErrNoData)
+	}
+	// G22.5.a: record the most recent bar's trade_time for
+	// the "is the per-fill poller still alive" liveness
+	// alert. We pick the latest bar (rows are in upstream
+	// order, which is oldest-first → newest-last for the
+	// kline endpoint) and update the gauge to its unix
+	// timestamp. Alert fires when time() - perfill_last_bar
+	// > 300s during market hours.
+	if latest := rows[len(rows)-1].TradeTime; !latest.IsZero() {
+		metrics.PerFillLastBarTimestamp.WithLabelValues(s.Name()).Set(float64(latest.Unix()))
 	}
 	return rows, nil
 }
@@ -173,23 +208,41 @@ func (s *Source) FetchPerFill(ctx context.Context, tsCode string, since time.Tim
 //     1m / 500k / 200k). Single tier per bar (highest qualifying).
 //  4. Side is inferred from open→close direction (heuristic).
 //
-// Returns ok=false if the input has zero usable rows (caller surfaces
-// ErrNoData so the poller can short-circuit).
-func parsePerFillRows(tsCode string, klines []string, since time.Time) ([]model.LargeOrder, error) {
+// G22.5.a: per-bar outcomes are recorded into
+// core/metrics.PerFillBarsTotal so dashboards can break down
+// "what happened to the kline bars from this call":
+//   - emitted                 : passed both filters, returned
+//     to caller as a LargeOrder row
+//   - filtered_below_threshold: amount < perFillMinAmount
+//   - filtered_since          : trade_time < caller's since
+//   - parse_error             : malformed CSV row (truncated
+//     or unparseable date)
+//
+// `sourceName` is the upstream's display name (akshare /
+// tushare / tencent) used as the `source` label on the
+// counter; tushare/tencent return ErrNotImplemented before
+// reaching this function so they never emit any of these.
+//
+// Returns (nil, nil) if the input has zero usable rows (caller
+// surfaces ErrNoData so the poller can short-circuit).
+func parsePerFillRows(tsCode, sourceName string, klines []string, since time.Time) ([]model.LargeOrder, error) {
 	threshold, _ := decimal.NewFromString(perFillMinAmount)
 	rows := make([]model.LargeOrder, 0, len(klines))
 	for _, line := range klines {
 		parts := strings.Split(line, ",")
 		if len(parts) < 7 {
 			// malformed row (truncated CSV) — skip
+			metrics.PerFillBarsTotal.WithLabelValues(sourceName, "parse_error").Inc()
 			continue
 		}
 		// date format: "2026-07-28 09:30" (1-min bar)
 		barTime, err := time.ParseInLocation("2006-01-02 15:04", parts[0], time.Local)
 		if err != nil {
+			metrics.PerFillBarsTotal.WithLabelValues(sourceName, "parse_error").Inc()
 			continue
 		}
 		if !since.IsZero() && barTime.Before(since) {
+			metrics.PerFillBarsTotal.WithLabelValues(sourceName, "filtered_since").Inc()
 			continue
 		}
 		openPrice, _ := decimal.NewFromString(parts[1])
@@ -198,6 +251,7 @@ func parsePerFillRows(tsCode string, klines []string, since time.Time) ([]model.
 		volume, _ := decimal.NewFromString(parts[5])
 		amount, _ := decimal.NewFromString(parts[6])
 		if amount.IsZero() || amount.LessThan(threshold) {
+			metrics.PerFillBarsTotal.WithLabelValues(sourceName, "filtered_below_threshold").Inc()
 			continue
 		}
 		// Classify tier from amount. The G18.1 classifyTier expects
@@ -207,6 +261,7 @@ func parsePerFillRows(tsCode string, klines []string, since time.Time) ([]model.
 		// wins (5m > 1m > 500k > 200k).
 		tier := classifyPerFillTier(amount)
 		side := inferPerFillSide(openPrice, closePrice)
+		metrics.PerFillBarsTotal.WithLabelValues(sourceName, "emitted").Inc()
 
 		rows = append(rows, model.LargeOrder{
 			TSCode:    tsCode,
