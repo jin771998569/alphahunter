@@ -260,3 +260,63 @@ export function nextPollDelayMs(
   const d = base + tick * step
   return d > max ? max : d
 }
+
+// -----------------------------------------------------------------------------
+// Job progress events (Phase G22.7)
+// -----------------------------------------------------------------------------
+
+/** JobProgressEvent is the wire shape the G22.7 /ws/job endpoint
+ *  emits inside ServerMessage.data. Field-for-field mirror of the
+ *  Go-side alphahunter/core/wshub.JobProgressPayload; the
+ *  composables/useJobProgress.ts uses this as the buffer element
+ *  type.
+ *
+ *  - job_id:    numeric id of the job (BacktestRun.ID today; future
+ *               cron-driven jobs reuse the same wire).
+ *  - kind:      stable discriminator ("backtest" today; future:
+ *               "ai_pick_generate", "extra_signals_sync", ...).
+ *  - status:    one of "pending" | "running" | "success" | "failed"
+ *               (mirrors model.BTStatus*).
+ *  - progress:  0.0 → 1.0 lifecycle indicator. Coarse today
+ *               (0.0 at running, 1.0 at terminal); future
+ *               checkpoints can add granularity.
+ *  - message:   optional human-readable note (server-provided;
+ *               e.g. error message on failed).
+ *  - ts:        ISO 8601 timestamp the server set at emit time.
+ */
+export interface JobProgressEvent {
+  job_id: number
+  kind: string
+  status: 'pending' | 'running' | 'success' | 'failed' | string
+  progress: number
+  message: string
+  ts: string
+}
+
+/** Whether a progress event marks a terminal state. Mirrors
+ *  isTerminalStatus but for the WS-side payload. */
+export function isProgressTerminal(ev: JobProgressEvent | null | undefined): boolean {
+  return !!ev && (ev.status === 'success' || ev.status === 'failed')
+}
+
+/** Clamp progress to [0, 1] for safe rendering on an el-progress
+ *  bar. The server should never emit out-of-range values but
+ *  defensive clamping protects against a buggy publisher. */
+export function clampProgress(p: number): number {
+  if (Number.isNaN(p) || !Number.isFinite(p)) return 0
+  if (p < 0) return 0
+  if (p > 1) return 1
+  return p
+}
+
+/** Element Plus el-progress `status` value for a given progress
+ *  event. Mirrors the el-tag color from statusTagType so the bar
+ *  turns green/red at the same time the pill does. */
+export function progressBarStatus(
+  ev: JobProgressEvent | null | undefined,
+): 'success' | 'exception' | 'warning' {
+  if (!ev) return 'warning'
+  if (ev.status === 'success') return 'success'
+  if (ev.status === 'failed') return 'exception'
+  return 'warning'
+}

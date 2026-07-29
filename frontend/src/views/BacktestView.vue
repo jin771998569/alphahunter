@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, nextTick, onBeforeUnmount } from 'vue'
+import { ref, onMounted, nextTick, onBeforeUnmount, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
@@ -19,12 +19,17 @@ import {
   statusTagType,
   statusLabel,
   isInFlightStatus,
+  isProgressTerminal,
   nextPollDelayMs,
+  clampProgress,
+  progressBarStatus,
   type StrategyInfo,
   type BacktestRun,
   type Metrics,
   type EquityPoint,
+  type JobProgressEvent,
 } from '@/api/backtest'
+import { useJobProgress } from '@/composables/useJobProgress'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, MarkPointComponent, CanvasRenderer])
 
@@ -63,6 +68,34 @@ const polling = ref(false)
 let pollTick = 0
 let pollTimeoutId: ReturnType<typeof setTimeout> | null = null
 
+// G22.7.b: real-time progress via /ws/job. The composable opens
+// the socket on mount and auto-reconnects on disconnect with
+// backoff. `events` is the rolling buffer (most recent 50);
+// `latestFor(jobId)` returns the latest event for a given job.
+// `connected` reflects socket state. We always keep the WS
+// alive so a user can submit multiple backtests in one session
+// without re-handshaking.
+const jobWS = useJobProgress({
+  url: () => {
+    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
+    return `${proto}://${window.location.host}/ws/job`
+  },
+})
+
+// liveProgress tracks the latest progress (0-1) for the run
+// currently being watched. Reset to 0 on each new submission.
+// The bar derives from this; if WS never sends an event for
+// the current run, the bar shows an indeterminate state.
+const liveProgress = ref(0)
+// liveMessage is the human-readable note the server attached
+// to the most recent event (e.g. "kline fetched" or the error
+// text on failure). Empty string when nothing has arrived yet.
+const liveMessage = ref('')
+// watchedJobId is the run id whose events we react to. We
+// watch the buffer for events matching this id; the watcher
+// updates liveProgress / liveMessage and finalizes on terminal.
+let watchedJobId: number | null = null
+
 function cancelPoll() {
   if (pollTimeoutId != null) {
     clearTimeout(pollTimeoutId)
@@ -87,26 +120,12 @@ async function startPoll(jobId: number) {
         pollTimeoutId = setTimeout(tick, delay)
         return
       }
-      if (resp.run.status === 'success') {
-        selectedMetrics.value = parseMetrics(resp.run.metrics)
-        selectedEquity.value = parseEquityCurve(resp.run.equity_curve) || []
-        await nextTick()
-        const buyDates = selectedTrades.value
-          .filter((t) => t.side === 'buy')
-          .map((t) => t.trade_date)
-        const sellDates = selectedTrades.value
-          .filter((t) => t.side === 'sell')
-          .map((t) => t.trade_date)
-        renderEquityChart(selectedEquity.value, buyDates, sellDates)
-        ElMessage.success(`异步回测完成：id=${resp.run.id}`)
-      } else if (resp.run.status === 'failed') {
-        selectedMetrics.value = null
-        selectedEquity.value = []
-        ElMessage.error(`异步回测失败：${resp.run.error_message || '(no error message)'}`)
-      }
-      polling.value = false
-      pollTimeoutId = null
-      pollTick = 0
+      // Terminal: defer to the shared finalizer. The WS path
+      // may have already finalized this run — finalizeRun is
+      // idempotent (re-renders the chart with the same data),
+      // so calling it twice is harmless.
+      await finalizeRun(resp.run, resp.trades || [])
+      cancelPoll()
       await loadRecent()
     } catch {
       const delay = nextPollDelayMs(pollTick)
@@ -116,6 +135,86 @@ async function startPoll(jobId: number) {
   }
   pollTimeoutId = setTimeout(tick, 0)
 }
+
+// finalizeRun is the terminal-state handler shared by the poll
+// and the WS paths. It loads the metrics + equity curve, renders
+// the chart, shows the success / failure toast, and clears the
+// in-flight UI bits. Idempotent — safe to call multiple times
+// with the same row (the chart re-renders with the same data).
+async function finalizeRun(run: BacktestRun, trades: any[]) {
+  // Mark watchedJobId done so the WS watcher stops reacting.
+  if (watchedJobId === run.id) watchedJobId = null
+  selectedRun.value = run
+  selectedTrades.value = trades
+  if (run.status === 'success') {
+    selectedMetrics.value = parseMetrics(run.metrics)
+    selectedEquity.value = parseEquityCurve(run.equity_curve) || []
+    await nextTick()
+    const buyDates = trades
+      .filter((t) => t.side === 'buy')
+      .map((t) => t.trade_date)
+    const sellDates = trades
+      .filter((t) => t.side === 'sell')
+      .map((t) => t.trade_date)
+    renderEquityChart(selectedEquity.value, buyDates, sellDates)
+    ElMessage.success(`异步回测完成：id=${run.id}`)
+  } else if (run.status === 'failed') {
+    selectedMetrics.value = null
+    selectedEquity.value = []
+    ElMessage.error(`异步回测失败：${run.error_message || '(no error message)'}`)
+  }
+  // Mark the bar full regardless of outcome — the UI should
+  // not keep spinning after a terminal event.
+  liveProgress.value = 1
+  // The next tick is also when loadRecent() should refresh the
+  // "recent runs" list. The callers do this themselves (poll
+  // path includes it inline; the WS path also calls it).
+}
+
+// G22.7.b: react to WS events. The composable buffers every
+// job_progress frame; we filter for the currently-watched run
+// and update the live progress / message / status. On a
+// terminal event we cancel the poll (it's redundant now) and
+// fetch + render the final result via finalizeRun.
+watch(
+  () => jobWS.events.value,
+  (evs) => {
+    if (watchedJobId == null) return
+    // Scan newest → oldest so the latest event wins.
+    let latest: JobProgressEvent | null = null
+    for (let i = evs.length - 1; i >= 0; i--) {
+      if (evs[i].job_id === watchedJobId) {
+        latest = evs[i]
+        break
+      }
+    }
+    if (!latest) return
+    liveProgress.value = clampProgress(latest.progress)
+    liveMessage.value = latest.message || ''
+    // Mirror status into selectedRun so the existing pill
+    // (statusTagType / statusLabel) updates without a DB fetch.
+    // The terminal handler below does the real fetch.
+    if (selectedRun.value && selectedRun.value.id === watchedJobId) {
+      selectedRun.value = { ...selectedRun.value, status: latest.status }
+    }
+    if (isProgressTerminal(latest)) {
+      // Cancel the poll — WS is authoritative now. The poll's
+      // next tick would also see the terminal row, but it
+      // would just re-call finalizeRun with the same data.
+      cancelPoll()
+      // Fetch the full row + trades for the chart. We
+      // intentionally do this from the watcher (not from the
+      // composable) so the composable stays wire-only.
+      getBacktestRun(watchedJobId)
+        .then((resp) => finalizeRun(resp.run, resp.trades || []))
+        .then(() => loadRecent())
+        .catch(() => {
+          // Swallow — the poll fallback will retry shortly.
+        })
+    }
+  },
+  { deep: true },
+)
 
 const equityEl = ref<HTMLDivElement>()
 let equityChart: echarts.ECharts | null = null
@@ -229,12 +328,22 @@ const loadRecent = async () => {
 
 const loadRunDetail = async (id: number) => {
   cancelPoll()
+  // Hand the WS watcher's focus to the run the user clicked.
+  // If the row is still in-flight, WS events will keep the
+  // status chip / progress bar live; if it's already terminal,
+  // the bar settles to 1.0 via the liveProgress sync below.
+  watchedJobId = id
+  // Re-subscribe on the off-chance the WS reconnect lost the
+  // prior subscription. The composable dedupes via pendingSubs.
+  jobWS.subscribe([id])
   try {
     const resp = await getBacktestRun(id)
     selectedRun.value = resp.run
     selectedMetrics.value = parseMetrics(resp.run.metrics)
     selectedEquity.value = parseEquityCurve(resp.run.equity_curve) || []
     selectedTrades.value = resp.trades
+    // Sync the bar with the row's terminal state (if any).
+    liveProgress.value = isInFlightStatus(resp.run.status) ? 0 : 1
     await nextTick()
     const buyDates = resp.trades
       .filter((t) => t.side === 'buy')
@@ -289,10 +398,23 @@ const submitRun = async () => {
       await loadRecent()
     } else {
       const resp = await runBacktestAsync(baseReq)
+      // Reset WS-driven state for the new run. The poll
+      // (startPoll below) and the WS subscribe run in parallel;
+      // the first to see terminal wins and the other is
+      // cancelled in finalizeRun.
       selectedRun.value = null
       selectedMetrics.value = null
       selectedEquity.value = []
       selectedTrades.value = []
+      liveProgress.value = 0
+      liveMessage.value = ''
+      // Stop watching the previous run (if any) before
+      // switching to the new one. We don't unsubscribe from
+      // the server — the WS composable keeps the
+      // subscription alive for the page lifetime so multiple
+      // runs can coexist in the buffer.
+      watchedJobId = resp.id
+      jobWS.subscribe([resp.id])
       ElMessage.info(`异步回测已提交：id=${resp.id}，后台执行中…`)
       await startPoll(resp.id)
     }
@@ -499,12 +621,38 @@ const fmtTime = (ts?: string) => {
           v-if="selectedRunInFlight()"
           class="in-flight"
         >
-          <span class="spin">⟳</span>
-          异步任务执行中…（id={{ selectedRun.id }}）
-          <span
+          <div class="in-flight-head">
+            <span class="spin">⟳</span>
+            <span>异步任务执行中（id={{ selectedRun.id }}）</span>
+            <span
+              v-if="jobWS.connected.value"
+              class="muted ws-tag"
+              title="实时进度由 /ws/job 提供"
+            >WS 已连接</span>
+            <span
+              v-else
+              class="muted ws-tag"
+              title="WS 未连接，使用 HTTP 轮询兜底"
+            >WS 离线（轮询中）</span>
+          </div>
+          <el-progress
+            :percentage="Math.round(liveProgress * 100)"
+            :status="progressBarStatus(jobWS.latestFor(selectedRun.id))"
+            :stroke-width="10"
+            class="in-flight-bar"
+          />
+          <div
+            v-if="liveMessage"
+            class="in-flight-msg muted"
+          >
+            {{ liveMessage }}
+          </div>
+          <div
             v-if="selectedRun.started_at"
-            class="muted"
-          >· 已开始 {{ selectedRun.started_at }}</span>
+            class="muted in-flight-meta"
+          >
+            已开始 {{ selectedRun.started_at }}
+          </div>
         </div>
 
         <div
@@ -807,11 +955,38 @@ const fmtTime = (ts?: string) => {
 
 .in-flight {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: var(--space-3);
   padding: var(--space-5);
   color: var(--warning);
   font-size: var(--font-md);
+}
+.in-flight-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.ws-tag {
+  font-size: var(--font-xs);
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-secondary);
+}
+.in-flight-bar {
+  width: 100%;
+  /* Element Plus sets the bar height internally; we just
+   * give the container some breathing room. */
+  margin: var(--space-1) 0;
+}
+.in-flight-msg {
+  font-size: var(--font-sm);
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.in-flight-meta {
+  font-size: var(--font-xs);
 }
 .spin {
   display: inline-block;
