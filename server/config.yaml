@@ -369,6 +369,22 @@ metrics:
   # scrape 端点路径；留空走默认 "/metrics"
   path: "/metrics"
 
+# 接口限流 (Phase G22.6)
+# Per-IP token bucket middleware, 0-or-explicit rule (G22.8):
+#   requests_per_second = 0 或 burst = 0 → 关闭限流
+#   enabled = false      → 关闭限流 (跟上面等价)
+# 默认 0 = dev 模式关闭；prod 设 enabled=true + 10 req/s + 20 burst。
+# 多 pod 部署：每个 pod 独立 bucket，per-pod rate 是配置 rate（不分摊）；
+#   跨 pod 共享限流 future 切 Redis（G22.6 不做，避免加 dep）。
+# exclude_paths: 健康检查 + 监控 scrape 不限流（标准 ops 实践）。
+rate_limit:
+  enabled: false
+  requests_per_second: 10
+  burst: 20
+  exclude_paths:
+    - "/health"
+    - "/metrics"
+
 # G18 盘口 (Phase G18.8)
 # hot_codes 是 hot tier 永远 watch 的 ts_code 静态列表（10s tick），
 # 跟 watchlist 表做并集。典型用法：先放 5-10 个大盘蓝筹跑通

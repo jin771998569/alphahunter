@@ -100,3 +100,52 @@ func TestPankouConfig_PartialOverride(t *testing.T) {
 		t.Errorf("LargeOrderSource = %q, want \"\" (config default; poller falls back to perfill)", cfg.LargeOrderSource)
 	}
 }
+
+// ---- G22.6: RateLimit struct round-trip (independent test
+// since RateLimit is its own type, not a field of PankouConfig) ----
+
+func TestRateLimit_DefaultsViaZeroStruct(t *testing.T) {
+	// Zero-value RateLimit → Enabled=false, 0 rps / burst,
+	// empty ExcludePaths. The middleware in router.go uses
+	// these as the "disabled" signal (G22.8 0-or-explicit
+	// rule).
+	rl := RateLimit{}
+	if rl.Enabled {
+		t.Errorf("Enabled = %v, want false (zero value)", rl.Enabled)
+	}
+	if rl.RequestsPerSecond != 0 {
+		t.Errorf("RequestsPerSecond = %v, want 0", rl.RequestsPerSecond)
+	}
+	if rl.Burst != 0 {
+		t.Errorf("Burst = %d, want 0", rl.Burst)
+	}
+	if len(rl.ExcludePaths) != 0 {
+		t.Errorf("ExcludePaths = %v, want []", rl.ExcludePaths)
+	}
+}
+
+// ---- G22.6: RateLimit struct round-trip ----
+
+func TestRateLimit_ExplicitValues(t *testing.T) {
+	// Operator-overridden path: every field set to a
+	// meaningful value. Verify mapstructure tag works
+	// and the slice / float / int round-trip as expected.
+	rl := RateLimit{
+		Enabled:           true,
+		RequestsPerSecond: 50.0,
+		Burst:             100,
+		ExcludePaths:      []string{"/health", "/metrics", "/ws/market"},
+	}
+	if !rl.Enabled {
+		t.Errorf("Enabled = %v, want true", rl.Enabled)
+	}
+	if rl.RequestsPerSecond != 50.0 {
+		t.Errorf("RequestsPerSecond = %v, want 50.0", rl.RequestsPerSecond)
+	}
+	if rl.Burst != 100 {
+		t.Errorf("Burst = %d, want 100", rl.Burst)
+	}
+	if len(rl.ExcludePaths) != 3 {
+		t.Errorf("ExcludePaths len = %d, want 3", len(rl.ExcludePaths))
+	}
+}

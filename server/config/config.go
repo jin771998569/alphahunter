@@ -365,6 +365,49 @@ type Metrics struct {
 	Path    string `mapstructure:"path"`
 }
 
+// RateLimit block (Phase G22.6). Per-IP token-bucket rate limiter
+// applied to all HTTP routes via middleware.RateLimit().
+//
+// Design notes:
+//
+//   - Per-IP bucket map in memory; multi-pod deployments each
+//     have their own bucket (so per-pod rate is the configured
+//     rate, not divided across pods). For shared cross-pod
+//     limiting, swap the bucket store to Redis later (G22.6
+//     leaves that as a future extension; current scope is
+//     single-pod / dev).
+//   - 0-or-explicit rule (G22.8): RequestsPerSecond = 0 OR
+//     Burst = 0 means "disabled" (the middleware becomes a
+//     no-op). The router skips the wire entirely.
+//   - ExcludePaths: routes that bypass the limiter regardless
+//     of IP. Defaults to ["/health", "/metrics"] (covered by
+//     the G13.6.1 / G13.9.5 metrics + readiness patterns). WS
+//     upgrades aren't a normal HTTP request and are already
+//     handled by the HTTPMiddleware exclusion; /ws/* paths
+//     don't reach this middleware because Gin's WebSocket
+//     handler hijacks the connection before any middleware.
+//   - Allowed requests get the standard X-RateLimit-* response
+//     headers (limit, remaining, reset) so clients can self-
+//     pace without retry storms.
+//   - Rejected requests return 429 Too Many Requests with a
+//     short JSON body explaining the limit (and a Retry-After
+//     header set to the bucket's refill-time-to-1-token).
+//
+// Defaults (0-or-explicit rule):
+//
+//	requests_per_second: 0  → disabled
+//	burst:               0  → disabled
+//	exclude_paths:       [] → no extra exclusions
+//
+// Typical dev config: 10 req/s + 20 burst. Typical prod config:
+// 50 req/s + 100 burst (nginx front + multi-pod tolerates more).
+type RateLimit struct {
+	Enabled           bool     `mapstructure:"enabled"`
+	RequestsPerSecond float64  `mapstructure:"requests_per_second"`
+	Burst             int      `mapstructure:"burst"`
+	ExcludePaths      []string `mapstructure:"exclude_paths"`
+}
+
 // Config is the top-level struct that mirrors config.yaml.
 type Config struct {
 	Server          Server          `mapstructure:"server"`
@@ -384,6 +427,7 @@ type Config struct {
 	Forecast        Forecast        `mapstructure:"forecast"`
 	Metrics         Metrics         `mapstructure:"metrics"`
 	Depth           Depth           `mapstructure:"depth"`
+	RateLimit       RateLimit       `mapstructure:"rate_limit"`
 	PankouRetention PankouRetention `mapstructure:"pankou_retention"`
 	PankouConfig    PankouConfig    `mapstructure:"pankou_config"`
 }
