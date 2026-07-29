@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 
+	"alphahunter/core/metrics"
 	"alphahunter/source"
 )
 
@@ -348,4 +351,121 @@ func TestInferPerFillSide(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ---- G22.5.a: per-fill metrics tests ----
+
+func TestPerFill_Metrics_EmittedAndFiltered(t *testing.T) {
+	// Verify PerFillBarsTotal{outcome=...} gets the right
+	// increments across emitted / filtered_below_threshold /
+	// filtered_since / parse_error cases.
+	//
+	// To hit ALL four outcomes we need at least one bar
+	// per outcome. Since-filter applies BEFORE threshold
+	// filter (parsePerFillRows order), so a "below
+	// threshold" bar must be inside the since window to
+	// register as filtered_below_threshold rather than
+	// filtered_since.
+	metrics.PerFillBarsTotal.Reset()
+	metrics.PerFillCallsTotal.Reset()
+	metrics.PerFillLastBarTimestamp.Reset()
+
+	base := time.Date(2026, 7, 28, 9, 30, 0, 0, time.Local)
+	cells := []string{
+		"\"" + buildKlineCSV(base, "1290.00", "1291.00", "2000000.00") + "\"",                   // filtered_since (before 09:32)
+		"\"" + buildKlineCSV(base.Add(time.Minute), "1291.00", "1292.00", "500000.00") + "\"",   // emitted (09:31 >= 09:31 since; 50万 >= 50万 threshold)
+		"\"" + buildKlineCSV(base.Add(2*time.Minute), "1292.00", "1293.00", "100000.00") + "\"", // filtered_below_threshold (09:32 in window but 10万 < 50万)
+		`"malformed,row,only-three"`, // parse_error
+	}
+	body := `{"rc":0,"rt":6,"data":{"code":"600519","klines":[` + strings.Join(cells, ",") + `]}}`
+
+	srv := fakePerFillServer(t, 200, body, nil)
+	defer srv.Close()
+	s, restore := newPerFillClient(t, srv.URL)
+	defer restore()
+
+	// since=base+1min (09:31): keeps the 09:31 + 09:32 entries.
+	rows, err := s.FetchPerFill(context.Background(), "600519.SH", base.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("FetchPerFill: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1 (09:31 emitted; 09:30 filtered_since; 09:32 filtered_below_threshold)", len(rows))
+	}
+
+	// Outcome counts:
+	//   emitted:                1 (09:31 50万 bar)
+	//   filtered_below_threshold: 1 (09:32 10万 bar, in window but below threshold)
+	//   filtered_since:         1 (09:30 bar, before since=09:31)
+	//   parse_error:            1 (malformed row)
+	checks := []struct {
+		outcome string
+		want    float64
+	}{
+		{"emitted", 1},
+		{"filtered_below_threshold", 1},
+		{"filtered_since", 1},
+		{"parse_error", 1},
+	}
+	for _, c := range checks {
+		got := counterValue(t, metrics.PerFillBarsTotal, "akshare", c.outcome)
+		if got != c.want {
+			t.Errorf("PerFillBarsTotal{akshare,%s} = %v, want %v", c.outcome, got, c.want)
+		}
+	}
+	// PerFillCallsTotal{akshare,ok} = 1 (1 call, succeeded)
+	if got := counterValue(t, metrics.PerFillCallsTotal, "akshare", "ok"); got != 1 {
+		t.Errorf("PerFillCallsTotal{akshare,ok} = %v, want 1", got)
+	}
+	// PerFillLastBarTimestamp = latest emitted bar (09:31).
+	want := float64(base.Add(time.Minute).Unix())
+	got := gaugeValue(t, metrics.PerFillLastBarTimestamp, "akshare")
+	if got != want {
+		t.Errorf("PerFillLastBarTimestamp{akshare} = %v, want %v", got, want)
+	}
+}
+
+func TestPerFill_Metrics_CallFailureIncrementsError(t *testing.T) {
+	// PerFillCallsTotal{status=error} fires when the
+	// underlying call fails (HTTP 503, parse error, etc).
+	metrics.PerFillBarsTotal.Reset()
+	metrics.PerFillCallsTotal.Reset()
+	metrics.PerFillLastBarTimestamp.Reset()
+
+	srv := fakePerFillServer(t, 503, "", nil)
+	defer srv.Close()
+	s, restore := newPerFillClient(t, srv.URL)
+	defer restore()
+
+	_, err := s.FetchPerFill(context.Background(), "600519.SH", time.Time{})
+	if !errors.Is(err, source.ErrSourceUnavailable) {
+		t.Fatalf("err = %v, want ErrSourceUnavailable", err)
+	}
+	if got := counterValue(t, metrics.PerFillCallsTotal, "akshare", "error"); got != 1 {
+		t.Errorf("PerFillCallsTotal{akshare,error} = %v, want 1", got)
+	}
+	// No bars emitted → PerFillBarsTotal{emitted} = 0
+	if got := counterValue(t, metrics.PerFillBarsTotal, "akshare", "emitted"); got != 0 {
+		t.Errorf("PerFillBarsTotal{akshare,emitted} = %v, want 0 (call failed)", got)
+	}
+}
+
+// gaugeValue reads a prometheus.GaugeVec label value. Same
+// pattern as counterValue but for gauges.
+func gaugeValue(t *testing.T, g *prometheus.GaugeVec, labels ...string) float64 {
+	t.Helper()
+	m := &dto.Metric{}
+	if err := g.WithLabelValues(labels...).Write(m); err != nil {
+		t.Fatalf("write gauge: %v", err)
+	}
+	return m.Gauge.GetValue()
+}
+
+func counterValue(t *testing.T, c *prometheus.CounterVec, labels ...string) float64 {
+	t.Helper()
+	m := &dto.Metric{}
+	if err := c.WithLabelValues(labels...).Write(m); err != nil {
+		t.Fatalf("write counter: %v", err)
+	}
+	return m.Counter.GetValue()
 }

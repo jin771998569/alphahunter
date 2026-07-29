@@ -53,9 +53,9 @@ http://localhost:3000/dashboards —— 左侧 "Alphahunter" 文件夹下应该�
 2. 检查 dashboard JSON：`ls docker/monitoring/grafana/dashboards/`
 3. 看 Grafana 容器日志：`docker compose logs grafana | grep -i provision`
 
-## 告警（G13.7 + G13.9.5 补全）
+## 告警（G13.7 + G13.9.5 + G22.5.b 补全）
 
-监控栈自带 Alertmanager + **20 条告警规则**（G13.9.5 加 4 条 service 告警）：
+监控栈自带 Alertmanager + **24 条告警规则**（G22.5.b 加 4 条 source 健康告警）：
 
 ```
 docker/monitoring/
@@ -65,7 +65,8 @@ docker/monitoring/
 │   ├── database.yml          # DB pool / Redis pool（3 条）
 │   ├── jobs.yml              # Cron job 状态（4 条）
 │   ├── feature.yml           # WS / LLM / Forecast（5 条）
-│   └── service.yml           # G13.9.5 新增：service up + scrape + remote_write（4 条）
+│   ├── service.yml           # G13.9.5 新增：service up + scrape + remote_write（4 条）
+│   └── source.yml            # G22.5.b 新增：source 公开端点 + per-fill liveness（4 条）
 ```
 
 ### 启用 webhook 通知
@@ -124,10 +125,14 @@ docker compose up -d alertmanager
 | `PrometheusScrapeFailing` | warning | G13.9.5 | prometheus 抓 backend /metrics 失败 2m |
 | `PrometheusDown` | critical | G13.9.5 | prometheus 自监控 job 缺失 2m |
 | `RemoteWriteBacklog` | warning | G13.9.5 | remote_write high_water_mark > 1M 持续 10m（仅启用 remote_write 时） |
+| `SourceFetchErrorRateHigh` | warning | G22.5.b | 单一 source 错误率 > 50% 持续 5m |
+| `SourceFallbackExhausted` | critical | G22.5.b | primary + 所有 fallback 都失败（error_exhausted 持续 1m） |
+| `PerFillStalled` | warning | G22.5.b | per-fill 5min 无新 bar（market hours 数据 liveness） |
+| `PerFillAllCallsFailing` | warning | G22.5.b | per-fill 1min 内 0 成功 call（poller 还在跑但全失败） |
 
 ### 验证告警在跑
 
-http://localhost:9090/alerts —— 20 条规则应该全部 `INACTIVE`（没触发）但出现在列表里。
+http://localhost:9090/alerts —— 24 条规则应该全部 `INACTIVE`（没触发）但出现在列表里。
 
 想故意触发看通知：
 ```bash
@@ -191,7 +196,7 @@ PROMETHEUS_PORT=9191 ALERTMANAGER_PORT=9193 GRAFANA_PORT=3300 \
 
 ## dashboard 面板
 
-13 个 panel，分 5 行：
+16 个 panel，分 6 行：
 
 | 行 | panel | 来源 G 块 |
 | --- | --- | --- |
@@ -200,8 +205,37 @@ PROMETHEUS_PORT=9191 ALERTMANAGER_PORT=9193 GRAFANA_PORT=3300 \
 | 2（timeseries） | DB pool / Redis pool / WS connections | G13.6.2 + G13.6.4a |
 | 3（timeseries） | Cron job success/fail rate / Consecutive failures | G13.6.3 |
 | 4（timeseries） | LLM latency by provider / Forecast throughput | G13.6.4b + G13.6.4c |
+| 5（timeseries） | Source fetch rate / Source errors by kind / Per-fill liveness | G22.5.b |
 
 dashboard JSON 在 `grafana/dashboards/alphahunter-overview.json`，Grafana provisioning 30s 重读一次。改完直接保存文件即可，**不要在 Grafana UI 里改后导出**（会带 `id` 噪声，不方便 diff）。
+
+### G22.5.b 源监控 panel 说明
+
+新增 3 个 panel 跟 source / per-fill 相关，加在 dashboard 底部（y=36 行）：
+
+- **Source fetch rate (ok vs error)** — `sum by (source) (rate(source_fetch_total{status=...}[1m]))`
+  双线对比（绿色 ok / 红色 error）。一眼看出哪个 source 在异常。
+  panel 公式注释：error 状态 = `error_transient / error_permanent / error_not_implemented / error_exhausted` 任何一种
+- **Source errors by kind + fallback usage** — `sum by (kind) (rate(source_errors_total[5m]))`
+  把 errors 按 kind 拆分（transient / permanent / not_implemented / exhausted）；
+  fallback used 单独一条线：primary 挂了 fallback 顶上的频率
+- **Per-fill liveness (last bar time + emit rate)** — `perfill_last_bar_timestamp_seconds` 折线 + `perfill_bars_total{outcome="emitted"}` 每分钟 bar 数
+  折线平了 = poller 卡死 / eastmoney 端点被封；emit rate = 0 = 数据断档
+
+典型查询（Prometheus UI 拷走可用）：
+
+```promql
+# 单一 source 总成功率（5m 窗口）
+sum by (source) (rate(source_fetch_total{status="ok"}[5m]))
+/
+sum by (source) (rate(source_fetch_total[5m]))
+
+# per-fill 折线图（最直观）
+perfill_last_bar_timestamp_seconds
+
+# 公开端点慢请求（p95）
+histogram_quantile(0.95, sum by (le, method) (rate(source_fetch_duration_seconds_bucket[5m])))
+```
 
 ## G13.9.2 多副本 backend
 

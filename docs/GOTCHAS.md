@@ -2597,3 +2597,163 @@ for fpath in files:
 - 临时 dev hack，懒得写脚本
 
 **参考**：G22.1.a 临时脚本 `/tmp/add_perfill_stubs.py`（25 行 Python）批量加 12 个 mock stub；commit `ad0ec8f` 20 files changed 包含 12 mock stub + 3 prod impl + 1 source mock + 2 新文件。
+
+## Prometheus 源层埋点：trySources 中央拦截 vs 每个 Fetch\* 方法埋点
+
+**陷阱**：source.Manager 暴露 12 个 Fetch\* 方法（FetchStockList / FetchKlineDaily / FetchDepth / FetchLargeOrder / FetchPerFill / FetchTopList / ...），每个都过 `trySources` 通用 helper。如果在每个 Fetch\* 方法里手写 `metrics.SourceFetchTotal.WithLabelValues(...).Inc()` 会有 12 处重复 + 新增接口方法时漏埋点。
+
+**alphahunter 的实际选择**：G22.5.a 在 `trySources` 中央拦截，1 处埋点覆盖所有 12 个 Fetch\* 方法 + 未来新增的接口方法（只要走 `trySources` 自动 wire）。
+
+```go
+// source/manager.go trySources — 1 wire 覆盖 12 Fetch* 方法
+func trySources[T any](...) (T, error) {
+    // ... 每 attempt (primary + 每个 fallback) 都 observe
+    start := time.Now()
+    res, err := op(ctx, primary)
+    observeSourceAttempt(opName, primary.Name(), time.Since(start), err)
+    // ... 同 pattern for each fallback
+    metrics.SourceFetchTotal.WithLabelValues(lastSource, opName, "error_exhausted").Inc()
+}
+
+func observeSourceAttempt(opName, sourceName string, dur time.Duration, err error) {
+    status := classifySourceStatus(err)
+    metrics.SourceFetchTotal.WithLabelValues(sourceName, opName, status).Inc()
+    metrics.SourceFetchDurationSeconds.WithLabelValues(sourceName, opName).Observe(dur.Seconds())
+    if err != nil {
+        kind := classifySourceKind(err)
+        if kind != "" {
+            metrics.SourceErrorsTotal.WithLabelValues(sourceName, opName, kind).Inc()
+        }
+    }
+}
+```
+
+**关键细节**：
+- **每 attempt observe（不只是成功的）** — fallback 慢的场景（akshare 5s 超时 + tushare 401 重试 30s = 35s）能 surface，alert 能 catch；只 observe 成功 attempt 隐藏 fallback 慢问题
+- **`opName` 用调用方传 hardcode 字符串**（不是 reflect 拿函数名）—— 字符串比 reflection 快、Prometheus label 更稳（避免函数签名改了 label 跟着变）
+- **`error_exhausted` 在 trySources 末尾单独 emit 一次** —— 不是每次 attempt 的 status，而是 "all fallbacks tried, all failed" 的 final 状态，alert 区分 "primary 挂了" vs "all sources down"
+- **Status / kind 分两张表（`source_fetch_total` 跟 `source_errors_total`）** — errors_total 单独存在不 filter fetch_total，alert 规则 `rate(source_errors_total[5m]) > 0.1` 比 `rate(source_fetch_total{status!="ok"}[5m]) > 0.1` 简洁
+
+**反例（不要这样做）**：
+```go
+// ❌ 每个 Fetch* 方法手写埋点
+func (m *Manager) FetchStockList(ctx context.Context) ([]model.Stock, error) {
+    start := time.Now()
+    res, err := trySources(ctx, "FetchStockList", m.primary, m.fallback, m.log, ...)
+    metrics.SourceFetchTotal.WithLabelValues("akshare", "FetchStockList", "ok").Inc()
+    metrics.SourceFetchDurationSeconds.WithLabelValues("akshare", "FetchStockList").Observe(time.Since(start).Seconds())
+    return res, err
+}
+// 12 个方法 12 处重复 + 新增 Fetch* 方法易漏
+
+// ❌ 只 observe 成功 attempt
+if err == nil {
+    metrics.SourceFetchTotal.WithLabelValues(sourceName, opName, "ok").Inc()
+}
+// fallback 慢的 latency 不被记录，alert 失效
+```
+
+**何时该每个 Fetch\* 方法手写埋点**：
+- 不同 Fetch\* 方法 metric label 维度不同（per-ts_code / per-symbol / per-period 等）
+- per-call 错误处理差异大（不是统一 fallback 流程）
+- 极少数 Fetch\* 方法（< 5 个）+ 没有 helper 共享
+
+**何时该中央拦截**：
+- 12+ 个 Fetch\* 方法都走同一 fallback 流程
+- metric label 维度统一（source + method + status）
+- 新增 Fetch\* 方法是常态（G22.1 加了 FetchPerFill，未来可能加 FetchOption 等）
+
+**参考**：G22.5.a commit `4870be2` `server/source/manager.go:127-235` `trySources` + `observeSourceAttempt` + `classifySourceStatus/Kind`；7 new tests in `server/source/source_metrics_test.go` 验证 5 个 status / 4 个 kind / fallback 路径。
+
+## Bounded cardinality：metric label 取值集合必须有限且已知
+
+**陷阱**：Prometheus 指标 label 取值集合无限（如 ts_code / user_id / order_id）会让 series 数量爆炸（label cardinality explosion），prometheus 内存 / 查询 / dashboard 加载时间全部爆炸。G22.5.a 早期如果把 `ts_code` 加进 source_fetch_total label，100 hot codes × 12 methods × 5 status = 6000 series × 3 sources = 18k series，单 backend pod 内存 + 100%。
+
+**alphahunter 的实际选择**：
+- `source_fetch_total{source, method, status}` — 3 + 12 + 5 = 180 max series
+- `source_errors_total{source, method, kind}` — 3 + 12 + 4 = 144 max series
+- `perfill_bars_total{source, outcome}` — 3 + 5 = 15 max series
+- `perfill_last_bar_timestamp_seconds{source}` — 3 series
+
+**关键规则**：
+- **每个 label 的取值集合在 schema 阶段就要 bounded** — `source` 是 3 个 fixed string（akshare / tushare / tencent），`method` 是固定的 12 个接口方法名，`status` 是 5 个稳定 enum 值
+- **不要把业务实体 ID 加 label**（ts_code / user_id / order_id / symbol）— 走 SQL / job_logs 查，不要走 metrics
+- **加新 status / kind 值要改 label enum + alert 规则 + dashboard 表达式** — 三处必须同步，breaking change
+- **per-ts_code 错误率走 job_logs 表** — 想看 "600519.SH 这次 fetch 失败原因" 直接 SQL `SELECT * FROM job_log WHERE error LIKE '%600519%'`
+
+**反例（不要这样做）**：
+```go
+// ❌ 加 ts_code label
+metrics.SourceFetchTotal.WithLabelValues(sourceName, opName, tsCode, status).Inc()
+// 100 codes × 12 methods × 5 status = 6000 series × 3 sources = 18k
+// 加上 raw time series + 高频 scrape 内存爆炸
+
+// ❌ 加 user_id label（"哪个 user 触发的 fetch"）
+metrics.SourceFetchTotal.WithLabelValues(sourceName, opName, userID, status).Inc()
+// user_id 10k+ 取值 → 720k series，单 pod 立即 OOM
+```
+
+**何时可以加业务 ID label**：
+- 业务实体数 < 100（< 100 series）
+- 业务实体数有 hard cap（如 enum 表 only 5-10 个值）
+- 实体 ID 用 hash bucket（`floor(user_id / 1000)` 之类）粗化
+
+**何时不能加**：
+- 实体数无 upper bound（user / order / trade 个数持续增长）
+- 查询不需要按实体 ID 切分（"过去 5m 全部 fetch 错误率"就够）
+
+**反例补救**：
+- 发现 series 爆炸 → 改 schema 删 label → 等 prometheus retention 自然清理（默认 30d）
+- 用 `metric_relabel_configs` 在 prometheus.yml 删 label（drop / labeldrop）
+- 加 `sample_limit` 防止 OOM（每个 metric series 上限）
+
+**参考**：G22.5.a commit `4870be2` `server/core/metrics/source.go:11-39` + `server/core/metrics/perfill.go:18-30` 头部 comment 显式列 cardinality 数学（3×12×5=180 + 3×12×4=144 + 3×5=15 + 3 = 342 max total series）；`server/core/metrics/middleware.go:23-31` G13.6.1 早期 HTTPMiddleware 文档已警告"c.FullPath() 必须用 route 不要用 raw URL"，同类问题。
+
+## Trading hours 用 `hour() >= 9 and hour() < 15` 简化的 trade-off
+
+**陷阱**：per-fill 1-min kline 在 A 股 market hours（9:30-11:30 + 13:00-15:00）才有新 bar；其他时段（午休 11:30-13:00 / 收盘后 / 周末 / 节假日）持续 stale 是正常的。alert `time() - perfill_last_bar_timestamp_seconds > 300` 必须在 market hours 才报，否则周末永远在 fire。
+
+**alphahunter G22.5.b 实际选择**：用 Prometheus 内置 `hour()` 函数做简化判断：
+```promql
+(time() - perfill_last_bar_timestamp_seconds) > 300
+and on () (hour() >= 9 and hour() < 15)
+```
+
+**为什么这样**：
+- **server 跑 Asia/Shanghai TZ**（docker / k8s 部署 `TZ=Asia/Shanghai`）—— `hour()` 跟 wall clock 一致
+- **9 ≤ hour < 15 覆盖 9:00-15:00** —— 包含 9:15-9:30 集合竞价（实际有数据）+ 9:30-11:30 上午 + 13:00-15:00 下午（午休 11:30-13:00 误报可接受）
+- **无需 `minute()`** —— Prometheus `hour()` 是 0-23 int，跟 minute 组合会让表达式更复杂但精度收益小（午休 1.5h 误报本来就该由 alert silencing 处理）
+
+**关键细节**：
+- **`hour()` 是 server local time** —— 不是 UTC。如果 server 跑 UTC TZ，9 ≤ hour < 15 实际是 Asia/Shanghai 17:00-23:00 + 16:00 / 09:00，跟 market hours 错位 8h
+- **周末 / 节假日 stale 是预期的** —— `day_of_week()` 加进去会让表达式更长；G22.5.b 接受周末 stale 不报（hour() 9-15 已经过滤掉），节假日（中国法定假日）目前会误报；future 维护中国节假日表 + alert silencing
+- **午休误报 1.5h** —— 11:30-13:00 期间 poller 正常运行但没新 bar，alert 可能 fire 但 alertmanager 4h repeat_interval + 5m group_wait 不会刷屏（rule group_wait 5m + for 2m = 7m 错过午休后 bar 就来了 alert 就消）
+
+**反例（不要这样做）**：
+```promql
+// ❌ 完全不带 trading hours 过滤
+(time() - perfill_last_bar_timestamp_seconds) > 300
+// 周末 / 节假日 / 收盘后全 fire，alert 刷屏
+
+// ❌ UTC time 算 hour（如果 server 跑 UTC）
+hour() >= 1 and hour() < 7
+// 算的是 UTC 1:00-7:00，对应 Asia/Shanghai 9:00-15:00 OK
+// 但这需要 operator 知道 server TZ 是 UTC，文档没说就踩坑
+
+// ❌ 精确到分钟（过度设计）
+time() % 86400 >= 34200 and time() % 86400 < 55800
+// 34200s = 9.5h, 55800s = 15.5h 包含集合竞价到收盘
+// 表达式太复杂，加 alert 注释也比对简单 hour() 难
+```
+
+**何时需要精确化**：
+- Production 部署到多 TZ（K8s 多 region / GCP multi-region）—— server TZ 不固定，hour() 不可靠，要用 prometheus `time()` + TZ 偏移
+- alert 误报率变高（节假日 + 午休累计每天 > 5 次）—— 投资节假日表 + alert silencing
+- 真的需要区分集合竞价 / 上午 / 下午 / 收盘 4 个时段 —— 写自定义 time-range selector
+
+**何时简化够用**：
+- 单 TZ 部署（一个 dev box 或一台 server）
+- 误报次数 < 5/day 接受
+- alert route 设了 inhibit / silence（午休 / 节假日静默）
+
+**参考**：G22.5.b commit (本) `docker/monitoring/rules/source.yml:67-95` PerFillStalled / PerFillAllCallsFailing 两个 alert 都用 `and on () (hour() >= 9 and hour() < 15)`；G22.5.b docs 加 G22.5.b 源监控 panel 说明小节。

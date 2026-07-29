@@ -8,6 +8,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"alphahunter/core/metrics"
 	"alphahunter/model"
 )
 
@@ -142,7 +143,17 @@ func trySources[T any](
 	op func(ctx context.Context, s Source) (T, error),
 ) (T, error) {
 	var zero T
+	// G22.5.a: wrap each per-source attempt (primary + each
+	// fallback) with metrics. We observe the latency of every
+	// attempt, not just the one that succeeded — fallback
+	// attempts that fail are still wire / parse time we
+	// spent, and dashboards want to see the fallback-slow
+	// scenario (e.g. tushare 401 retries for 30s before
+	// tencent returns). See core/metrics/source.go header for
+	// label cardinality.
+	start := time.Now()
 	res, err := op(ctx, primary)
+	observeSourceAttempt(opName, primary.Name(), time.Since(start), err)
 	if err == nil {
 		return res, nil
 	}
@@ -158,13 +169,16 @@ func trySources[T any](
 	lastSource := primary.Name()
 	lastErr := err
 	for i, fb := range fallbacks {
+		fbStart := time.Now()
 		res, err = op(ctx, fb)
+		observeSourceAttempt(opName, fb.Name(), time.Since(fbStart), err)
 		if err == nil {
 			log.Info("source op succeeded via fallback",
 				zap.String("op", opName),
 				zap.Int("idx", i),
 				zap.String("source", fb.Name()),
 			)
+			metrics.SourceFallbackUsedTotal.WithLabelValues(opName, fb.Name()).Inc()
 			return res, nil
 		}
 		if !IsTransient(err) {
@@ -180,8 +194,64 @@ func trySources[T any](
 		lastSource = fb.Name()
 		lastErr = err
 	}
+	// All sources tried, all failed transient. Emit one
+	// "exhausted" event so dashboards can alert on "the
+	// whole fallback chain is down" distinctly from "primary
+	// is degraded but fallback is carrying" (which is the
+	// SourceFallbackUsedTotal signal).
+	metrics.SourceFetchTotal.WithLabelValues(lastSource, opName, "error_exhausted").Inc()
+	metrics.SourceErrorsTotal.WithLabelValues(lastSource, opName, "exhausted").Inc()
 	return zero, fmt.Errorf("source op %s exhausted all sources, last err from %s: %w",
 		opName, lastSource, lastErr)
+}
+
+// classifySourceStatus maps a source error to a stable status
+// label for SourceFetchTotal / SourceErrorsTotal. Keeps the
+// metric cardinality bounded (5 values: ok / error_transient /
+// error_permanent / error_not_implemented / error_exhausted)
+// and the alert rules simple.
+func classifySourceStatus(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if errors.Is(err, ErrNotImplemented) {
+		return "error_not_implemented"
+	}
+	if IsTransient(err) {
+		return "error_transient"
+	}
+	return "error_permanent"
+}
+
+// classifySourceKind is the same mapping as classifySourceStatus
+// but drops the "ok" case (errors_total only counts errors).
+func classifySourceKind(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, ErrNotImplemented) {
+		return "not_implemented"
+	}
+	if IsTransient(err) {
+		return "transient"
+	}
+	return "permanent"
+}
+
+// observeSourceAttempt is a small helper that records one
+// attempt's outcome (success or error) into the source
+// metrics. Hoisted out of trySources so the latency timer
+// stays close to the call it measures.
+func observeSourceAttempt(opName, sourceName string, dur time.Duration, err error) {
+	status := classifySourceStatus(err)
+	metrics.SourceFetchTotal.WithLabelValues(sourceName, opName, status).Inc()
+	metrics.SourceFetchDurationSeconds.WithLabelValues(sourceName, opName).Observe(dur.Seconds())
+	if err != nil {
+		kind := classifySourceKind(err)
+		if kind != "" {
+			metrics.SourceErrorsTotal.WithLabelValues(sourceName, opName, kind).Inc()
+		}
+	}
 }
 
 // ---- public Fetch* methods (mirror the Source interface) ----
