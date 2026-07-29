@@ -1,0 +1,113 @@
+# Source 监控告警 (G22.5.b)
+# 来源：G22.5.a source 层埋点 (server/core/metrics/{source,perfill}.go)
+#
+# 关键 metric：
+# - source_fetch_total{source, method, status} counter
+#   status ∈ {ok, error_transient, error_permanent, error_not_implemented, error_exhausted}
+# - source_errors_total{source, method, kind} counter
+#   kind ∈ {transient, permanent, not_implemented, exhausted}
+#   没 "ok" case，alert rate() 不用 filter
+# - source_fallback_used_total{method, fallback_source} counter
+#   primary 挂了 fallback 顶上的次数
+# - perfill_last_bar_timestamp_seconds{source} gauge
+#   1-min kline 最近 bar 的 unix time（market hours 数据 liveness）
+# - perfill_calls_total{source, status} counter
+#
+# 设计原则：
+# - 错误率持续 5m 才报 (避免 1 次抖动误报)
+# - "all sources down" 是 critical（业务核心路径：拉不到数据后续全停）
+# - per-fill liveness 在 market hours 单独判定（9:30-11:30 / 13:00-15:00
+#   Asia/Shanghai 才有新 bar，其他时段 stale 是正常）
+# - per-fill liveness stale 报 warning（不是 critical）：poller 挂了
+#   时 critical / source down 才报，这个是数据延迟
+
+groups:
+  - name: source.alerts
+    interval: 30s
+    rules:
+
+      # warning: 单一 source 错误率 > 50% 持续 5m
+      # 例如 akshare 公开端点被风控 / tushare 401 持续 → 大半 fetch 失败
+      # ratio 公式：(errors / total) > 0.5 over 5m
+      - alert: SourceFetchErrorRateHigh
+        expr: |
+          (
+            sum by (source, method) (rate(source_errors_total[5m]))
+            /
+            sum by (source, method) (rate(source_fetch_total[5m]))
+          ) > 0.5
+          and
+          sum by (source, method) (rate(source_fetch_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          component: source
+        annotations:
+          summary: "alphahunter source {{ $labels.source }} {{ $labels.method }} 错误率 {{ $value | humanizePercentage }}"
+          description: |
+            source={{ $labels.source }} method={{ $labels.method }}
+            过去 5min 错误率 {{ $value | humanizePercentage }} (> 50%)
+            常见：akshare 公开端点被风控 / tushare 401 持续 / 网络问题
+            看 server log + docker compose ps 看 backend 是否在跑。
+
+      # critical: 所有 source 都失败 (error_exhausted 持续)
+      # "exhausted" 标签 = primary + 所有 fallback 都 transient 失败
+      # 这是 "整个数据源链断了" 的最严重信号
+      - alert: SourceFallbackExhausted
+        expr: |
+          sum by (method) (
+            rate(source_fetch_total{status="error_exhausted"}[1m])
+          ) > 0
+        for: 1m
+        labels:
+          severity: critical
+          component: source
+        annotations:
+          summary: "alphahunter {{ $labels.method }} primary + 所有 fallback 都失败"
+          description: |
+            method={{ $labels.method }} 过去 1min 持续 error_exhausted
+            表示 primary + 所有 fallback 都 transient 失败
+            几乎肯定是：akshare 被风控 + tushare 没 token + tencent 数据缺失
+            业务会全停（无新 quote / depth / large_order）。
+            看 server log + 公开端点可达性。
+
+      # warning: per-fill 数据 liveness 断了（market hours 持续 5min 无新 bar）
+      # 公式：time() - last_bar > 300s AND 在 trading hours
+      # trading hours 用 hour() 简化判断：9 <= hour < 15 算 market open
+      # （实际 9:30-11:30 + 13:00-15:00 集合竞价 + 午休；用 9-15 简化，
+      #  11:30-13:00 会误报但只周末测试环境才常驻 — production 周末不报）
+      - alert: PerFillStalled
+        expr: |
+          (time() - perfill_last_bar_timestamp_seconds) > 300
+          and on () (hour() >= 9 and hour() < 15)
+        for: 2m
+        labels:
+          severity: warning
+          component: source
+        annotations:
+          summary: "alphahunter per-fill liveness 持续 5min 无新 bar"
+          description: |
+            perfill_last_bar_timestamp_seconds 5min 没更新（在 trading hours）
+            可能：eastmoney push2his kline/get 不可达 / poller 卡死
+            / akshare 端点被风控
+            看 docker compose ps + curl push2his.eastmoney.com 验证可达性。
+
+      # warning: per-fill 1min 内 0 successful call
+      # 比 PerFillStalled 更早的信号（poller 还在跑但全失败）
+      - alert: PerFillAllCallsFailing
+        expr: |
+          sum by (source) (rate(perfill_calls_total{status="ok"}[1m])) == 0
+          and
+          sum by (source) (rate(perfill_calls_total[1m])) > 0
+          and on () (hour() >= 9 and hour() < 15)
+        for: 3m
+        labels:
+          severity: warning
+          component: source
+        annotations:
+          summary: "alphahunter per-fill 1min 内 0 成功 call"
+          description: |
+            source={{ $labels.source }} 过去 1min 全部失败（perfill_calls_total{ok} = 0）
+            但 poller 还在尝试（perfill_calls_total total > 0）
+            比 PerFillStalled 更早期信号 — poller 没卡死但全部失败
+            看 server log + eastmoney 端点可达性。
