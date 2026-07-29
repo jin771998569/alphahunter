@@ -1,11 +1,16 @@
 // Package wshub is the in-memory pub/sub hub backing the market
-// WebSocket endpoint (Phase G13.2).
+// WebSocket endpoint (Phase G13.2) and the job-progress WebSocket
+// endpoint (Phase G22.7).
 //
 // Architecture:
 //
-//	HTTP client ──ws──> MarketWSHandler ──register──> Hub
+//	HTTP client ──ws──> MarketWSHandler ──register──> Hub (channel "ws.quote")
 //	                                                       │
 //	                          QuotePushTick ──Broadcast──> Hub ─fanout──> subscribed Clients
+//
+//	HTTP client ──ws──> JobWSHandler     ──register──> JobHub (channel "ws.job")
+//	                                                       │
+//	                          JobPublisher ──Publish──> JobHub ─fanout──> subscribed Clients
 //
 // Concurrency model: a single Run goroutine serializes all mutations
 // (Register / Unregister / Subscribe / Unsubscribe / Broadcast) so the
@@ -16,6 +21,13 @@
 // The hub holds no cross-process state. With a single process it's
 // authoritative; multi-instance deployments would need a Redis pub/sub
 // backplane (out of scope for G13.2).
+//
+// G22.7: market hub and job hub are SEPARATE types (not one generic
+// hub with a mode flag) because their wire shapes differ — market
+// fanout keys on ts_code, job fanout keys on job_id, and the payload
+// structs are different. They share a MessageBus instance (different
+// channels) so a single Redis deployment covers both without
+// duplicating the transport.
 package wshub
 
 import (
@@ -30,23 +42,39 @@ import (
 
 // ClientMessage is what the browser sends over the socket.
 //
-// Wire examples:
+// Wire examples (market hub):
 //
 //	{ "action": "subscribe",   "codes": ["600519.SH", "000001.SZ"] }
 //	{ "action": "unsubscribe", "codes": ["000001.SZ"] }
 //	{ "action": "ping" }
+//
+// Wire examples (job hub, G22.7):
+//
+//	{ "action": "subscribe",   "job_ids": [123, 456] }
+//	{ "action": "unsubscribe", "job_ids": [123] }
+//	{ "action": "ping" }
+//
+// Codes and JobIDs are mutually exclusive in practice — the market
+// handler ignores JobIDs and the job handler ignores Codes — but the
+// shared struct means both fields can be present (e.g. a "subscribe
+// to all" wildcard) without breaking the decoder.
 type ClientMessage struct {
 	Action string   `json:"action"`
 	Codes  []string `json:"codes,omitempty"`
+	JobIDs []uint64 `json:"job_ids,omitempty"`
 }
 
 // ServerMessage is what we send to the browser.
 //
 // Types:
 //
-//	"quote"         — Data is a single QuoteRealtime object; Code is the ts_code.
-//	"subscribed"    — Data is the []string of codes the server accepted.
-//	"unsubscribed"  — Data is the []string of codes removed.
+//	"quote"         — Data is a single QuotePayload; Code is the ts_code.
+//	                  (market hub only)
+//	"job_progress"  — Data is a JobProgressPayload; Code is the job_id
+//	                  as a string. (job hub only, G22.7)
+//	"subscribed"    — Data is the []string of keys the server accepted
+//	                  (ts_codes for market, job_ids as strings for job).
+//	"unsubscribed"  — Data is the []string of keys removed.
 //	"error"         — Message is human-readable; Code is omitted.
 //	"pong"          — reply to client "ping"; payload empty.
 type ServerMessage struct {
@@ -54,6 +82,30 @@ type ServerMessage struct {
 	Code    string      `json:"code,omitempty"`
 	Data    interface{} `json:"data,omitempty"`
 	Message string      `json:"message,omitempty"`
+}
+
+// JobProgressPayload is the JSON shape sent over the job WebSocket
+// when a job (currently only backtest) transitions state. The
+// publisher constructs this; the JobHub's Broadcast wraps it in a
+// ServerMessage with Type="job_progress" and Code=jobID-as-string.
+//
+// Progress is a 0.0..1.0 fraction the frontend can drive a progress
+// bar from. For backtest we emit ~0.0 (running start) / ~0.6
+// (kline fetched, engine starting) / ~1.0 (terminal); for future
+// cron-driven jobs the publisher can use whatever granularity
+// matches the work.
+//
+// Kind is a stable string discriminator (currently "backtest";
+// future: "ai_pick_generate", "extra_signals_sync", ...). It is
+// NOT a metric label and not used for routing — the routing key
+// is the job_id (ServerMessage.Code).
+type JobProgressPayload struct {
+	JobID    uint64    `json:"job_id"`
+	Kind     string    `json:"kind"`
+	Status   string    `json:"status"`
+	Progress float64   `json:"progress"`
+	Message  string    `json:"message,omitempty"`
+	TS       time.Time `json:"ts"`
 }
 
 // QuotePayload is the JSON shape sent over the WebSocket. It avoids

@@ -79,6 +79,14 @@ func InitRouter() *gin.Engine {
 	wsStatsHandler := v1.MakeWSStatsHandler(global.AH_WS_HUB)
 	r.GET("/ws/market", wsMarketHandler)
 
+	// G22.7: job-progress WebSocket. Expose both /ws/job for the
+	// Vite /ws proxy and /api/v1/ws/job for API-versioned clients.
+	// The handler is nil-hub-safe (returns 503), so this is safe
+	// even when AH_JOB_HUB is uninitialized (config.ws.enabled=false).
+	wsJobHandler := v1.MakeJobWSHandler(global.AH_JOB_HUB)
+	wsJobStatsHandler := v1.MakeJobWSStatsHandler(global.AH_JOB_HUB)
+	r.GET("/ws/job", wsJobHandler)
+
 	// API v1 group
 	apiV1 := r.Group("/api/v1")
 	{
@@ -112,6 +120,11 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/industries", v1.ListIndustriesHandler)
 		apiV1.GET("/ws/market", wsMarketHandler)
 		apiV1.GET("/ws/stats", wsStatsHandler)
+		// G22.7: /ws/job + diagnostics. Registered even when the
+		// hub is nil (the handler returns 503 in that case), so
+		// the route shape is stable regardless of config.
+		apiV1.GET("/ws/job", wsJobHandler)
+		apiV1.GET("/ws/job/stats", wsJobStatsHandler)
 
 		// AI analysis (Phase G10.2). Reads global.AH_ANALYSIS_SVC;
 		// returns 503 if LLM providers are not configured.
