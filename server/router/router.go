@@ -38,6 +38,21 @@ func InitRouter() *gin.Engine {
 	if global.AH_CONFIG.Metrics.Enabled {
 		chain = append(chain, metrics.HTTPMiddleware())
 	}
+	// Append the per-IP rate limiter (Phase G22.6). Placed
+	// AFTER metrics so 429s show up in http_requests_total
+	// with the right status code. Disabled when both
+	// requests_per_second=0 and burst=0 (G22.8 0-or-explicit
+	// rule), or explicitly via enabled=false — no per-request
+	// cost in either case. The middleware itself short-
+	// circuits to c.Next() on disabled.
+	rlCfg := global.AH_CONFIG.RateLimit
+	if rlCfg.Enabled && (rlCfg.RequestsPerSecond > 0 && rlCfg.Burst > 0) {
+		chain = append(chain, middleware.RateLimit(
+			rlCfg.RequestsPerSecond,
+			rlCfg.Burst,
+			rlCfg.ExcludePaths,
+		))
+	}
 
 	r := gin.New()
 	r.Use(chain...)
