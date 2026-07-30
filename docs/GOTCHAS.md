@@ -2877,3 +2877,114 @@ exclude_paths: ["/health"]
 
 **参考**：G22.6 `server/middleware/ratelimit.go` `isExcluded()` + test `ExcludedPathExactMatch` 验证 `/healthz` 不被 `/health` exclude 误放。
 
+## 共享表的多个 retention 路径：拆 2 个 service method，**不**用 single method + enum 参数
+
+**陷阱**：一张表被多条 retention 路径 prune（daily 30d + per-fill 7d 共存 `large_order` 表）时，**单一 `DeleteOlderThan(cutoff, orderType)` 看起来更 DRY**，但实际有 3 个隐患：
+1. **typo 风险**：string 参数写错 `order_type`（`"1min_kline"` vs `"1min_kLine"`）gorm 不会报错，静默 prune 0 rows
+2. **call site 噪声**：每次 housekeeping 调用要传第二个参数 + 注释 "这个 retention 路径是 per-fill"
+3. **operator 改 retention 时容易混淆**：per-fill retention = 30d vs daily retention = 30d 哪个生效？看 cron 调用哪个 method 一目了然，看 method 内 if-else 嵌套难
+
+**alphahunter G22.1.d 拆 2 个 method**：
+```go
+// daily-only: filter 排除 per-fill
+func (s *LargeOrderService) DeleteOlderThan(ctx, cutoff) (int64, error) {
+    res := s.db.Where("trade_time < ? AND order_type != ?", cutoff, model.LargeOrderOrderTypePerFill).Delete(...)
+    // log: "large_order daily retention prune"
+}
+
+// per-fill-only: filter 只保留 per-fill
+func (s *LargeOrderService) DeletePerFillOlderThan(ctx, cutoff) (int64, error) {
+    res := s.db.Where("trade_time < ? AND order_type = ?", cutoff, model.LargeOrderOrderTypePerFill).Delete(...)
+    // log: "large_order per-fill retention prune"
+}
+```
+
+**何时用 single method + enum 参数**：
+- 路径数量 ≥ 3 且每个路径的 service 层逻辑差异大（不是单纯 filter 不同）
+- 共享 helper（事务 / 错误处理 / log 格式）覆盖 50%+ 代码
+- 想要 polymorphic 调用 (`prune(cutoff, ANY)` 调所有路径)
+
+**何时拆 2+ method**（alphahunter G22.1.d 选这条）：
+- 路径数量 2-3（daily + per-fill 两种）
+- 各路径逻辑简单（一个 WHERE filter 差异 + log message）
+- typo 风险是优先级 #1 concern（operator 配 retention 时是高频操作）
+- 共享代码 < 30% — 拆了反而清晰
+
+**反例**：
+```go
+// ❌ single method + string orderType 参数
+func (s *LargeOrderService) DeleteOlderThan(ctx, cutoff time.Time, orderType string) (int64, error) {
+    if orderType == "" {
+        // prune all — 危险！operator typo 0 = wipe everything
+    } else {
+        res := s.db.Where("trade_time < ? AND order_type = ?", cutoff, orderType).Delete(...)
+    }
+}
+
+// cron 调用
+deleted, err := loSvc.DeleteOlderThan(ctx, perFillCutoff, "1min_kline")
+// ^ string 散在 cron 跟 model writer 两处，rename 改两处
+// ^ "1min_kline" 写错静默成功（gorm 0 rows affected 不报错）
+```
+
+**关键设计点**：
+- **method 名字包含 retention path** — `DeletePerFillOlderThan` 看着就知道是 per-fill
+- **order_type 用 typed const**（`model.LargeOrderOrderTypePerFill`）不是裸 string — 改 magic string 一处
+- **每条路径单独 log message** — 排障一眼分辨哪条生效
+- **不共用 helper 函数** — 30 行重复 > 5 行 helper + 1 个 string 参数
+
+**参考**：alphahunter G22.1.d `server/service/large_order_service.go` `DeleteOlderThan` + `DeletePerFillOlderThan` + 2 个 `pankou_housekeep_test.go` case（PerFillPrunes7dOld / DailyPrunes30dOld_LeavesPerFill）验证两条路径互不干扰。
+
+## 共享表按 discriminator column 切多 retention 路径：0 schema 改动
+
+**陷阱**：同一张表被多个 retention window 管理（daily 30d + per-fill 7d）时，**容易想"分两张表"（`large_order_daily` + `large_order_perfill`）**，理由是 "schema 干净 + index 独立"。**实际上不需要**：
+- 分表 → 写代码变 2 套 model / 2 个 repo method / 2 个 cron / 2 套 API
+- GORM 跨表 join / union 要写 raw SQL
+- analyst 查 "全量大单" 要 union 两表
+- 跨表 referential integrity 麻烦（fetch_history 写 daily + per-fill 要事务跨表）
+
+**alphahunter G22.1.d discriminator column 方案**：
+```sql
+-- 同一张 large_order 表
+CREATE TABLE large_order (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    ts_code VARCHAR(16) NOT NULL,
+    trade_time DATETIME NOT NULL,
+    side VARCHAR(4) NOT NULL,
+    amount DECIMAL(20,4) NOT NULL,
+    order_type VARCHAR(16) NOT NULL DEFAULT 'unknown',  -- ← discriminator
+    -- 唯一索引 (ts_code, trade_time, order_type) 允许 daily 00:00 + per-fill 09:30 共存
+    UNIQUE KEY uk_lo_code_time_tier (ts_code, trade_time, order_type)
+);
+```
+
+**关键点**：
+- **discriminator column 跟 composite key 一起进 unique index** — 让 daily row HH:MM=00:00 跟 per-fill row HH:MM=09:30+ 共存（不冲突）
+- **DELETE 路径用 `order_type = X` 走**：`WHERE trade_time < ? AND order_type = '1min_kline'`
+- **不共用 helper 也不分 method-only** — 2 个 service method + discriminator filter（见上一条 gotcha）
+- **改 "daily" 跟 "per-fill" 的语义不需 DDL** — 加新路径只要新增 discriminator value + 新 method + 新 cron 调用
+
+**何时分表**：
+- 表行数差异巨大（daily 1M / per-fill 30M，per-fill 表 archive 慢）
+- retention 策略完全不同（per-fill 7d 走 tiered storage，daily 30d 走 hot）
+- query pattern 完全不重叠（永远不 union / join）
+- 跨语言 / 跨团队 ownership（一个 team 只看 daily，另一个只 per-fill）
+
+**何时共享表 + discriminator**（alphahunter G22.1.d 选这条）：
+- 行数差异 < 10x
+- retention 数量 ≤ 3
+- query pattern 偶尔要 union（"全量大单" 报表）
+- 改 retention 不应触发 DDL（避免 AutoMigrate drift）
+
+**反例**：
+```go
+// ❌ 分表 "干净"，但代码量翻倍
+type LargeOrderDaily struct {...}   // 复制 5 个字段
+type LargeOrderPerFill struct {...}  // 复制 5 个字段
+// 2 套 repo / 2 套 service / 2 套 cron / 2 套 API
+// analyst 查 "全部大单" 要 UNION ALL + 写 raw SQL
+// 未来加 "block trade" 第 3 路径要再 DDL + 再 1 套代码
+```
+
+**参考**：alphahunter G22.1.d 共享 `large_order` 表 + `order_type` discriminator；`server/jobs/pankou_housekeep.go` cron 调 2 个 method 走 2 条 WHERE filter；G22.1.b writer (`source/akshare/perfill.go:274`) 写 `"1min_kline"` 跟 model 常量 `LargeOrderOrderTypePerFill` 一致。
+
