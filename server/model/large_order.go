@@ -46,3 +46,23 @@ type LargeOrder struct {
 }
 
 func (LargeOrder) TableName() string { return "large_order" }
+
+// OrderType discriminates the two large-order source paths that
+// share this table (G22.1):
+//
+//   - "主力" / "大单" / "中单" / "小单" (or "unknown"): daily
+//     aggregated flow rows (G18.1). Retained 30d by default.
+//   - "1min_kline": per-fill rows derived from 1-minute kline
+//     (G22.1). Retained 7d by default. Higher frequency
+//     (240 bars/day × N codes) means the table fills much
+//     faster, justifying the shorter window.
+//
+// Centralising the magic string as a typed constant keeps the
+// housekeeping discrimination (G22.1.d) in sync with the writer
+// (source/akshare/perfill.go) — the writer also hardcodes
+// "1min_kline" so a future rename would still need a coordinated
+// edit, but the central constant is the anchor the docs and the
+// housekeeping service both point at.
+const (
+	LargeOrderOrderTypePerFill = "1min_kline"
+)

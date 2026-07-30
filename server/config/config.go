@@ -166,11 +166,21 @@ type Depth struct {
 //     (the derived signal is short-lived
 //     by nature; keeping it 7+ days
 //     doesn't add signal value).
-//   - LargeOrderRetention: how long a large_order row lives
-//     before being pruned. Default 30d
-//     (institutional flow has a longer
+//   - LargeOrderRetention: how long a daily-aggregated
+//     large_order row lives before being pruned.
+//     Default 30d (institutional flow has a longer
 //     tail; analysts may want 60-90d for
 //     weekly/monthly review).
+//   - LargeOrderPerFillRetention: how long a per-fill
+//     large_order row (order_type="1min_kline", G22.1)
+//     lives before being pruned. Default 7d.
+//     Per-fill is high-frequency (240 bars/day × N codes)
+//     so the table fills 30x+ faster than daily; a shorter
+//     window keeps the index hot AND matches the actual
+//     signal window (G22.1 per-fill is realtime-detection,
+//     not historical pattern mining, so >7d analysis is
+//     rarely useful). Set to 0 to disable per-fill pruning
+//     entirely (NOT recommended — table grows unbounded).
 //
 // Override pattern: set in config.yaml's `pankou_retention:`
 // block; the cron reads via global.AH_CONFIG at registration
@@ -183,9 +193,10 @@ type Depth struct {
 // housekeeping tick will log a warn and skip that table
 // rather than wiping it).
 type PankouRetention struct {
-	DepthRetention      time.Duration `mapstructure:"depth_retention"`
-	CancelRetention     time.Duration `mapstructure:"cancel_retention"`
-	LargeOrderRetention time.Duration `mapstructure:"large_order_retention"`
+	DepthRetention             time.Duration `mapstructure:"depth_retention"`
+	CancelRetention            time.Duration `mapstructure:"cancel_retention"`
+	LargeOrderRetention        time.Duration `mapstructure:"large_order_retention"`
+	LargeOrderPerFillRetention time.Duration `mapstructure:"large_order_perfill_retention"`
 }
 
 // PankouConfig block (G20.3 cleanup + G22.8). Configures

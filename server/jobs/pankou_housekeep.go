@@ -26,14 +26,15 @@ const pankouHousekeepTimeout = 5 * time.Minute
 // keep their 1h / 24h / 30d windows until they explicitly
 // override.
 const (
-	pankouDefaultDepthRetention      = 1 * time.Hour
-	pankouDefaultCancelRetention     = 24 * time.Hour
-	pankouDefaultLargeOrderRetention = 30 * 24 * time.Hour
+	pankouDefaultDepthRetention             = 1 * time.Hour
+	pankouDefaultCancelRetention            = 24 * time.Hour
+	pankouDefaultLargeOrderRetention        = 30 * 24 * time.Hour
+	pankouDefaultLargeOrderPerFillRetention = 7 * 24 * time.Hour
 )
 
 // PankouHousekeep prunes the three G18 tables that have
-// rolling retention windows. One job, three deletes —
-// cheaper than three separate cron entries and easier to
+// rolling retention windows. One job, four deletes —
+// cheaper than four separate cron entries and easier to
 // reason about (one schedule to monitor, one job_log row
 // per tick).
 //
@@ -43,10 +44,21 @@ const (
 //
 //   depth_snapshot    : PankouRetention.DepthRetention
 //                        (default 1h) → prune older
-//   large_order       : PankouRetention.LargeOrderRetention
-//                        (default 30d) → prune older
+//   large_order daily : PankouRetention.LargeOrderRetention
+//                        (default 30d, order_type != "1min_kline")
+//                        → prune older
+//   large_order per-fill (G22.1.d):
+//                      PankouRetention.LargeOrderPerFillRetention
+//                        (default 7d, order_type = "1min_kline")
+//                        → prune older
 //   cancel_signal     : PankouRetention.CancelRetention
 //                        (default 24h) → prune older
+//
+// The per-fill and daily paths share a table (large_order)
+// but discriminate on order_type. Each gets its own DELETE
+// so the operator can set them independently — a typo in
+// the per-fill retention doesn't silently extend the daily
+// retention, and vice versa.
 //
 // Validation: a retention value <= 0 is rejected with a
 // log warn and that table is skipped (not wiped). This
@@ -80,13 +92,35 @@ func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderSe
 			}
 		}
 		if loSvc != nil {
+			// Daily path first: prune non-per-fill rows older than
+			// the 30d window. We call the per-fill path below
+			// separately so the two windows are enforced
+			// independently.
 			if cutoffs.largeOrderCutoff.IsZero() {
-				log.Warn("pankou_housekeep: large_order retention <= 0, skipping (would wipe all rows)")
+				log.Warn("pankou_housekeep: large_order daily retention <= 0, skipping (would wipe all daily rows)")
 			} else {
 				deleted, err := loSvc.DeleteOlderThan(ctx, cutoffs.largeOrderCutoff)
 				if err != nil {
-					log.Warn("pankou_housekeep: large_order prune failed",
+					log.Warn("pankou_housekeep: large_order daily prune failed",
 						zap.Time("cutoff", cutoffs.largeOrderCutoff),
+						zap.Error(err),
+					)
+				} else {
+					totalDeleted += int(deleted)
+				}
+			}
+			// Per-fill path: prune only order_type="1min_kline"
+			// rows older than the 7d window. G22.1.d split this
+			// out from the daily path because per-fill is 240x
+			// more frequent — a 30d retention would balloon the
+			// table to 7M+ rows for a 5000-code watch list.
+			if cutoffs.largeOrderPerFillCutoff.IsZero() {
+				log.Warn("pankou_housekeep: large_order per-fill retention <= 0, skipping (would wipe all per-fill rows)")
+			} else {
+				deleted, err := loSvc.DeletePerFillOlderThan(ctx, cutoffs.largeOrderPerFillCutoff)
+				if err != nil {
+					log.Warn("pankou_housekeep: large_order per-fill prune failed",
+						zap.Time("cutoff", cutoffs.largeOrderPerFillCutoff),
 						zap.Error(err),
 					)
 				} else {
@@ -113,6 +147,7 @@ func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderSe
 			zap.Int("deleted", totalDeleted),
 			zap.Time("depth_cutoff", cutoffs.depthCutoff),
 			zap.Time("large_order_cutoff", cutoffs.largeOrderCutoff),
+			zap.Time("large_order_perfill_cutoff", cutoffs.largeOrderPerFillCutoff),
 			zap.Time("cancel_cutoff", cutoffs.cancelCutoff),
 		)
 		return totalDeleted, nil
@@ -123,9 +158,10 @@ func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderSe
 // Centralised so the test (and any future operator override
 // of the retention windows) has a single point of change.
 type pankouCutoffs struct {
-	depthCutoff      time.Time
-	largeOrderCutoff time.Time
-	cancelCutoff     time.Time
+	depthCutoff             time.Time
+	largeOrderCutoff        time.Time
+	largeOrderPerFillCutoff time.Time
+	cancelCutoff            time.Time
 }
 
 // pankouRetentionCutoffs converts a PankouRetention config
@@ -146,9 +182,10 @@ type pankouCutoffs struct {
 // driven path.
 func pankouRetentionCutoffs(ret config.PankouRetention, now time.Time) pankouCutoffs {
 	return pankouCutoffs{
-		depthCutoff:      resolveCutoff(ret.DepthRetention, now),
-		largeOrderCutoff: resolveCutoff(ret.LargeOrderRetention, now),
-		cancelCutoff:     resolveCutoff(ret.CancelRetention, now),
+		depthCutoff:             resolveCutoff(ret.DepthRetention, now),
+		largeOrderCutoff:        resolveCutoff(ret.LargeOrderRetention, now),
+		largeOrderPerFillCutoff: resolveCutoff(ret.LargeOrderPerFillRetention, now),
+		cancelCutoff:            resolveCutoff(ret.CancelRetention, now),
 	}
 }
 

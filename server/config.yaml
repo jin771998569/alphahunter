@@ -407,7 +407,13 @@ depth:
 pankou_retention:
   depth_retention: 1h
   cancel_retention: 24h
-  large_order_retention: 720h  # 30 天 = 30 * 24h
+  large_order_retention: 720h  # 30 天 = 30 * 24h (daily 主力/大单/中单/小单)
+  # G22.1.d: per-fill rows (order_type="1min_kline") 单独
+  # 配 retention。Per-fill 是 1-min kline 派生的单笔成交流,
+  # 240 bars/day × ~N codes, 表增长速度比 daily 快 30x+,
+  # 7d 窗口够 realtime-detection 用, 30d 反而让表无意义膨胀。
+  # 设 0 = 跳过 per-fill prune (不推荐, 表会无限增长)
+  large_order_perfill_retention: 168h  # 7 天 = 7 * 24h
 
 # G20.3 cleanup + G22.8: pankou_config 调 G18.10 派生信号
 # 参数 + G18.5 poller timeouts (原来 hardcoded 在
