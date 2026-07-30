@@ -1,10 +1,10 @@
-# alphahunter · 架构设计 v2.1
+# alphahunter · 架构设计 v2.2
 
 > 项目代号：`alphahunter`
-> 文档版本：**v2.1（Go era · G18.x 同步）**
+> 文档版本：**v2.2（Go era · G22.1/5/6/7/8/9/1d 同步）**
 > 适用人群：项目 owner / 后续协作者 / AI 编码 agent
-> 上一版本：v2.0（G12 时代快照，已严重过时，本版本补全 G13-G18.x 全部增量）
-> 上一版本：[v1.0 Python era（已 archive）](#附录-v10-python-era-归档) —— 历史快照，跟当前代码已脱钩，请勿参考实现细节
+> 上一版本：v2.1（G18.x 时代快照，缺 G22 阶段全部增量）
+> 历史版本：[v1.0 Python era（已 archive）](#附录-v10-python-era-归档) —— 历史快照，跟当前代码已脱钩，请勿参考实现细节
 
 ---
 
@@ -14,19 +14,22 @@
 - §2 技术栈选型（带理由）
 - §3 系统架构图
 - §4 项目目录结构（Go era 实际布局）
-- §5 数据库 Schema（**36 张表**，G18.x 同步）
+- §5 数据库 Schema（**36 张表**，G22.1.d 同步）
 - §6 核心模块设计
-- §7 API 设计（Gin v1 实际路由，覆盖 G18.x 全部端点）
-- §8 性能 / 安全
-- §9 实施路线图（**G0-G18.x 已完成**，G19+ 增量方向）
+- §7 API 设计（Gin v1 实际路由，覆盖 G22.7 全部端点）
+- §8 性能 / 安全（G22.6 rate limit 落地）
+- §9 实施路线图（**G0-G22.1.d 已完成**，G22.10+ 增量方向）
 - §10 风险 & 待确认事项
 - §11 交付物 & 文档链接
 
-**v2.1 相对 v2.0 的主要变更**：
-- §5 新增 12 张表（盘口派生 5 + 龙虎榜 2 + 涨停 1 + 筹码 1 + 资讯 1 + 选股 1 + paper_trade position_transaction / portfolio_snapshot + 调度 scheduler_jobs）
-- §7 新增 G14~G18.x 全部 API 端点（scheduler / news / paper-trade / extra-signals / depth-aggregate / book-lock / ai-pick）
-- §9 路线图从 G12 推进到 G18.x
-- §10 风险清单补 G18.10 spread_window config 化 / per-fill source 待 owner 验证 等新增项
+**v2.2 相对 v2.1 的主要变更**：
+- §6.1 数据源层加 per-fill 接入（`FetchPerFill` 1-min kline，order_type discriminator）+ G22.5 源层埋点（`source_fetch_total` 5 status / `source_errors_total` 4 kind / per-fill 3 metric / trySources 中央拦截）
+- §6.7 调度器加 G22.1.d per-fill 7d retention（共享表 + discriminator column 拆 2 method）
+- §7.10 WebSocket 加 `/ws/job` 任务进度（独立 JobHub 复用同一 bus 的 `ws.job` 通道）+ 端点计数 63 → 65
+- §8 限流从 "待引入" 改为 "G22.6 per-IP token bucket middleware 已落地（0 new deps）"
+- §9.1 路线图 G0-G18.x → G0-G22.1.d（+7 行 G22 阶段）
+- §9.2 候选表删 G22.1/5/6/7/8/9 已完成的 6 行，新增 G22.10+ follow-up
+- §10 风险清单新增 HTTP429 alert / per-fill 30d 表膨胀 已通过 G22.1.d 缓解
 
 ---
 
@@ -163,19 +166,30 @@
 ```
 InitConfig → InitLogger → InitGorm → InitRedis
    → InitSourceManager
+   → InitWSHub  ──→ AH_WS_HUB + AH_WS_BUS (G14.1 + G22.7)
+   → InitJobHub ──→ AH_JOB_HUB (复用 AH_WS_BUS, channel "ws.job")
    → InitLLMManager → InitNews → InitNotify
    → InitAnalysisService → InitAgentService
    → InitTechAnalysisService → InitBacktestService
-   → AutoMigrate(13 张主表)
-   → InitRouter
+   → [G22.7] BusJobPublisher 注入 BacktestService
+   → InitChipService + G17/G18/G19/G20/G21 services
+   → AutoMigrate(36 张主表 + G22.1 per-fill 不需 DDL)
+   → InitRouter (挂 /ws/market + /ws/job + /api/v1/ws/* + rate limit)
    → [optional] InitScheduler + Start + WarmupOnStart
    → http.ListenAndServe(:8888) + SIGINT/SIGTERM graceful drain (5s)
+   → shutdown order: scheduler → quote ticker → wsHub.Stop
+                     → jobHub.Stop → srv.Shutdown
 ```
 
 每个 `Init*` 函数：
 - 读 `global.AH_CONFIG` 决定是否启用 / 走哪个 provider
 - 把构造好的实例挂到 `global.AH_*` 单例上
 - 失败用 `global.AH_LOG.Fatal` 直接退出（无 fallback）
+
+**G22.7 加注**：market hub 和 job hub 共享同一 `MessageBus` 实例（不同 channel）：
+- 单 pod 模式：1 个 `InMemoryBus` + 2 个 channel namespace（`ws.quote` / `ws.job`）
+- 多 pod 模式：1 个 `*redis.Client` + Redis pub/sub 同时背两个 channel
+- bus 全局挂在 `global.AH_WS_BUS` 上，InitJobHub 复用；不在每个 hub 里 new 第二个 bus
 
 ### 3.3 数据流
 
@@ -480,6 +494,7 @@ type Source interface {
     FetchQuote(ctx, ts_codes []string) ([]Quote, error)
     FetchIndexList(ctx) ([]Index, error)
     FetchIndustryList(ctx) ([]Industry, error)
+    FetchPerFill(ctx, ts_code, since time.Time) ([]model.LargeOrder, error)  // G22.1
     // ...
 }
 
@@ -489,7 +504,25 @@ source.Register("tushare", tushare.New(token))
 
 // 使用（业务层不感知 provider）
 rows, err := global.AH_SOURCE_MGR.FetchKlineDaily(ctx, "akshare", "600519.SH", start, end)
+perFill, err := global.AH_SOURCE_MGR.FetchPerFill(ctx, "akshare", "600519.SH", since)  // G22.1
 ```
+
+**G22.1 per-fill source**（详见 PHASES.md G22.1）：在 `Source` 接口加 `FetchPerFill` 方法
+（`tushare` / `tencent` stub 返 `ErrNotImplemented`），akshare 实现走 `push2his kline/get klt=1` 1-min kline，
+~240 rows/code/day（vs daily 4 rows）。输出 `LargeOrder` 表，`order_type="1min_kline"` 跟 daily
+的 `"主力"/"大单"/"中单"/"小单"` 共存同表（同 `(ts_code, trade_time, order_type)` 唯一索引）。
+G22.1.d 拆 retention：daily 30d + per-fill 7d，两条 service method 互不干扰。
+
+**G22.5 源层可观测性**（详见 PHASES.md G22.5）：`source/manager.go` `trySources` 中央
+拦截埋点（每 attempt primary + fallback 都 observe，不只是成功的）：
+- `source_fetch_total{source,method,status}` counter 5 status (ok / error_transient / error_permanent / error_not_implemented / error_exhausted)
+- `source_errors_total{source,method,kind}` counter 4 kind (http / parse / rate_limit / upstream_5xx)
+- `source_fetch_duration_seconds{source,method}` histogram DefBuckets 5ms-10s
+- `source_fallback_used_total{method,fallback_source}` counter
+- per-fill 专属：`perfill_bars_total{source,outcome}` 5 outcome / `perfill_calls_total{source,status}` / `perfill_last_bar_timestamp_seconds{source}` gauge
+
+Bounded cardinality：3 sources × 12 methods × 5 status = 180 max series + 144 errors = 324；
+不引 ts_code label（避免 18k series 爆炸）。
 
 **已实现的 provider**：
 - `akshare`（主）：免费中文活跃，HTTP 调用 akshare 的 REST endpoint
@@ -756,8 +789,22 @@ core.Scheduler 包装 robfig/cron v3
 | --- | --- | --- |
 | GET | `/api/v1/ws/market` | 实时行情推送（G14+ 重新引入，承接 Python era 的 `/ws/market` 计划） |
 | GET | `/api/v1/ws/stats` | WS 连接 / 订阅统计（监控用） |
+| GET | `/api/v1/ws/job` | 异步任务进度推送（G22.7 — 独立 `JobHub` 复用同一 bus 的 `ws.job` 通道） |
+| GET | `/api/v1/ws/job/stats` | JobHub 连接 / 订阅统计（监控用） |
 
-**62 端点 v2.1 完整覆盖**：7.1 调度 9 + 7.2 行情 10 + 7.3 AI 12 + 7.4 技术 4 + 7.5 筹码/榜单 8 + 7.6 盘口 8 + 7.7 模拟 3 + 7.8 回测 5 + 7.9 鉴权 2 + 7.10 WS 2 = 63（不重复计算 `/ai-pick/generate` GET mirror）。**v2.0 时 15 端点 → v2.1 63 端点**（+48 增量）。
+**G22.7 加注**：market hub 和 job hub 是**两个独立 `wshub.Hub` 实例**（一个 `*Hub` 给
+行情用 `*model.QuoteRealtime`，一个 `*JobHub` 给 job 进度用 `wshub.JobProgressEvent`），
+但**共享一个 `wshub.MessageBus` 实例**（不同 channel：market `ws.quote` / job `ws.job`）。
+bus 是 transport，channel 是 namespace — 单 pod 1 个 `InMemoryBus` / 多 pod 1 个 Redis
+pub/sub 同时背两个 channel。新增 bus 类型不需改 hub（`Publish(ctx, channel, msg)`
+接口不变）；新增 hub 类型走 `NewJobHub(log, bus, channel)` 而不是新建 bus。
+
+后端 emit 4 个 checkpoint：`pending`（RunAsync 同步返 ID 前）/ `running`（executeAsyncRun
+status UPDATE 后）/ `success`（transaction commit 后）/ `failed`（markAsyncFailed 后）。
+`service.JobPublisher` 是接口层（nil-safe），bus-backed 实现 `*BusJobPublisher` 由
+`main.go` 注入到 `BacktestService`。
+
+**65 端点 v2.2 完整覆盖**：7.1 调度 9 + 7.2 行情 10 + 7.3 AI 12 + 7.4 技术 4 + 7.5 筹码/榜单 8 + 7.6 盘口 8 + 7.7 模拟 3 + 7.8 回测 5 + 7.9 鉴权 2 + 7.10 WS 4 = 65（不重复计算 `/ai-pick/generate` GET mirror）。**v2.0 时 15 端点 → v2.1 63 端点 → v2.2 65 端点**（+2 G22.7 WS 端点）。
 
 ---
 
@@ -765,7 +812,7 @@ core.Scheduler 包装 robfig/cron v3
 
 | 维度       | 方案                                                                 |
 | ---------- | -------------------------------------------------------------------- |
-| 接口限流   | 待引入（G13+）；当前依赖 Nginx 上游限流                              |
+| 接口限流   | **G22.6 per-IP token bucket middleware 已落地**（`server/middleware/ratelimit.go` 手写 250 行，0 new deps）—— per-IP `map[string]*bucket` + LRU 50k（4MB 内存上限）+ `X-RateLimit-Limit/Remaining/Reset` + `Retry-After` header；`0-or-explicit` 规则（`rps=0 \|\| burst=0 \|\| !enabled` → no-op）；exact-match `ExcludePaths`（防 `/health` 误匹配 `/healthz`）；HTTP429 alert（G22.6 close-out）监控 429 比率 > 10% 持续 5m |
 | 鉴权       | JWT（access 30min + refresh 7d）；`POST /api/v1/auth/login` 等接口在 G7.1 实现，前端 `src/api/http.ts` 拦截器统一处理 401 |
 | CORS       | 开发期 `*`，生产期收敛到前端域名；`middleware/cors.go`             |
 | SQL 注入   | GORM 参数化；不拼接 SQL                                              |
@@ -784,9 +831,9 @@ core.Scheduler 包装 robfig/cron v3
 
 ## 9. 实施路线图
 
-### 9.1 已完成（main 分支 200+ commit，HEAD = `91823a7`）
+### 9.1 已完成（main 分支 230+ commit，HEAD = `cad6925`）
 
-> **v2.1 同步**：G13-G18.x 阶段全部完成（详见 `docs/PHASES.md` 每个 phase section）。下表只列**阶段级别**摘要，详细子阶段见 PHASES.md。
+> **v2.2 同步**：G22 阶段全部完成（详见 `docs/PHASES.md` 每个 phase section）。下表只列**阶段级别**摘要，详细子阶段见 PHASES.md。
 
 | 阶段 | 内容 | 关键 commit |
 | --- | --- | --- |
@@ -805,7 +852,7 @@ core.Scheduler 包装 robfig/cron v3
 | **G12** | 回测（引擎 / API / UI / G11 策略 / auto-init DB） | `7d7482a` → `70ddc7e` |
 | **G13** | 预测落地（forecast batch 持久化 + scheduler 配 + 前端） | `1bc49a2` → `3a99c0f` |
 | **G14** | 调度 UI（DB-driven config + CRUD API + admin 页面） | `fec9514` |
-| **G14.3** | 调度 ops UI（job_log 审计 / 健康检查） | `6de73f3` |
+| **G14.1** | 调度 ops UI（job_log 审计 / 健康检查） | `6de73f3` |
 | **G15** | 数据同步 meta（zombie job_log cleanup 等） | `80a3131` |
 | **G16** | 筹码分布（service + REST + G16.4 schema + 测试） | G16.x 多 commit |
 | **G17.0** | 龙虎榜（top_list 表 + service + REST + 前端） | G17.0 |
@@ -822,29 +869,36 @@ core.Scheduler 包装 robfig/cron v3
 | **G20.3 cleanup** | spread_window config 化 + data-too-stale warn | `effb4df` → `cb52f77` |
 | **G21** | 资讯 / 公告（news 表 + aggregator + REST + 前端） | G21.0-G21.4 |
 | **G18.x** | depth period aggregation（volume profile over time） | `362254c` → `459dae8` |
+| **G22.1** | per-fill source（`Source.FetchPerFill` 1-min kline 接入 `large_order` 表 `order_type="1min_kline"`，跟 daily 共存同表） | `ad0ec8f` → `adc7de6` → `9295fd5` |
+| **G22.1.d** | per-fill 7d retention（拆 `DeleteOlderThan` daily-only + `DeletePerFillOlderThan` per-fill-only，shared table + `order_type` discriminator，0 schema 改动） | `fe828fd` + `c82c2d1` |
+| **G22.5** | Prometheus + Grafana source 层可观测性（7 metric + 3 panel + 4 alert + trySources 中央拦截 + bounded label cardinality） | `4870be2` + `d8e0cfa` |
+| **G22.6** | per-IP token bucket rate limit middleware（0 new deps / 0-or-explicit 规则 / LRU 50k IP / exact-match path exclusion / X-RateLimit-* + Retry-After headers / HTTP429 alert） | `382c517` + `a4889e5` |
+| **G22.7** | WS task progress（`/ws/job` 端点 + 独立 `JobHub` 复用同 bus 的 `ws.job` 通道 + `BacktestService` 4-checkpoint emit + 前端 `useJobProgress` composable + progress bar UI） | `c1b5f03` + `3dcb2c8` |
+| **G22.8** | housekeep config 收尾（`PankouConfig` +9 字段全 config-driven，viper decimal hook，0-or-explicit 一致） | `14e292a` |
+| **G22.9** | legacy worktree 清理（19 个老 / 已合并 worktree 一次性 archive + AGENTS.md §1 重写） | `4cdd678` |
 
 > 详细 commit hash 列表参见 `git log --oneline main` + `docs/PHASES.md` 每个 phase 行的"关键 commit"列。
 
-### 9.2 下一阶段方向（G22+ · **待 owner 拍板**）
+### 9.2 下一阶段方向（G22.10+ · **待 owner 拍板**）
 
-> 不预设路线，由 owner 根据实际使用情况定先后。下面是候选方向，每条都标了**前置依赖**和**预期收益**。**v2.1 新增**：相比 v2.0 的 9 个 G13.x 候选，已 G13-G18.x 完成的就不再列；新增 long-term follow-up（per-fill source / housekeep / agent 平台化等）。
+> G22.1 / G22.5 / G22.6 / G22.7 / G22.8 / G22.9 全部完成（见 §9.1）。下面只列 G22.10+ 候选方向。
+> 不预设路线，由 owner 根据实际使用情况定先后。
 
 | 候选 | 前置依赖 | 预期收益 | 风险 |
 | --- | --- | --- | --- |
-| **G22.1 — per-fill source 接入**（东财资金明细） | eastmoney push2his 公开端点可访问（dev box 不可达，需 owner 验证） | 大单 + book_lock 升级为真实逐笔成交；精度比 daily-aggregated 高 1 个数量级 | 网络受限 / 反爬 / G18.11b large_order `Price=0` 已有注释需重构 |
 | **G22.2 — depth profile 涨跌幅 / 板块归类视图** | G18.x.a volume profile 已具备 | 按板块归类深度走势，发现板块整体异动 | 行业分类准确度依赖 stock.industry_code |
 | **G22.3 — Agent 平台化**（多策略调度 + 用户自建） | G10 agent_conversations 已具备 | 让 owner 自定义 6 个策略之外的对话模板 | 策略沙箱 + 审核流程 |
-| **G22.4 — paper-trade 实盘对照**（拉券商 API 真实成交） | ⚠️ 监管 + 合规复杂 | 模拟 → 实盘闭环 | 建议显式不做（G13.9 同源） |
-| **G22.5 — Prometheus + Grafana 监控** | 无 | 服务可观测性（job 失败率 / API P99 / DB QPS） | 中等工作量，主要是 metrics 埋点 |
-| **G22.6 — 接口限流**（slowapi-go / 自实现 token bucket） | 无 | 防滥用 + 防 akshare 频次限制 | 限流策略要 owner 拍 |
-| **G22.7 — WebSocket 任务进度**（/ws/job 复用 G14.3 ops UI） | Redis pub/sub（已具备 AH_REDIS） | 回测 + 调度进度可视化 | 鉴权 / 心跳 / 断线重连 |
-| **G22.8 — housekeep 配置化收尾**（PankouConfig 已有，其他 retention 跟进） | G18.9 PankouConfig pattern 已具备 | 统一 retention / dedup window 调参入口 | 单点改动需扩 model + service + cron 3 处 |
-| **G22.9 — legacy worktree 清理**（已完成 G22.9）| 无 | 减少 worktree 列表噪音 | 19 个老 / 已合并 worktree 一次性 archive（8 个 Python era + 11 个 Go era 含 6 个已合并）|
+| **G22.4 — paper-trade 实盘对照**（拉券商 API 真实成交） | ⚠️ 监管 + 合规复杂 | 模拟 → 实盘闭环 | **建议显式不做**（G13.9 同源）|
+| **G22.10 — realtime per-tick**（`push2.eastmoney.com details/get` market hours only） | G22.1 per-fill source 已具备 + G22.7 WS 推送已具备 | book_lock signal 切到 per-tick 触发；buy/sell 准确判定（取代 close>open 启发式） | market hours only（09:30-15:00 之外空）需要前端友好提示 |
+| **G22.11 — WS snapshot-on-subscribe**（subscribe 时主动 push 当前 state） | G22.7 JobHub + BacktestService 集成 | 消除 late-subscribe 丢早期事件的痛点（用户提交后再开 WS 看不到 pending/running） | hub 加 snapshot provider 闭包，复杂度 O(1) |
+| **G22.12 — multi-pod shared rate limit**（Redis bucket store） | G22.6 rate limit 已具备 | N pod 部署时跨 pod 共享限流（当前每 pod 独立 bucket = N× rate） | 加 Redis 依赖（已经有 AH_REDIS，只加用法） |
+| **G22.13 — Prometheus pushgateway / short-lived job metrics** | G22.5 source monitoring 已具备 | 短命任务（fetch_history 一次性 SQL）现在打不进 prometheus，pushgateway 让 cron 任务上报 | 引入新依赖 + pushgateway 部署 |
+| **G22.14 — per-route rate limit** | G22.6 rate limit 已具备 | `/api/v1/backtest/run` 跟 `/health` 走不同 rate（防 backtest 跑满） | route-specific config block（参考 PankouConfig 模式） |
 
 **建议优先级（仅供参考）**：
-1. **G22.1 per-fill source** —— G18.x 已把 daily-aggregated 信号做到极致，per-fill 是下一档精度的必经之路
-2. **G22.5 Prometheus 监控** —— job 失败率现在只能看 job_log 表（要写 SQL），监控能 surface 异常
-3. **G22.7 WebSocket 任务进度** —— 回测 + 调度执行时长现在 503/timeout 风险大，WS 推送是更友好的 UX
+1. **G22.10 realtime per-tick** —— G22.1 的 side 启发式不准确（close>open≠buy dominant），book_lock signal 切到真实逐笔才闭环
+2. **G22.11 WS snapshot-on-subscribe** —— G22.7 的 late-subscribe 痛点有现成解（小改动），高 ROI 低风险
+3. **G22.12 multi-pod shared rate limit** —— 多 pod 部署 day-1 痛点（每 pod 独立 bucket = N× rate），G22.6 已留 escape hatch（注释里写"future 切 Redis"）
 
 ### 9.3 工程纪律（贯穿所有阶段）
 
@@ -863,34 +917,35 @@ core.Scheduler 包装 robfig/cron v3
 
 | 风险                       | 应对                                                                              |
 | -------------------------- | --------------------------------------------------------------------------------- |
-| akshare 频繁调用被封       | 已加 jobs 调度限频；下一步（G22.6）加应用层限流                                   |
+| akshare 频繁调用被封       | **G22.6 落地**：应用层 per-IP token bucket middleware（0 new deps） + jobs 调度限频 + 公开 scrape 友好提示 |
 | 实时行情延迟               | akshare 是聚合源，秒级延迟；高频需求后期换券商 L2                                |
 | AI 预测准确率天花板         | UI 已强调"参考信号非交易信号"；G19 verdict badge 4 档分级                          |
 | 数据合规                   | **不接入实盘交易接口**（G22.4 仍建议显式不做）                                    |
 | 单兵开发节奏               | worktree 分块 + 每块 < 1 天可 review                                               |
-| SQLite vs MySQL 行为差异   | GORM zero-value / DATETIME 精度等差异已在 [`docs/GOTCHAS.md`](./GOTCHAS.md) 集中记录（v2.1 累计 50+ 条） |
-| ARCHITECTURE.md 与代码漂移 | **v2.1 同步 G18.x 后**：PHASES.md 是 ground truth（每个 phase commit 后立即 append），ARCHITECTURE.md 滞后 1-2 阶段；G22.x 收尾时再做 v2.2 同步 |
+| SQLite vs MySQL 行为差异   | GORM zero-value / DATETIME 精度等差异已在 [`docs/GOTCHAS.md`](./GOTCHAS.md) 集中记录（v2.2 累计 50+ 条） |
+| ARCHITECTURE.md 与代码漂移 | **v2.2 同步 G22.x 后**：PHASES.md 是 ground truth（每个 phase commit 后立即 append），ARCHITECTURE.md 滞后 1-2 阶段；G23.x 收尾时再做 v2.3 同步 |
 | 数据源 push2his 公开端点不可达 | dev box 网络受限，akshare 实时行情 + eastmoney 大单 / 资金明细公开端点偶发不可达；dev 部署前 owner 必须手验 |
-| per-fill source 数据精度差距 | 当前 G18.11b large_order `Price=0` 硬编码（eastmoney daily-aggregated per tier 不返 per-fill），book_lock 同样只有 L1 价格；G22.1 接入东财资金明细前这些"per-tick"信号都只是 daily-aggregated proxy |
-| spread_window / 派生信号参数硬编码 | G18.10a 多数 const hardcoded（`ImbalanceThreshold=0.7` / `SpreadWideningRatio=1.5` / `ImbalanceDedupSeconds=30`）；G20.3 cleanup a 只把 `SpreadWindowMinutes` 提到 config，其余仍 hardcoded；G22.8 跟进 |
+| per-fill source 数据精度差距 | **G22.1 落地**：1-min kline 接入，`large_order` 表 `order_type="1min_kline"` 走 7d retention；side 启发式仍不准确（close>open≠buy dominant），真正 buy/sell 准确判定留 G22.10 realtime per-tick（`push2.eastmoney.com details/get` market hours only）|
+| spread_window / 派生信号参数硬编码 | **G22.8 落地**：`PankouConfig` +9 字段全 config-driven（imbalance / spread / dedup / 6 poller timeouts），viper decimal hook；0-or-explicit 规则一致 |
 | Cron enabled 开关 yaml-vs-DB 漂移 | G14 把 job 迁到 DB-driven config 后 `config.yaml` 里的 `scheduler.jobs[].enabled` 字段被 Viper merge 时覆盖 DB 配置；老 job 改 DB 不会生效；详见 PHASES.md G14 已知遗留 |
-| 大数据量深度分桶内存压力 | G18.x.a 24h × 6 tick × 20 row = 57.6k row，limit 200k 设了 sanity check；超 200k 走 `ORDER BY DESC LIMIT N` 子查询还是 client-side 截断？G22.8 收尾统一 housekeep |
+| 大数据量深度分桶内存压力 | G18.x.a 24h × 6 tick × 20 row = 57.6k row，limit 200k 设了 sanity check；G22.8 收尾统一 housekeep 已完成（`pankou_housekeep` 4-cutoff bundle：depth 1h / cancel 24h / large_order daily 30d / large_order per-fill 7d，per-table zero-check + log warn） |
 | 静态资源 frontend 跨 worktree node_modules | monorepo + git worktree 切分支时，frontend/node_modules 不会自动带过来；fastest 复用主仓：`rm -f node_modules && ln -s ../../../frontend/node_modules node_modules`（绝对路径，不是相对）；详见 [`docs/GOTCHAS.md`](./GOTCHAS.md#frontend-node_modules-symlink-陷阱) |
 | 派 5 个 worktree 跨 minute boundary flake test | G18.x.a Aggregate 内部用 `time.Now()` 算 partial-bucket 边界，test fixture 用 `time.Date(...)` 跟 service 差几年 SQL 永远 miss；解法是 service 加 `aggregateWithNow` private variant 给 test pin time，public `Aggregate` 走 `time.Now()`；详见 GOTCHAS.md |
+| G22.7 WS late-subscribe 丢早期事件 | 用户开 WS 时 worker 已 emit `running`，收不到 pending/running 早期事件；兜底走 HTTP `GET /backtest/runs/:id`；G22.11 WS snapshot-on-subscribe 是现成解（hub 加 snapshot provider 闭包，复杂度 O(1)）|
 
 ### 待确认 / 已决策
 
 1. ✅ **项目代号**：`alphahunter`
 2. ✅ **包名**：`alphahunter`（go module path）
 3. ✅ **数据库**：`MySQL 8.0`（utf8mb4 / utf8mb4_unicode_ci，无分区）
-4. ✅ **数据源主选**：`akshare` 主 + `tushare` 备；**per-fill 数据源（东财资金明细）待 owner 验证可访问性后再接**
+4. ✅ **数据源主选**：`akshare` 主 + `tushare` 备；**per-fill 数据源（东财资金明细）已接入**（G22.1）
 5. ✅ **LLM**：OpenAI-compatible 协议（Mock + 真实 provider 都走同一抽象）
 6. ✅ **UI 库**：`Element Plus`
-7. ✅ **G13-G18.x 全部完成**（200+ commit，36 张表，63 端点）
-8. ⏳ **G22+ 优先级** —— 候选见 §9.2，owner 拍板
-9. ⏳ **WebSocket 鉴权机制** —— G22.7 上线前需定
-10. ⏳ **限流策略** —— G22.6 上线前需定（按 IP / 按 user / 按接口分级？）
-11. ⏳ **per-fill 数据源端点 + 反爬策略** —— G22.1 开工前 owner 验证可访问性 + 选型
+7. ✅ **G13-G22.1.d 全部完成**（230+ commit，36 张表，65 端点）
+8. ✅ **G22.6 限流策略**：per-IP token bucket（按 IP）+ 0-or-explicit 开关（operator 全局 enable / disable）；按 user / 按接口分级留 G22.14 跟进
+9. ✅ **WebSocket 鉴权**：G22.7 `/ws/job` 不带鉴权（个人单兵工具，无 multi-tenant；与 `/ws/market` 一致）；future 加 user auth 走 Bearer token in query
+10. ✅ **per-fill 数据源端点 + 反爬策略**：东财 `push2his kline/get klt=1`（公开端点无需 token），threshold 50 万 + tier 5m/1m/500k/200k 分类；realtime per-tick 留 G22.10
+11. ⏳ **G22.10+ 优先级** —— 候选见 §9.2，owner 拍板
 
 ---
 
@@ -898,16 +953,17 @@ core.Scheduler 包装 robfig/cron v3
 
 | 文档 | 路径 | 状态 |
 | --- | --- | --- |
-| 架构文档（本文件） | [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) | **v2.1 Go era · G18.x 同步**（本次重写） |
-| 实施阶段详情 | [`docs/PHASES.md`](./PHASES.md) | **v2.1 同步**（G0-G18.x 全部，~50 阶段，50+ 已知遗留条目） |
-| 项目级踩坑集中地 | [`docs/GOTCHAS.md`](./GOTCHAS.md) | 维护中（v2.1 累计 50+ 条，涵盖 G13-G18.x 高频踩坑） |
+| 架构文档（本文件） | [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) | **v2.2 Go era · G22.x 同步**（本次重写） |
+| 实施阶段详情 | [`docs/PHASES.md`](./PHASES.md) | **v2.2 同步**（G0-G22.1.d 全部，~57 阶段，55+ 已知遗留条目） |
+| 项目级踩坑集中地 | [`docs/GOTCHAS.md`](./GOTCHAS.md) | 维护中（v2.2 累计 55+ 条，涵盖 G13-G22.1.d 高频踩坑） |
 | 项目门面 | [`README.md`](../README.md) | v1.7（覆盖 G10 套件；G18.x 同步建议下个 phase 单独走） |
-| AI agent 协作规约 | [`AGENTS.md`](../AGENTS.md) | v1.0 |
+| AI agent 协作规约 | [`AGENTS.md`](../AGENTS.md) | v2.0（G22.9 housekeeping 重写 §1 命名约定） |
 | 后端启动 / 测试 / 代码质量 | [`server/README.md`](../server/README.md) | 需更新（G12 后） |
 | 前端启动 / 类型检查 / 构建 | [`frontend/README.md`](../frontend/README.md) | 需更新（G11.5 后） |
 | Docker 编排 | [`docker-compose.yml`](../docker-compose.yml) | 多 profile |
 | CI | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | 基础 |
 | 零成本调度 | [`.github/workflows/daily-analysis.yml`](../.github/workflows/daily-analysis.yml) | G10.8 |
+| Prometheus 监控 | [`docker/monitoring/README.md`](../docker/monitoring/README.md) | v2.2 同步（16 panel / 25 alert / 5 rule 文件） |
 
 ---
 
@@ -925,4 +981,4 @@ v1.0 文档描述的是 Python 3.14 + FastAPI + SQLAlchemy + APScheduler 时代�
 
 ---
 
-_文档维护者：项目 owner · 最后更新：2026-07-03 · 对应 main HEAD `9224cf0`_
+_文档维护者：项目 owner · 最后更新：2026-07-30 · 对应 main HEAD `cad6925`_
