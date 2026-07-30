@@ -2757,3 +2757,123 @@ time() % 86400 >= 34200 and time() % 86400 < 55800
 - alert route 设了 inhibit / silence（午休 / 节假日静默）
 
 **参考**：G22.5.b commit (本) `docker/monitoring/rules/source.yml:67-95` PerFillStalled / PerFillAllCallsFailing 两个 alert 都用 `and on () (hour() >= 9 and hour() < 15)`；G22.5.b docs 加 G22.5.b 源监控 panel 说明小节。
+
+## per-IP rate limit 手写 token bucket 不引 `golang.org/x/time`，~250 行可接受
+
+**陷阱**：`golang.org/x/time/rate` 是 Go 生态事实标准的 token bucket，但每加一个 dep 都拖一个 module version 锁 + 升级 audit。G22.5 notes 已经标记"新依赖"为 user concern。
+
+**alphahunter G22.6 选择手写**：
+- `middleware/ratelimit.go` ~329 行（含完整 doc comment + helper）
+- 算法本身 ~30 行：`Allow()` 走 refill → compare → decrement 3 步 O(1) lock
+- 多出来的 ~300 行是 per-bucket `sync.Mutex` + LRU 驱逐 + header 注入 + 9 case tests
+
+**何时该用手写**：
+- 算法标准（token bucket / leaky bucket / sliding window）且 < 50 行
+- 项目已经把"零新依赖"当原则（每次加 dep 要走 upgrade audit）
+- 算法周边复杂度（LRU / per-IP map / header 注入）比算法本身大很多（手写能一起控）
+
+**何时该用 lib**：
+- 算法复杂（sliding window log + adaptive burst + 分布式协调）
+- 已经被 battle-tested（`x/time/rate` 在 k8s/etcd 都有用）
+- 项目不在意 dep 数量（典型应用层 service，不在意 infra audit）
+
+**反例（不要这样做）**：
+```go
+// ❌ token bucket 写 1 行就够时，引入 lib
+import "golang.org/x/time/rate"
+limiter := rate.NewLimiter(rate.Limit(10), 20)
+// 然后发现 per-IP map / LRU 还要自己写 200 行 —— 跟引 lib 之前差不多
+```
+
+**参考**：G22.6 `server/middleware/ratelimit.go:1-50` 头部 doc + `Allow()` 算法（lines 80-130）+ 9 + 3 sub cases tests。
+
+## LRU 驱逐 token bucket map：50k IP × 80 byte = 4MB 内存上限
+
+**陷阱**：per-IP `map[string]*bucket` 攻击者用 distinct `X-Forwarded-For` header 可以无限撑爆 map。Go map 单 entry 指针 + string header ~ 24 byte，bucket struct ~ 50 byte，总 ~80 byte / entry。100 万 IP = 80MB，10M IP = 800MB，backend pod OOM。
+
+**alphahunter G22.6 解法**：
+```go
+const (
+    defaultMaxBuckets = 50_000  // 50k IP × 80 byte ≈ 4MB
+    evictionFraction  = 0.1     // 删最老 10%
+)
+
+func (l *rateLimiter) evictIfNeeded() {
+    if len(l.buckets) <= defaultMaxBuckets { return }
+    // 按 lastAccess 升序排序，删前 10%
+    sorted := make([]*bucket, 0, len(l.buckets))
+    for _, b := range l.buckets { sorted = append(sorted, b) }
+    sort.Slice(sorted, func(i, j int) bool {
+        return sorted[i].lastAccess < sorted[j].lastAccess
+    })
+    toEvict := int(float64(len(sorted)) * evictionFraction)
+    // ... delete from map ...
+}
+```
+
+**关键设计点**：
+- **LRU 不是 FIFO** — 攻击流量和正常用户流量都用 1 次，按访问时间排等价；但 LRU 在并发场景下不需额外状态（FIFO 需要 enqueue time + 排序），lastAccess 已经是 bucket 必填字段
+- **驱逐阈值 50k + 删 10%** — 阈值给攻击者 retry 空间（不会每次请求都触发驱逐），删 10% 避免一次驱逐太多 O(n log n) 卡顿
+- **驱逐是 O(n log n) 但 infrequent** — 50k 满了才触发，触发后变 45k，下次 50k 再触发，~10% 请求频率；不优化就 O(n) 扫描后 sort，反正 infrequent
+- **4MB 上限** — 即使攻击者打满也只吃 4MB，后端 pod 内存不会因为 rate limit 自身爆掉
+
+**反例**：
+```go
+// ❌ 无上限 map
+buckets := map[string]*bucket{}
+// 攻击者用 distinct X-Forwarded-For 撑爆内存
+
+// ❌ TTL 驱逐
+// 攻击者每个 IP 1ms 一次请求，永远不超时
+```
+
+**何时需要更复杂**：
+- 多 pod 共享限流 → 切 Redis store（G22.6 不做，避免加 dep）
+- 区分攻击 / 正常用户 → 滑窗 + score（per-IP risk score）
+- 业务区分 → 不同 route 不同 bucket
+
+**参考**：G22.6 `server/middleware/ratelimit.go` `evictIfNeeded()` + `defaultMaxBuckets` 常量 + 9 case test 包含 `LRUEviction` 验证 50k 满后正确驱逐。
+
+## HTTP path exclusion 走 exact match 不是 prefix，避免 `/health` 误匹配 `/healthz`
+
+**陷阱**：用 `strings.HasPrefix(path, "/health")` 排除健康检查路径看似合理，但 `HasPrefix("/healthz", "/health") == true` —— 攻击者或者调试用的 `/healthz` `/healthcheck` 都被无差别绕过 rate limit。
+
+**alphahunter G22.6 选择 exact match**：
+```go
+func isExcluded(path string, excludes []string) bool {
+    for _, e := range excludes {
+        if path == e { return true }  // exact match, no prefix
+    }
+    return false
+}
+
+// config.local.yaml
+rate_limit:
+  enabled: true
+  exclude_paths: ["/health"]  // 只排除 /health 本身，/healthz 仍然 rate limit
+```
+
+**关键设计点**：
+- **exact match = explicit allowlist** — operator 加什么就放什么，没有"前缀意外" 
+- **prefix match = implicit allowlist with footgun** — 1 个字符写错放过一票路径
+- **Gin router `c.FullPath()` 不是 `c.Request.URL.Path`** — 用了 route pattern（`/api/v1/backtest/runs/:id`）而不是 raw URL（`/api/v1/backtest/runs/123`），前缀匹配更难写对
+
+**反例**：
+```yaml
+# ❌ 看着像 exclude /health，实际 exclude /health* 全部
+exclude_paths: ["/health"]
+# 配合 prefix match: /healthz /healthcheck /health-monitor 全过
+```
+
+**何时 prefix match 合理**：
+- 整组 API 都要排除（`/internal/*` 全过）
+- path 设计本身就有 hierarchy（`/api/v1/*` 全过）—— 但要写 `^/api/v1/.*$` regex 而不是 prefix
+- 配合 `c.FullPath()` 排除整个 route group（Gin `Group.Use` middleware）
+
+**何时 exact match 合理**：
+- exclude 列表很短（< 10 个 path）
+- 路径命名没强约定（个人项目 / dev tool）
+- 安全敏感（rate limit 本身就是反滥用工具，exclude 一定要 conservative）
+
+**参考**：G22.6 `server/middleware/ratelimit.go` `isExcluded()` + test `ExcludedPathExactMatch` 验证 `/healthz` 不被 `/health` exclude 误放。
+

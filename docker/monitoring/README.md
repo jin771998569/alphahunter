@@ -129,10 +129,11 @@ docker compose up -d alertmanager
 | `SourceFallbackExhausted` | critical | G22.5.b | primary + 所有 fallback 都失败（error_exhausted 持续 1m） |
 | `PerFillStalled` | warning | G22.5.b | per-fill 5min 无新 bar（market hours 数据 liveness） |
 | `PerFillAllCallsFailing` | warning | G22.5.b | per-fill 1min 内 0 成功 call（poller 还在跑但全失败） |
+| `HTTP429RateHigh` | warning | G22.6 | per-IP rate limit 启用后 429 比率 > 10% 持续 5m（客户端打超 rate 或误配置） |
 
 ### 验证告警在跑
 
-http://localhost:9090/alerts —— 24 条规则应该全部 `INACTIVE`（没触发）但出现在列表里。
+http://localhost:9090/alerts —— 25 条规则应该全部 `INACTIVE`（没触发）但出现在列表里。
 
 想故意触发看通知：
 ```bash

@@ -79,3 +79,30 @@ groups:
           description: |
             当前 in-flight = {{ $value }}
             通常意味着下游依赖卡住 / DB pool 满 / 限流打满。
+
+      # warning: 429 比例高（G22.6 per-IP rate limit 启用后才有意义）
+      # 429 出现 → 某个 IP 在打超配置 rate。可能是：
+      #  - 单个客户端 scraper 频率过高（提高 burst / rps 阈值）
+      #  - 真实滥用 / 攻击（拉黑 IP / 调 rps 0 关掉这个 IP 段）
+      #  - 误配置 rate_limit block 把健康客户端也限了
+      # for 5m 给 burst 拉满一次反弹留时间（burst 20 + rps 10
+      # 意味着客户端先吃 20 个再被 429，不会瞬间 50%+ 429）。
+      - alert: HTTP429RateHigh
+        expr: |
+          (
+            sum by (service) (rate(http_requests_total{status="429"}[5m]))
+            /
+            clamp_min(sum by (service) (rate(http_requests_total[5m])), 1e-9)
+          ) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+          component: http
+        annotations:
+          summary: "alphahunter 429 比率 > 10% (持续 5m)"
+          description: |
+            服务 {{ $labels.service }} 429 ratio = {{ $value | humanizePercentage }} (5m rolling)
+            配置 ratelimit: requests_per_second / burst 调一下；
+            或者 nginx / WAF 拉黑高频 IP。
+            注意：如果 dev 环境 rate_limit.enabled=false，429 应该 0，比例 >10%
+            意味着别处有显式 429（爬虫防御 / OAuth 限速），排查其它中间件。
