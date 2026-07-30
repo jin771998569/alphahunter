@@ -37,11 +37,20 @@ func pankouHousekeepTestDB(t *testing.T) *gorm.DB {
 // (`TestPankouHousekeep_CustomRetention_OverridesDefault`,
 // `TestPankouHousekeep_ZeroRetentionSkipsTable`) exercise
 // the config-driven path with non-default values.
+//
+// G22.1.d adds LargeOrderPerFillRetention (default 7d) —
+// the per-fill rows (order_type="1min_kline") get a
+// shorter window than daily (30d) because they're 240x
+// more frequent. Tests that don't care about per-fill
+// can use the existing default and observe "no per-fill
+// rows were inserted" as the equivalent of "per-fill
+// retention didn't trigger".
 func defaultRetention() config.PankouRetention {
 	return config.PankouRetention{
-		DepthRetention:      1 * time.Hour,
-		CancelRetention:     24 * time.Hour,
-		LargeOrderRetention: 30 * 24 * time.Hour,
+		DepthRetention:             1 * time.Hour,
+		CancelRetention:            24 * time.Hour,
+		LargeOrderRetention:        30 * 24 * time.Hour,
+		LargeOrderPerFillRetention: 7 * 24 * time.Hour,
 	}
 }
 
@@ -287,5 +296,143 @@ func TestPankouHousekeep_ZeroRetentionSkipsTable(t *testing.T) {
 	db.Model(&model.DepthSnapshot{}).Count(&remaining)
 	if remaining != 1 {
 		t.Errorf("remaining = %d, want 1 (zero-retention skipped the table)", remaining)
+	}
+}
+
+// ---- G22.1.d: per-fill retention (7d default) ----
+
+// perFillRowForHK is a helper for the per-fill test cases;
+// distinct from largeOrderRowForHK (which uses OrderType="主力"
+// for the daily path) so the housekeeping job can discriminate
+// the two on order_type.
+func perFillRowForHK(tsCode string, tradeTime time.Time, tier, side, amount string) model.LargeOrder {
+	a, _ := decimal.NewFromString(amount)
+	return model.LargeOrder{
+		TSCode: tsCode, TradeTime: tradeTime, Tier: tier,
+		Side: side, Amount: a, OrderType: model.LargeOrderOrderTypePerFill,
+	}
+}
+
+// TestPankouHousekeep_PerFillPrunes7dOld verifies the per-fill
+// prune (order_type="1min_kline") at the 7d default. The daily
+// rows in the same table are NOT touched by this prune even
+// though they're >7d old — that's the whole point of the
+// G22.1.d split: per-fill and daily have independent windows.
+func TestPankouHousekeep_PerFillPrunes7dOld(t *testing.T) {
+	db := pankouHousekeepTestDB(t)
+	loSvc := service.NewLargeOrderService(db, zap.NewNop())
+
+	now := time.Now()
+	oldPerFill := now.AddDate(0, 0, -8)  // > 7d, per-fill prune target
+	currPerFill := now.AddDate(0, 0, -1) // < 7d, per-fill should keep
+	oldDaily := now.AddDate(0, 0, -8)    // > 7d but daily 30d window keeps it
+
+	// Seed per-fill rows.
+	if err := loSvc.SyncPerFill(t.Context(), oldPerFill, []model.LargeOrder{
+		perFillRowForHK("X.SH", oldPerFill, "1m", "buy", "2000000"),
+	}); err != nil {
+		t.Fatalf("seed old per-fill: %v", err)
+	}
+	if err := loSvc.SyncPerFill(t.Context(), currPerFill, []model.LargeOrder{
+		perFillRowForHK("X.SH", currPerFill, "1m", "buy", "2000000"),
+	}); err != nil {
+		t.Fatalf("seed curr per-fill: %v", err)
+	}
+	// Seed a daily row that is the same age as oldPerFill.
+	// The per-fill prune MUST NOT touch it (different order_type).
+	if err := loSvc.SyncDaily(t.Context(), oldDaily, []model.LargeOrder{
+		largeOrderRowForHK("X.SH", oldDaily, "5m", "buy", "1000"),
+	}); err != nil {
+		t.Fatalf("seed old daily: %v", err)
+	}
+
+	job := PankouHousekeep(nil, loSvc, nil, defaultRetention(), zap.NewNop())
+	deleted, err := job()
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	// Expect 1 delete: the 8d-old per-fill row. The 8d-old
+	// daily row is inside its 30d window, so the daily path
+	// leaves it alone. The 1d-old per-fill row is inside
+	// its 7d window.
+	if deleted != 1 {
+		t.Errorf("deleted = %d, want 1 (only the 8d-old per-fill row)", deleted)
+	}
+	var remaining int64
+	db.Model(&model.LargeOrder{}).Count(&remaining)
+	if remaining != 2 {
+		t.Errorf("remaining = %d, want 2 (1d per-fill + 8d daily)", remaining)
+	}
+}
+
+// TestPankouHousekeep_DailyPrunes30dOld_LeavesPerFill verifies
+// the daily prune: 30d-old daily rows get pruned, but 30d-old
+// per-fill rows (which should already have been pruned by
+// the per-fill 7d path, but assume a misconfigured operator
+// set per-fill retention to 60d for some reason) survive
+// the daily prune because of the order_type discriminator.
+func TestPankouHousekeep_DailyPrunes30dOld_LeavesPerFill(t *testing.T) {
+	db := pankouHousekeepTestDB(t)
+	loSvc := service.NewLargeOrderService(db, zap.NewNop())
+
+	now := time.Now()
+	oldDaily := now.AddDate(0, 0, -31)      // > 30d, daily prune target
+	oldPerFill := now.AddDate(0, 0, -10)   // > 7d but per-fill prune = 7d
+	//                                  ^ this row IS > 7d so
+	//                                    per-fill prune catches it too
+	// Use 6d to keep it inside the per-fill window.
+	currPerFill := now.AddDate(0, 0, -6) // < 7d, per-fill keeps
+	currDaily := now.AddDate(0, 0, -1)    // < 30d, daily keeps
+
+	if err := loSvc.SyncDaily(t.Context(), oldDaily, []model.LargeOrder{
+		largeOrderRowForHK("X.SH", oldDaily, "5m", "buy", "1000"),
+	}); err != nil {
+		t.Fatalf("seed old daily: %v", err)
+	}
+	if err := loSvc.SyncPerFill(t.Context(), oldPerFill, []model.LargeOrder{
+		perFillRowForHK("X.SH", oldPerFill, "1m", "buy", "2000000"),
+	}); err != nil {
+		t.Fatalf("seed old per-fill: %v", err)
+	}
+	if err := loSvc.SyncPerFill(t.Context(), currPerFill, []model.LargeOrder{
+		perFillRowForHK("X.SH", currPerFill, "1m", "buy", "2000000"),
+	}); err != nil {
+		t.Fatalf("seed curr per-fill: %v", err)
+	}
+	if err := loSvc.SyncDaily(t.Context(), currDaily, []model.LargeOrder{
+		largeOrderRowForHK("X.SH", currDaily, "5m", "buy", "2000"),
+	}); err != nil {
+		t.Fatalf("seed curr daily: %v", err)
+	}
+
+	job := PankouHousekeep(nil, loSvc, nil, defaultRetention(), zap.NewNop())
+	deleted, err := job()
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	// Expect 2 deletes: the 31d-old daily row + the 10d-old
+	// per-fill row. The 6d-old per-fill + 1d-old daily
+	// remain (both inside their windows).
+	if deleted != 2 {
+		t.Errorf("deleted = %d, want 2 (31d daily + 10d per-fill)", deleted)
+	}
+	var remaining int64
+	db.Model(&model.LargeOrder{}).Count(&remaining)
+	if remaining != 2 {
+		t.Errorf("remaining = %d, want 2 (6d per-fill + 1d daily)", remaining)
+	}
+}
+
+// TestPankouRetentionCutoffs_DefaultWithPerFill verifies the
+// cutoff bundle now includes the per-fill field. Pairs with
+// TestPankouRetentionCutoffs_Default (which predates G22.1.d)
+// — split rather than update so the historical contract is
+// preserved in the test history.
+func TestPankouRetentionCutoffs_DefaultWithPerFill(t *testing.T) {
+	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
+	got := pankouRetentionCutoffs(defaultRetention(), now)
+	wantPerFill := now.Add(-7 * 24 * time.Hour)
+	if !got.largeOrderPerFillCutoff.Equal(wantPerFill) {
+		t.Errorf("perfill cutoff = %s, want %s", got.largeOrderPerFillCutoff, wantPerFill)
 	}
 }

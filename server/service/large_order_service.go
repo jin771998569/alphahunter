@@ -183,21 +183,62 @@ func (s *LargeOrderService) GetByCodeSince(ctx context.Context, tsCode string, s
 	return rows, nil
 }
 
-// DeleteOlderThan prunes rows with trade_time strictly before
-// cutoff. G18.3 housekeeping calls this daily with cutoff =
-// "30 days ago" (the documented retention).
+// DeleteOlderThan prunes DAILY-aggregated rows with trade_time
+// strictly before cutoff. Per-fill rows (order_type = "1min_kline",
+// G22.1) are NOT touched here — they have a separate, shorter
+// retention window (default 7d) enforced by DeletePerFillOlderThan.
+// G18.3 housekeeping calls this with cutoff = "30 days ago" for
+// the daily retention block.
+//
+// G22.1.d: before this change, this method pruned ALL rows
+// including per-fill. Splitting into two methods is the cleanest
+// way to give the two retention windows independent control;
+// the alternative (a single method with a "order_type" arg) makes
+// the call site noisier for the common case.
 func (s *LargeOrderService) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
 	if cutoff.IsZero() {
 		return 0, ErrBadRequest
 	}
 	res := s.db.WithContext(ctx).
-		Where("trade_time < ?", cutoff).
+		Where("trade_time < ? AND order_type != ?", cutoff, model.LargeOrderOrderTypePerFill).
 		Delete(&model.LargeOrder{})
 	if res.Error != nil {
 		return 0, Wrap(fmt.Sprintf("LargeOrder.DeleteOlderThan: %v", res.Error), ErrInternal)
 	}
 	if res.RowsAffected > 0 {
-		s.log.Info("large_order retention prune",
+		s.log.Info("large_order daily retention prune",
+			zap.Time("cutoff", cutoff),
+			zap.Int64("deleted", res.RowsAffected),
+		)
+	}
+	return res.RowsAffected, nil
+}
+
+// DeletePerFillOlderThan prunes PER-FILL rows (order_type =
+// "1min_kline") with trade_time strictly before cutoff. Default
+// retention is 7d (PankouRetention.LargeOrderPerFillRetention);
+// the per-fill path is high-frequency (240 1-min bars × ~N codes
+// per trading day), so a 7d window keeps the index hot while
+// preserving the realtime-detection signal window.
+//
+// Why a separate method: per-fill uses a different retention
+// window than daily (7d vs 30d), and a typo in the operator
+// config (e.g. setting the per-fill retention to 90d by
+// accident) would balloon the table silently. A method per
+// retention path makes the wrong call loud — there's no way
+// to "accidentally" use the wrong prune.
+func (s *LargeOrderService) DeletePerFillOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, ErrBadRequest
+	}
+	res := s.db.WithContext(ctx).
+		Where("trade_time < ? AND order_type = ?", cutoff, model.LargeOrderOrderTypePerFill).
+		Delete(&model.LargeOrder{})
+	if res.Error != nil {
+		return 0, Wrap(fmt.Sprintf("LargeOrder.DeletePerFillOlderThan: %v", res.Error), ErrInternal)
+	}
+	if res.RowsAffected > 0 {
+		s.log.Info("large_order per-fill retention prune",
 			zap.Time("cutoff", cutoff),
 			zap.Int64("deleted", res.RowsAffected),
 		)

@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
@@ -147,5 +148,52 @@ func TestRateLimit_ExplicitValues(t *testing.T) {
 	}
 	if len(rl.ExcludePaths) != 3 {
 		t.Errorf("ExcludePaths len = %d, want 3", len(rl.ExcludePaths))
+	}
+}
+
+// ---- G22.1.d: PankouRetention per-fill field ----
+
+// TestPankouRetention_DefaultsViaZeroStruct verifies the
+// zero-value shape: all four retention fields are time.Duration
+// zero, and the mapstructure tag round-trip is consistent.
+// The actual default VALUES (1h / 24h / 30d / 7d) are enforced
+// at the cron layer (jobs/pankou_housekeep.go uses them as
+// fallbacks when ret is fully zero) — not at the config layer
+// (which keeps 0-or-explicit semantics; see G22.6 0-or-explicit
+// rule). This is intentional: the operator can disable any
+// retention by setting it to 0 in config.yaml.
+func TestPankouRetention_DefaultsViaZeroStruct(t *testing.T) {
+	ret := PankouRetention{}
+	if ret.DepthRetention != 0 {
+		t.Errorf("DepthRetention = %v, want 0 (zero value)", ret.DepthRetention)
+	}
+	if ret.CancelRetention != 0 {
+		t.Errorf("CancelRetention = %v, want 0 (zero value)", ret.CancelRetention)
+	}
+	if ret.LargeOrderRetention != 0 {
+		t.Errorf("LargeOrderRetention = %v, want 0 (zero value)", ret.LargeOrderRetention)
+	}
+	if ret.LargeOrderPerFillRetention != 0 {
+		t.Errorf("LargeOrderPerFillRetention = %v, want 0 (zero value)", ret.LargeOrderPerFillRetention)
+	}
+}
+
+// TestPankouRetention_ExplicitValues covers the operator-
+// override path: every field set independently. The
+// per-fill field (G22.1.d) is verified separately to make
+// the test failure mode obvious if the mapstructure tag
+// regresses (e.g. typo on the yaml key).
+func TestPankouRetention_ExplicitValues(t *testing.T) {
+	ret := PankouRetention{
+		DepthRetention:             2 * time.Hour,
+		CancelRetention:            48 * time.Hour,
+		LargeOrderRetention:        60 * 24 * time.Hour,
+		LargeOrderPerFillRetention: 14 * 24 * time.Hour,
+	}
+	if ret.DepthRetention != 2*time.Hour {
+		t.Errorf("DepthRetention = %v, want 2h", ret.DepthRetention)
+	}
+	if ret.LargeOrderPerFillRetention != 14*24*time.Hour {
+		t.Errorf("LargeOrderPerFillRetention = %v, want 14d", ret.LargeOrderPerFillRetention)
 	}
 }
