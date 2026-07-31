@@ -70,6 +70,10 @@ func (m *indexMockSource) FetchPerFill(context.Context, string, time.Time) ([]mo
 	return nil, source.ErrNotImplemented
 }
 
+func (m indexMockSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+
 // ---- index_list_sync tests ----
 
 func TestIndexListSync_Upserts(t *testing.T) {

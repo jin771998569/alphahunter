@@ -150,6 +150,10 @@ func (m *financialMockSource) FetchPerFill(context.Context, string, time.Time) (
 	return nil, source.ErrNotImplemented
 }
 
+func (m financialMockSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+
 func (m *financialMockSource) wasCalled(code, period, kind string) bool {
 	want := code + "/" + period + "/" + kind
 	for _, call := range m.calls {

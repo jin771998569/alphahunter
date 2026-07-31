@@ -104,6 +104,9 @@ func (m *mockSource) FetchLargeOrder(ctx context.Context, tsCode string, since t
 func (m *mockSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
+func (m *mockSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 // ---- DB fixture ----
 

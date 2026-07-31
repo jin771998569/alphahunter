@@ -47,8 +47,8 @@ type LargeOrder struct {
 
 func (LargeOrder) TableName() string { return "large_order" }
 
-// OrderType discriminates the two large-order source paths that
-// share this table (G22.1):
+// OrderType discriminates the three large-order source paths that
+// share this table (G22.1 / G22.10):
 //
 //   - "主力" / "大单" / "中单" / "小单" (or "unknown"): daily
 //     aggregated flow rows (G18.1). Retained 30d by default.
@@ -56,13 +56,20 @@ func (LargeOrder) TableName() string { return "large_order" }
 //     (G22.1). Retained 7d by default. Higher frequency
 //     (240 bars/day × N codes) means the table fills much
 //     faster, justifying the shorter window.
+//   - "per_tick": realtime per-tick rows from eastmoney's
+//     `details/get` endpoint (G22.10). Retained 1d by default
+//     (TODO: explicit per-tick retention in G22.10.b; today's
+//     housekeeping does not yet discriminate per-tick and
+//     G22.10.a source-only commit doesn't add it). Even higher
+//     frequency (hundreds of ticks/minute for hot codes)
+//     than per-fill — the 1d window is the only sensible
+//     default until operator signals otherwise.
 //
-// Centralising the magic string as a typed constant keeps the
-// housekeeping discrimination (G22.1.d) in sync with the writer
-// (source/akshare/perfill.go) — the writer also hardcodes
-// "1min_kline" so a future rename would still need a coordinated
-// edit, but the central constant is the anchor the docs and the
-// housekeeping service both point at.
+// Centralising the magic strings as typed constants keeps the
+// housekeeping discrimination (G22.1.d for daily/per-fill;
+// G22.10.b for per-tick) in sync with the writers
+// (source/akshare/perfill.go + source/akshare/pertick.go).
 const (
 	LargeOrderOrderTypePerFill = "1min_kline"
+	LargeOrderOrderTypePerTick = "per_tick"
 )

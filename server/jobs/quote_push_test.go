@@ -83,6 +83,9 @@ func (s *quotePushTestSource) FetchLargeOrder(context.Context, string, time.Time
 func (s *quotePushTestSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
+func (s *quotePushTestSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 func TestInAshareTradingHours(t *testing.T) {
 	cases := []struct {

@@ -71,6 +71,10 @@ func (m *quoteMockSource) FetchPerFill(context.Context, string, time.Time) ([]mo
 	return nil, source.ErrNotImplemented
 }
 
+func (m quoteMockSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+
 // ---- quote_sync tests ----
 
 func TestQuoteSync_InsertsSnapshots(t *testing.T) {

@@ -375,3 +375,14 @@ func (m *Manager) FetchPerFill(ctx context.Context, tsCode string, since time.Ti
 			return s.FetchPerFill(ctx, tsCode, since)
 		})
 }
+
+// FetchPerTick forwards to Source.FetchPerTick with fallback (G22.10).
+// Mirrors the FetchPerFill forwarding pattern — primary first, then
+// each fallback in order. tushare + tencent return ErrNotImplemented
+// today; only akshare has the public realtime per-tick endpoint.
+func (m *Manager) FetchPerTick(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
+	return trySources(ctx, "FetchPerTick", m.primary, m.fallback, m.log,
+		func(ctx context.Context, s Source) ([]model.LargeOrder, error) {
+			return s.FetchPerTick(ctx, tsCode, since)
+		})
+}

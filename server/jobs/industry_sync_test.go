@@ -70,6 +70,10 @@ func (m *industryMockSource) FetchPerFill(context.Context, string, time.Time) ([
 	return nil, source.ErrNotImplemented
 }
 
+func (m industryMockSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+
 // ---- industry_sync tests ----
 
 func TestIndustrySync_UpsertsTree(t *testing.T) {

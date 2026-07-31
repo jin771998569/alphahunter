@@ -112,4 +112,28 @@ type Source interface {
 	// If the underlying provider has no per-fill (1-min) source,
 	// implementations return source.ErrNotImplemented.
 	FetchPerFill(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
+
+	// FetchPerTick returns realtime per-tick transaction records
+	// for tsCode since the given cutoff. G22.10 adds this as a
+	// 1-N-tick (vs 1-min-bar)-granularity upgrade to FetchPerFill
+	// (which is 1-min-bucket-aggregated). Each tick with amount >=
+	// the per-tick threshold (G22.10.a uses 10万 as a conservative
+	// default — finer than per-fill 50万 because per-tick rows are
+	// 100x+ more frequent) becomes one row; tier is classified from
+	// the tick's amount using the same 5m/1m/500k/200k staircase
+	// as daily/per-fill; order_type is "per_tick". since=zero
+	// returns the upstream's default recent window (typically the
+	// latest N ticks; cap by perTickMaxTicks).
+	//
+	// Per-tick is market-hours-only (eastmoney's `details/get`
+	// returns an empty list outside 09:30-11:30 / 13:00-15:00 with
+	// the lunch break excluded). Implementations return
+	// source.ErrNoData for the empty-after-hours case so the poller
+	// can distinguish "no data" from "transport failure".
+	//
+	// If the underlying provider has no per-tick source, return
+	// source.ErrNotImplemented. akshare's eastmoney adapter is the
+	// only one with a public per-tick endpoint today; tushare
+	// requires a paid tier and tencent only exposes daily.
+	FetchPerTick(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
 }

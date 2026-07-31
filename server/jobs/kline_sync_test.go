@@ -79,6 +79,10 @@ func (m *klineMockSource) FetchPerFill(context.Context, string, time.Time) ([]mo
 	return nil, source.ErrNotImplemented
 }
 
+func (m klineMockSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+
 // dec is a tiny shorthand for decimal.RequireFromString in tests.
 func dec(s string) decimal.NullDecimal {
 	d, err := decimal.NewFromString(s)
