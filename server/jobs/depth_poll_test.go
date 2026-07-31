@@ -96,6 +96,9 @@ func (f *fakeDepthSource) FetchLargeOrder(context.Context, string, time.Time) ([
 func (f *fakeDepthSource) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.ErrNotImplemented
 }
+func (f *fakeDepthSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
 
 var _ source.Source = (*fakeDepthSource)(nil)
 

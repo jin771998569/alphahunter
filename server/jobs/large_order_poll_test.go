@@ -53,6 +53,12 @@ func (f *fakeLargeOrderSource) FetchPerFill(_ context.Context, tsCode string, _ 
 	}
 	return f.perFillRowsByCode[tsCode], nil
 }
+func (f *fakeLargeOrderSource) FetchPerTick(_ context.Context, tsCode string, _ time.Time) ([]model.LargeOrder, error) {
+	// G22.10.a is source-only; large_order_poll hasn't been
+	// wired to per-tick yet (G22.10.b). Tests for per-tick
+	// live in source/akshare/pertick_test.go.
+	return nil, source.ErrNotImplemented
+}
 
 func (f *fakeLargeOrderSource) Name() string                      { return "fake-large-order" }
 func (f *fakeLargeOrderSource) HealthCheck(context.Context) error { return nil }

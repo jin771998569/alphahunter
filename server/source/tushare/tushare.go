@@ -117,3 +117,10 @@ func (s *Source) FetchLargeOrder(ctx context.Context, tsCode string, since time.
 func (s *Source) FetchPerFill(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
 	return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
 }
+
+// FetchPerTick is not implemented in the Go tushare client. G22.10's
+// realtime per-tick path lives in akshare/pertick.go — tushare's
+// 逐笔成交 (per-tick) endpoint is a paid tier not yet wired.
+func (s *Source) FetchPerTick(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
+	return nil, source.Wrap("FetchPerTick", source.ErrNotImplemented)
+}

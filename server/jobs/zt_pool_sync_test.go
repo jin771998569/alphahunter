@@ -70,6 +70,10 @@ func (f *fakeZtPoolSource) FetchPerFill(context.Context, string, time.Time) ([]m
 	return nil, source.ErrNotImplemented
 }
 
+func (f fakeZtPoolSource) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.ErrNotImplemented
+}
+
 var _ source.Source = (*fakeZtPoolSource)(nil)
 
 func newZtPoolTestEnv(t *testing.T, src source.Source) (*gorm.DB, *service.ZtPoolService) {

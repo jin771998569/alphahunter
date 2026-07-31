@@ -85,3 +85,7 @@ func (s *Source) FetchLargeOrder(context.Context, string, time.Time) ([]model.La
 func (s *Source) FetchPerFill(context.Context, string, time.Time) ([]model.LargeOrder, error) {
 	return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
 }
+
+func (s *Source) FetchPerTick(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+	return nil, source.Wrap("FetchPerTick", source.ErrNotImplemented)
+}
