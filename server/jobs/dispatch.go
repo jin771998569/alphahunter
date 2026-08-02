@@ -103,24 +103,47 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 	timeouts := deps.PollerTimeouts
 	switch name {
 	case "stock_list_sync":
+		// G15.1: pass deps.Mgr (manager) so the FetchStockList
+		// walks primary → fallback. tencent's FetchStockList
+		// returns ErrNotImplemented; without the manager's
+		// trySources fallback the call would log
+		// "not implemented" and never reach the akshare
+		// adapter that actually serves the A-share catalog.
+		// (Same pattern as financial_sync / depth_poll_*;
+		// G18.7 already documented it for the market depth
+		// poller family.)
 		return RunWithLogging(deps.DB, name,
-			StockListSync(primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			StockListSync(deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "kline_sync":
+		// G15.1: see StockListSync comment — kline_sync
+		// also benefits from fallback (tencent → akshare →
+		// tushare) when the primary is rate-limited.
 		return RunWithLogging(deps.DB, name,
-			KlineSync(primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			KlineSync(deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "quote_sync":
+		// G15.1: same rationale. The current tencent
+		// implementation is the best realtime source
+		// today, but fallback ensures we don't lose
+		// tick data when tencent's endpoint hiccups.
 		return RunWithLogging(deps.DB, name,
-			QuoteSync(primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			QuoteSync(deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "index_list_sync":
+		// G15.1: tencent does not implement FetchIndexList
+		// — passing the primary (tencent) used to fail
+		// with "not implemented" before G15.1 and bypass
+		// the akshare fallback. Now goes tencent (NI) →
+		// akshare (ok) → tushare.
 		return RunWithLogging(deps.DB, name,
-			IndexListSync(primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			IndexListSync(deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "industry_sync":
+		// G15.1: tencent does not implement FetchIndustryList
+		// — same shape as index_list_sync.
 		return RunWithLogging(deps.DB, name,
-			IndustrySync(primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			IndustrySync(deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "financial_sync":
 		cfg := global.AH_CONFIG.FinancialSync
@@ -168,27 +191,22 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 			global.AH_LOG.Warn("top_list_sync: topListSvc nil, skipping registration")
 			return nil, false
 		}
-		if primary == nil {
-			// TopListSync needs a source; the dep mgr is set but
-			// its primary is missing. Surface as a warn rather
-			// than a silent skip.
-			global.AH_LOG.Warn("top_list_sync: source manager primary nil, skipping registration")
-			return nil, false
-		}
+		// G15.1: pass deps.Mgr (manager) so FetchTopList
+		// walks primary → fallback. tencent's FetchTopList
+		// returns ErrNotImplemented; without fallback the
+		// call would never reach the akshare 龙虎榜 adapter.
 		return RunWithLogging(deps.DB, name,
-			TopListSync(global.AH_TOP_LIST_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			TopListSync(global.AH_TOP_LIST_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	case "zt_pool_sync":
 		if global.AH_ZT_POOL_SVC == nil {
 			global.AH_LOG.Warn("zt_pool_sync: ztPoolSvc nil, skipping registration")
 			return nil, false
 		}
-		if primary == nil {
-			global.AH_LOG.Warn("zt_pool_sync: source manager primary nil, skipping registration")
-			return nil, false
-		}
+		// G15.1: same rationale as top_list_sync — pass
+		// deps.Mgr for 涨停板 fallback.
 		return RunWithLogging(deps.DB, name,
-			ZtPoolSync(global.AH_ZT_POOL_SVC, primary, deps.DB, global.AH_LOG), lock, lockTTL), true
+			ZtPoolSync(global.AH_ZT_POOL_SVC, deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
 	// ---- G18.3: 盘口 (market depth) + 大单 + 撤单代理 ----
 	// Two-tier polling:
