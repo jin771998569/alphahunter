@@ -9,6 +9,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"alphahunter/global"
 	"alphahunter/model"
 	"alphahunter/service"
 	"alphahunter/source/llm"
@@ -50,6 +51,13 @@ func newAIPickTestManager(t *testing.T, fixed string) *llm.Manager {
 }
 
 func TestAIPickSync_EmptyHotListSkips(t *testing.T) {
+	// G22.10.b: dev config.local.yaml ships 5 hot codes;
+	// nil them so the test's "empty watchlist" assertion
+	// actually sees an empty hot set.
+	saved := global.AH_CONFIG.Depth.HotCodes
+	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
+	global.AH_CONFIG.Depth.HotCodes = nil
+
 	db := aiPickSyncTestDB(t)
 	mgr := newAIPickTestManager(t, `{"action":"buy","confidence":0.5,"reason":"x"}`)
 	svc := service.NewAIPickService(db, mgr, zap.NewNop())
@@ -75,6 +83,12 @@ func TestAIPickSync_NilSvcErrors(t *testing.T) {
 }
 
 func TestAIPickSync_GeneratesForAllWatchlistCodes(t *testing.T) {
+	// G22.10.b: nil dev hot codes so the watchlist alone
+	// drives the 3-record count.
+	saved := global.AH_CONFIG.Depth.HotCodes
+	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
+	global.AH_CONFIG.Depth.HotCodes = nil
+
 	db := aiPickSyncTestDB(t)
 	mgr := newAIPickTestManager(t, `{"action":"buy","confidence":0.7,"reason":"强势"}`)
 	svc := service.NewAIPickService(db, mgr, zap.NewNop())

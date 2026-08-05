@@ -195,6 +195,14 @@ func TestDepthPollHot_SkipsErrNoData(t *testing.T) {
 }
 
 func TestDepthPollCold_SkipsHotCodes(t *testing.T) {
+	// G22.10.b: dev `config.local.yaml` ships 5 blue-chip hot
+	// codes; nil them for the duration of the test so the
+	// hot set is just the watchlist (600519.SH) and the cold
+	// tier's "exclude hot" logic is testable in isolation.
+	saved := global.AH_CONFIG.Depth.HotCodes
+	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
+	global.AH_CONFIG.Depth.HotCodes = nil
+
 	db := depthPollTestDB(t)
 	seedStock(t, db, "600519.SH")        // active, not on watchlist
 	seedStock(t, db, "000001.SZ")        // active, not on watchlist
@@ -246,6 +254,13 @@ func TestDepthPollCold_NoActiveCodesSkips(t *testing.T) {
 }
 
 func TestHotCodes_DistinctAcrossUsers(t *testing.T) {
+	// G22.10.b: same dev-config rationale as
+	// TestDepthPollCold_SkipsHotCodes — nil the global
+	// hot codes so the watchlist alone drives the union.
+	saved := global.AH_CONFIG.Depth.HotCodes
+	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
+	global.AH_CONFIG.Depth.HotCodes = nil
+
 	db := depthPollTestDB(t)
 	// Same code, two users → hot list should still be DISTINCT.
 	seedWatchlist(t, db, 1, "600519.SH")
