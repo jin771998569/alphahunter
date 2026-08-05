@@ -59,6 +59,7 @@ var knownJobNames = map[string]struct{}{
 	"depth_poll_cold":        {},
 	"large_order_poll_hot":   {},
 	"large_order_poll_cold":  {},
+	"pertick_poll":           {},
 	"pankou_housekeep":       {},
 	"ai_pick_sync":           {},
 	"news_sync":              {},
@@ -261,6 +262,24 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		}
 		return RunWithLogging(deps.DB, name,
 			LargeOrderPollCold(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG, timeouts, global.AH_CONFIG.PankouConfig.LargeOrderSource), lock, lockTTL), true
+
+	case "pertick_poll":
+		// G22.10.b: realtime per-tick poller. 3s tick,
+		// market-hours-only, hot codes only. Skips
+		// registration when LargeOrderService is nil (db
+		// unavailable) — same shape as the other
+		// large_order_* pollers.
+		if global.AH_LARGE_ORDER_SVC == nil {
+			global.AH_LOG.Warn("pertick_poll: largeOrderSvc nil, skipping registration")
+			return nil, false
+		}
+		// PerTickPollConfig: 0-or-explicit on every field
+		// (G22.8) — operator can override interval /
+		// timeouts via config.yaml later. For now the
+		// defaults (3s tick, 60s hot timeout, 5s request
+		// timeout) are hardcoded in pertick_poll.go.
+		return RunWithLogging(deps.DB, name,
+			PerTickPoll(global.AH_LARGE_ORDER_SVC, deps.Mgr, deps.DB, global.AH_LOG, PerTickPollConfig{}), lock, lockTTL), true
 
 	case "ai_pick_sync":
 		// Phase G19.3: post-close daily pick batch. Skips

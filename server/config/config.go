@@ -181,6 +181,18 @@ type Depth struct {
 //     not historical pattern mining, so >7d analysis is
 //     rarely useful). Set to 0 to disable per-fill pruning
 //     entirely (NOT recommended — table grows unbounded).
+//   - LargeOrderPerTickRetention: how long a per-tick
+//     large_order row (order_type="per_tick", G22.10)
+//     lives before being pruned. Default 1d.
+//     Per-tick is the highest-frequency path: hundreds of
+//     ticks/minute for hot codes (3s tick × ~100 cycles
+//     dedupe window). A 1d window keeps the table under
+//     100k rows for a typical 50-code hot set, which is
+//     the "realtime signal" sweet spot — longer retention
+//     is rarely useful because per-tick is detection, not
+//     pattern mining. Operators who want a 7d backfill
+//     set 168h; the 0-or-explicit rule applies (0 =
+//     skip the per-tick prune, NOT recommended).
 //
 // Override pattern: set in config.yaml's `pankou_retention:`
 // block; the cron reads via global.AH_CONFIG at registration
@@ -197,6 +209,7 @@ type PankouRetention struct {
 	CancelRetention            time.Duration `mapstructure:"cancel_retention"`
 	LargeOrderRetention        time.Duration `mapstructure:"large_order_retention"`
 	LargeOrderPerFillRetention time.Duration `mapstructure:"large_order_perfill_retention"`
+	LargeOrderPerTickRetention time.Duration `mapstructure:"large_order_pertick_retention"`
 }
 
 // PankouConfig block (G20.3 cleanup + G22.8). Configures
