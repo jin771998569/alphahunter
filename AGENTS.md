@@ -194,3 +194,76 @@ agent 做完一块 → 给 owner 一份结构化报告：
 ```
 
 owner 看完点头 → agent 走下一块。
+
+---
+
+## 7. 策略 spec 约定（docs/strategies/）
+
+策略规则落成机器可读 YAML，存到 `docs/strategies/`，作为后续回测引擎输入。
+**当前状态**：`DRAFT`，未回测、未实盘验证，不构成买卖建议。
+
+### 7.1 命名
+
+- 通用规则 base：`<market>-<period>-<style>-v<N>.yaml`
+  - 例：`a-share-midterm-trend-v1.yaml`
+- 板块 overlay：`<market>-<period>-<style>-<sector>-v<N>.yaml`
+  - 例：`a-share-midterm-trend-newenergy-v1.yaml`
+- 版本号跟随 spec 主体变更（同分支下的字段调整不升 v，加新章节或 breaking change 升 v）
+
+### 7.2 Overlay 合并语义
+
+overlay 文件用 `extends` 指向 base，按 base + overlay 模式合并：
+
+```yaml
+extends: a-share-midterm-trend-v1.yaml
+overrides:    # 标量字段直接覆盖；数组字段整体替换
+additions:    # 标量路径写入新字段；数组路径追加到原数组
+removals:     # 标量路径置 true 即从 base 删除
+```
+
+- 合并优先级：**overlay > base**
+- 路径语法：点号分隔（`stock_filter.liquidity.avg_amount_20d_min`）
+- 合并规则必须在 overlay 文件头 `merge_semantics` 字段写明，**回测引擎按这个实现**，不要各自解读
+
+### 7.3 章节最小集
+
+每个 spec 至少包含以下章节（缺失视为不完整）：
+
+| 章节 | 说明 |
+| --- | --- |
+| `meta` | 名称 / 版本 / 状态 / 作者 / 市场 / 周期 / 回撤约束 |
+| `*_filter` | 大盘过滤 + 个股过滤（流动性 + 基本面） |
+| `entry` | 趋势判定 + 触发 + 资金面确认 |
+| `position` | 单笔公式 + 加减仓 + 总仓位 + 分散度 |
+| `take_profit` | 分批 + 移动 + 结构止盈 |
+| `stop_loss` | 结构 + ATR + 时间三重止损 |
+| `risk_event` | 无条件次日清仓的硬触发清单 |
+| `monitoring` | 日终 / 周度 / 月度复盘规则 |
+| `capital_assumptions` + `execution` | 起点资金、税费、滑点、T+1 等 |
+| `red_lines` | 绝不（向下加仓、空头市开仓、…） |
+| `known_weaknesses` | 已知弱项（不免疫假突破、依赖大盘过滤…） |
+| `backtest_meta` | 所需数据 / benchmark / 指标 / 样本切分 |
+| `changelog` | 版本 + 日期 + 作者 + 变更摘要 |
+
+### 7.4 状态机
+
+`meta.status` 必须是以下之一，**状态升级走单独 commit 记录 changelog**：
+
+```
+draft → backtested → paper → live
+         ↑              ↓
+         └── 失败回退 ───┘
+```
+
+- `draft`：设计阶段，未跑数据
+- `backtested`：有样本内/外测试结果
+- `paper`：sim 跑过 ≥ 50 笔
+- `live`：实盘，跟踪 ≥ 3 个月
+
+### 7.5 agent 越界检查
+
+- **写新板块 overlay 前先看 v1 通用规则是否缺基础字段**（如果缺，先改 v1 再加 overlay；避免 overlay 自己造通用字段）
+- **spec 是配置不是代码** —— 计算/回测逻辑放 `server/`，spec 写规则和阈值
+- **改 spec 必走 worktree**（§1），merge 前 owner review
+- **不要主动 push origin**（§1）
+- **改 spec 时同步更新 `changelog` 和 `known_weaknesses`**——回测后发现的真实弱项要写进文件，不要只在聊天里讨论
