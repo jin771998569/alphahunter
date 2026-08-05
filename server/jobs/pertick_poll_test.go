@@ -27,6 +27,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"alphahunter/global"
 	"alphahunter/model"
 	"alphahunter/service"
 	"alphahunter/source"
@@ -169,7 +170,24 @@ func TestPerTickPoll_NilSourceErrors(t *testing.T) {
 
 // ---- Empty hot list ----
 
+// TestPerTickPoll_EmptyHotListSkips verifies the poller
+// returns (0, nil) when the watchlist + config hot-code
+// union is empty. Mirrors `TestLargeOrderPollHot_EmptyHotListSkips`
+// (G22.1.a) but for the per-tick path.
+//
+// G22.10.b note: we save + restore `global.AH_CONFIG.Depth.HotCodes`
+// around the test, same pattern as `TestHotCodes_ConfigDrivenFallback`
+// (G18.8). The dev environment's `config.local.yaml` ships with
+// 5 blue-chip hot codes (CMB / Wuliangye / Ping An / etc.) for
+// G18 dev verification; without the save+restore, those would
+// be visible to the per-tick poller and the "empty" assertion
+// would fail. Future G18.8 fix to isolate test config (e.g.
+// per-test viper.Reset()) would let us drop this dance.
 func TestPerTickPoll_EmptyHotListSkips(t *testing.T) {
+	saved := global.AH_CONFIG.Depth.HotCodes
+	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
+	global.AH_CONFIG.Depth.HotCodes = nil
+
 	db := perTickPollTestDB(t)
 	svc := service.NewLargeOrderService(db, zap.NewNop())
 	src := &fakePerTickSource{}
