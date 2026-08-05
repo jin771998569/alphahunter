@@ -10,7 +10,6 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
-	"alphahunter/global"
 	"alphahunter/model"
 	"alphahunter/service"
 	"alphahunter/source/news"
@@ -75,11 +74,7 @@ func TestNewsSync_NilAggregatorErrors(t *testing.T) {
 }
 
 func TestNewsSync_EmptyWatchlistSkips(t *testing.T) {
-	// G22.10.b: nil dev hot codes so the "empty watchlist"
-	// assertion actually sees an empty hot set.
-	saved := global.AH_CONFIG.Depth.HotCodes
-	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
-	global.AH_CONFIG.Depth.HotCodes = nil
+	withEmptyHotCodes(t)
 
 	db := newsSyncTestDB(t)
 	svc := service.NewNewsService(db, zap.NewNop())
@@ -119,11 +114,7 @@ func TestNewsSync_AggregatorZeroProvidersErrors(t *testing.T) {
 }
 
 func TestNewsSync_PersistsForAllWatchlistCodes(t *testing.T) {
-	// G22.10.b: nil dev hot codes so the 3-record watchlist
-	// count is the only thing being verified.
-	saved := global.AH_CONFIG.Depth.HotCodes
-	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
-	global.AH_CONFIG.Depth.HotCodes = nil
+	withEmptyHotCodes(t)
 
 	db := newsSyncTestDB(t)
 	// 3 watchlist codes, 2 articles each from one provider
@@ -197,12 +188,7 @@ func TestNewsSync_PersistsForAllWatchlistCodes(t *testing.T) {
 }
 
 func TestNewsSync_ContinuesOnSingleCodeProviderFailure(t *testing.T) {
-	// G22.10.b: nil dev hot codes so the 1 watchlist code
-	// is the only thing NewsSync fetches (5 config codes
-	// would otherwise turn this into a 6-record case).
-	saved := global.AH_CONFIG.Depth.HotCodes
-	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
-	global.AH_CONFIG.Depth.HotCodes = nil
+	withEmptyHotCodes(t)
 
 	// Build a provider that always errors, plus a working
 	// one. NewsSync should log+continue on the bad provider
@@ -229,12 +215,7 @@ func TestNewsSync_ContinuesOnSingleCodeProviderFailure(t *testing.T) {
 }
 
 func TestNewsSync_ReRunIsIdempotent(t *testing.T) {
-	// G22.10.b: nil dev hot codes so the 1 watchlist code
-	// is the only thing being deduped (5 config codes would
-	// otherwise turn this into a 6-row "idempotent" test).
-	saved := global.AH_CONFIG.Depth.HotCodes
-	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
-	global.AH_CONFIG.Depth.HotCodes = nil
+	withEmptyHotCodes(t)
 
 	// Running the job twice with the same provider data should
 	// not produce duplicates — the unique index dedups.

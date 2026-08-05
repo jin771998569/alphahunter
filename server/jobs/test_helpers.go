@@ -7,6 +7,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"alphahunter/global"
 	"alphahunter/model"
 )
 
@@ -71,3 +72,36 @@ func min(a, b int) int {
 // nopLog is a convenience constructor for tests that don't
 // care about log output.
 func nopLog() *zap.Logger { return zap.NewNop() }
+
+// withEmptyHotCodes saves + clears + restores
+// `global.AH_CONFIG.Depth.HotCodes` for the duration of the
+// test. Use in any test that asserts a specific hot-set
+// cardinality (e.g. "watchlist has 2 entries → hot list has
+// 2 entries") so the dev `config.local.yaml` blue-chip
+// hot codes don't leak in.
+//
+// Why this exists: the dev environment ships
+// `config.local.yaml` with 5 hot codes (CMB / Wuliangye /
+// Ping An / etc.) for G18 dev verification. Viper merges
+// config.local.yaml on top of config.yaml, so
+// `global.AH_CONFIG.Depth.HotCodes` is non-empty in the
+// main repo's test env. Tests that want to assert a
+// watchlist-only hot set need to clear the config-driven
+// codes first; the 3-line save+nil+cleanup dance is
+// repeated across 9 tests, so it's factored out here.
+//
+// Long-term fix: refactor test bootstrap to use a per-test
+// `viper.Reset()` + a default empty config (so the dev
+// hot codes never reach the global). Out of scope until
+// a proper G18.8 test-isolation cleanup lands.
+//
+// Tests that want to test specific config-driven hot
+// codes (e.g. `TestHotCodes_ConfigDrivenFallback` in
+// depth_poll_test.go) should NOT use this helper — they
+// need the full save + mutate + restore pattern.
+func withEmptyHotCodes(t *testing.T) {
+	t.Helper()
+	saved := global.AH_CONFIG.Depth.HotCodes
+	t.Cleanup(func() { global.AH_CONFIG.Depth.HotCodes = saved })
+	global.AH_CONFIG.Depth.HotCodes = nil
+}
