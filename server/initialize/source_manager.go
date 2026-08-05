@@ -31,6 +31,14 @@ import (
 //	mgr.FetchFinancialBalance(...)  → tencent + akshare return ErrNotImplemented
 //	                               → Manager falls back to tushare
 //
+// G22.11 refines the final "exhausted" error: a source that returned
+// ErrNotImplemented is treated as a capability skip (not a real
+// failure) and does NOT pollute the lastErr / lastSource. So when
+// akshare (the only real implementer of FetchPerFill) fails
+// transiently, the error points at akshare — not at the trailing
+// tushare stub. See server/source/manager.go:trySources doc comment
+// for the full three-state attempt outcome model.
+//
 // Returns a Manager; the result is also stashed in global.AH_SOURCE_MGR
 // for the /api/v1/system/scheduler endpoint to inspect. The same
 // call also builds the MarketService (Phase G4.2) — wired here

@@ -3141,3 +3141,49 @@ pankou_config:
 ```
 
 **参考**：alphahunter G22.10.a `server/source/akshare/pertick.go` `pertickMinAmount = "100000"` (10万) + doc "lower than per-fill (50万) because per-tick is 100x+ more frequent"；G22.1.a `server/source/akshare/perfill.go` `perfillMinAmount = "500000"` (50万)；G18.1 daily 用 eastmoney upstream label "主力/大单/中单/小单" 不直接走 amount threshold。
+
+## NotImplemented 在 fallback chain 是 capability 声明，不是 transient failure
+
+**陷阱**：当一个 `Source` op 只有部分 source 实现时（alphahunter G22.1 + G22.10 后 FetchPerFill / FetchPerTick 只 akshare 实现，tushare / tencent stub 返 `ErrNotImplemented`），Manager `trySources` 把 `ErrNotImplemented` 算 transient（`errors.go:90`）让 chain 跳到下一 source — **capability routing** 本身设计正确。但副作用是：最后的 `exhausted all sources, last err from <X>: not implemented` 错误信息**误导** — `<X>` 根本没尝试 serve 请求。
+
+**alphahunter G22.11 21:40 实际生产日志**（operator 当时疑惑为什么 cold poll 失败指向 tushare）：
+```
+large_order_poll_cold: perfill fetch failed
+  source op FetchPerFill exhausted all sources,
+  last err from tushare: source FetchPerFill: not implemented
+```
+真实失败是 akshare upstream `source http: source unavailable`（push2his.eastmoney.com IP 频控），不是 tushare stub。tushare 一直返 `ErrNotImplemented`，从来**没**尝试 serve。
+
+**G22.11 修法**：`trySources` 重构成三态 attempt outcome 模型 — 抽 `attemptSource[T any]()` helper，主循环 4 路径分支（success / capability-skip / permanent / transient），`capability-skip`（`ErrNotImplemented`）silent continue **不更新 lastErr / lastSource**。修复后 21:40 场景错误信息变成：
+```
+source op FetchPerFill exhausted all sources,
+last err from akshare: source FetchPerFill:source http: source unavailable
+```
+operator 一眼看出是 akshare upstream 失败。
+
+**关键点**：
+- **不动 `IsTransient(ErrNotImplemented) == true`** — G3.1 "另一 source 可能实现" 的设计是对的；G22.11 不重新分类，只在 chain 收尾时单独处理。改 `IsTransient` 会破 11 个依赖 capability routing 的 op（StockList / IndexList / IndustryList / 4 Financial* / TopList / ZtPool / Depth / LargeOrder / QuoteRealtime 全靠 stub-as-router 跳 source）
+- **"no source implements" 错误用 `%w` wrap `ErrNotImplemented`** — 跟 `source.Wrap` 风格一致，`errors.Is(err, ErrNotImplemented)` 仍能识别，job 层 `errors.Is(err, ErrNoData)` 之类的分支不会误判
+- **保留 `SourceFetchTotal{status=error_not_implemented}` metrics** — dashboard 仍能看到 capability matrix（3 source × 12 method = 36 series，远低于 G22.5.a 180 cap）
+- **NotImpl 仍走 `log.Debug`** — 配置可观测性，首次启动 service 时 operator 能看到 routing 决策；高频调用下 Debug 通常不输出
+- **Manager `exhausted` 不 log Warn** — 改前原行为，靠 `fmt.Errorf` 返 err 让 job 层 `zap.Error(err)` 接住，避免 5400 codes × 5min 双倍日志
+
+**何时用三态 attempt outcome 模型**（任何 Go 项目用 fallback chain 都适用）：
+- 多个 source 实现同一 op 的不同子集（capability matrix 非全 1）
+- 想区分"真失败"（upstream 出问题）vs "声明不支持"（capability skip）
+- 错误信息要帮 operator 排障（不能误导成"最后那个 source 挂了"）
+
+**何时仍把 NotImpl 算 transient**（alphahunter 旧 G3.1 行为仍适用）：
+- 不知道哪个 source 实现什么 op（冷启动 probe 不可行）
+- capability skip 跟 transient fail 区分不重要（错误信息接受误导）
+- 想简单一行 `IsTransient` 检查而不是 trySources 显式分支
+
+**反例**：
+```go
+// ❌ 把 NotImpl 算 transient，让 lastErr 被 trailing stub 覆盖
+if !IsTransient(err) { return zero, err }  // IsTransient(ErrNotImpl) == true
+lastErr = err
+// 后果: "exhausted last from tushare: not implemented" 误导 operator
+```
+
+**参考**：alphahunter G22.11.a `server/source/manager.go:trySources` 三态 attempt outcome 模型 + `attemptSource[T any]()` helper + 4 个 test case（`TestManager_CapabilitySkipDoesNotPolluteLastErr` / `TestManager_AllCapabilitySkippedReturnsNoImplError` / `TestManager_PerFillColdPollExhaustedPointsAtRealFailure` / `TestManager_NotImplementedLogsDebugNotWarn`）；G22.5.a `core/metrics/source.go` 5 status label + 12 method bounded cardinality 不变。
