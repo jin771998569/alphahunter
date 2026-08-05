@@ -1,0 +1,156 @@
+# A 股中线趋势策略 — 新能源板块 Overlay v1
+# 继承自：a-share-midterm-trend-v1.yaml
+# 作者：金亚峰 <jinyafeng@zhoupdata.com>
+# 状态：DRAFT（未回测 / 未实盘验证）
+# 警告：策略框架，不构成买卖建议
+
+extends: a-share-midterm-trend-v1.yaml
+overlay_version: "1.0.0"
+overlay_status: draft
+created: 2026-08-05
+author: 金亚峰 <jinyafeng@zhoupdata.com>
+
+# ─────────────────────────────────────────────────────────────
+# 合并语义（回测引擎实现参考）
+# ─────────────────────────────────────────────────────────────
+merge_semantics:
+  overrides:
+    rule: "标量字段直接覆盖；数组字段整体替换"
+    path_syntax: "dot.notation"
+  additions:
+    rule: "标量路径写入新字段；数组路径追加到原数组"
+  removals:
+    rule: "标量路径置 null 即从 base 删除"
+  precedence: "overlay > base"
+
+# ─────────────────────────────────────────────────────────────
+# 板块元信息
+# ─────────────────────────────────────────────────────────────
+meta_additions:
+  sector: "newenergy"
+  subsectors: ["photovoltaic", "lithium_battery", "ev"]
+  subsector_label_zh:
+    photovoltaic: "光伏"
+    lithium_battery: "锂电"
+    ev: "新能源车"
+  characteristics:
+    - "强周期 + 产能过剩（2023-2024 价格战）"
+    - "政策密集（双碳 / 欧盟反补贴 / 美国 IRA）"
+    - "PE 在利润底部失真（多用 PB/PS）"
+    - "细分赛道差异大（光伏卷、锂电分化、车出海）"
+    - "波动率高于大盘 1.5-2x（ATR% 4-6%）"
+
+# ─────────────────────────────────────────────────────────────
+# 1. 标量覆盖（v1 原值 → 新能源调整）
+# ─────────────────────────────────────────────────────────────
+overrides:
+  # 流动性（板块内中盘股多，门槛下调）
+  stock_filter.liquidity.avg_amount_20d_min: 3.0e8
+  stock_filter.liquidity.free_float_mv_min: 3.0e9
+
+  # 财务（新能源负债率普遍偏高，适当放宽）
+  stock_filter.fundamental.debt_to_asset_max: 0.65
+
+  # ATR 止损（板块波动高，2 倍容易被洗）
+  stop_loss.atr.k: 2.5
+
+  # 跟踪止盈（主升浪长，2 倍太紧）
+  take_profit.trailing_stop.k: 3.0
+
+  # 时间止损（一轮周期 1-2 年，20 天太短）
+  monitoring.time.rule: "held >= 30 trading days AND max_floating_pnl < +5%"
+
+  # 板块内细分分散度
+  position.diversification.sub_sector_max_per_pct: 0.20
+
+# ─────────────────────────────────────────────────────────────
+# 2. 字段新增 / 数组追加
+# ─────────────────────────────────────────────────────────────
+additions:
+  # 估值水位改用 PB/PS 替代 PE（v1 的 pe_ttm_percentile_max_5y 在新能源场景失真）
+  stock_filter.fundamental.pb_percentile_max_5y: 0.95
+  stock_filter.fundamental.ps_ttm_percentile_max_5y: 0.90
+
+  # 财务过滤：抗卷能力
+  stock_filter.fundamental.gross_margin_stability_stddev_max: 0.03   # 4 季度毛利率标准差
+  stock_filter.fundamental.quarterly_revenue_growth_min: -0.10       # 允许负增长，不能断崖
+
+  # 行业专属基本面（4 选 2 优先入）
+  stock_filter.fundamental.industry_specific:
+    is_sub_sector_top3_by_mv: true          # 细分龙头
+    overseas_revenue_pct_min: 0.20          # 出海占比 20%+
+    capacity_utilization_min: 0.70          # 产能利用率 70%+
+    rd_to_revenue_min: 0.03                 # 研发占营收 3%+
+    min_score: 2                            # 满足 ≥ 2 项加分
+
+  # 板块级风险事件（追加 5 条）
+  risk_event.triggers:
+    - "欧盟对中国新能源产品反补贴税公告"
+    - "美国 IRA 法案限制升级"
+    - "国内监管层就产能过剩表态（点名/限产）"
+    - "上游原材料（硅料/碳酸锂）月度均价同比跌幅 > 30%"
+    - "龙头单季毛利率下跌 > 5pp（价格战信号）"
+
+  # 入场触发新增"板块同步"条件（防龙头独舞）
+  entry.trigger.options.pullback_after_breakout:
+    extra_condition: "申万二级行业指数同期站上 MA20(daily)"
+
+# ─────────────────────────────────────────────────────────────
+# 3. 字段删除（v1 通用规则在新能源场景失真）
+# ─────────────────────────────────────────────────────────────
+removals:
+  stock_filter.fundamental.pe_ttm_percentile_max_5y: true
+
+# ─────────────────────────────────────────────────────────────
+# 4. 回测元数据覆盖
+# ─────────────────────────────────────────────────────────────
+backtest_meta_overlay:
+  data_warmup_days: 180                    # 新能源周期长，warmup 拉长
+  sample_split:
+    train_window: ["2018-01-01", "2022-12-31"]
+    val_window:   ["2023-01-01", "2024-12-31"]
+    test_window:  ["2025-01-01", "2026-06-30"]
+  notes:
+    - "2014-2017 为补贴红利期，估值结构与 2018+ 不同，不纳入 train"
+    - "2023-2024 是产能过剩 + 价格战样本，对策略鲁棒性最关键"
+    - "test 窗口尽量含一轮完整上下行（如 2024Q1-Q3 见底 → 2025 反弹）"
+  sub_sector_groups:
+    photovoltaic:
+      - "硅料"
+      - "硅片"
+      - "电池片"
+      - "组件"
+      - "逆变器"
+      - "辅材"
+    lithium_battery:
+      - "上游（锂/钴/镍）"
+      - "正极"
+      - "负极"
+      - "电解液"
+      - "隔膜"
+      - "电池"
+    ev:
+      - "自主品牌"
+      - "新势力"
+      - "华为系"
+      - "小米系"
+      - "Tier-1 供应商"
+
+# ─────────────────────────────────────────────────────────────
+# 5. 已知弱项（板块专属）
+# ─────────────────────────────────────────────────────────────
+known_weaknesses_newenergy:
+  - "利润底部 PE 失真，PB/PS 分位也可能在 0 分位（被错杀或真崩）"
+  - "上游价格周期比股价领先 3-6 个月，单靠财报数据滞后"
+  - "政策窗口密集（每年 3-4 次重大政策），单凭公告日做止损可能反应过慢"
+  - "细分龙头切换快（HJT 替代 PERC、固态电池替代液态），固定 top3 名单会过期"
+  - "2024 年起的'去库存 + 价格战'样本可能让 train 集偏悲观，val/test 表现可能更好"
+
+# ─────────────────────────────────────────────────────────────
+# 6. 变更日志
+# ─────────────────────────────────────────────────────────────
+changelog:
+  - version: "1.0.0"
+    date: 2026-08-05
+    author: 金亚峰
+    changes: "新能源板块 overlay 初版。基于 v1 通用规则 + 13 条板块级调参。"
