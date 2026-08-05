@@ -2988,3 +2988,156 @@ type LargeOrderPerFill struct {...}  // 复制 5 个字段
 
 **参考**：alphahunter G22.1.d 共享 `large_order` 表 + `order_type` discriminator；`server/jobs/pankou_housekeep.go` cron 调 2 个 method 走 2 条 WHERE filter；G22.1.b writer (`source/akshare/perfill.go:274`) 写 `"1min_kline"` 跟 model 常量 `LargeOrderOrderTypePerFill` 一致。
 
+
+## Eastmoney 公开端点：market-hours-only 跟全天端点的 retention 策略差很多
+
+**陷阱**：选 eastmoney 公开端点（push2 / push2his）拉大单流时，**market hours 边界决定数据 coverage 跟 retention 策略**：
+
+| 端点 | URL | 频率 | market hours | retention 默认 |
+| --- | --- | --- | --- | --- |
+| `fflow/daykline/get` | push2his | daily (4 rows/code/day) | **全天稳** | 30d |
+| `kline/get klt=1` | push2his | 1-min kline (240 rows/code/day) | **全天稳** | 7d |
+| `details/get?pos=-N,-1` | push2 (realtime) | per-tick (几百/min/code) | **⚠️ 09:30-11:30 + 13:00-15:00** | 1d |
+
+**alphahunter G22.10 选 per-tick 端点**（`details/get`）是因为 f55 字段给真实 buy/sell（vs G22.1 close>open 启发式）。但 market hours only 意味着：
+- 盘后 cron tick 永远 `details = ""` → 永远返 `ErrNoData`（不是 `ErrInvalidResponse`）
+- per-tick 写入频率跟 market hours 强耦合 — 09:30 开盘 burst，11:30-13:00 静默，15:00 收盘后 0
+- alert "stale per-tick" 必须 mask 11:30-13:00 跟 15:00-09:30（午休 + 盘后），不然 false positive 一堆
+
+**alphahunter G22.10.b 应对**：
+1. poller 入口加 `InAshareTradingHours` gate（复用 `jobs/quote_push.go:InAshareTradingHours`），盘后整 tick skip 节省 HTTP + log spam
+2. `ErrNoData` 走 silent skip（per-code log level 静默，不 warn）
+3. retention 1d 是合理默认 — per-tick 是 realtime signal 不是 backfill；operator 想"7d per-tick backfill"就显式设 `large_order_pertick_retention: 168h`
+4. **`PerFillStalled` alert**（G22.5.a 加的）需要 trading hours mask，否则午休/盘后 false positive
+
+**何时用 market-hours-only 端点**：
+- 真实逐笔 direction（buy/sell）必需 — push2 details/get f55 是唯一公开源
+- 微观结构分析（order book imbalance / order flow toxicity）
+- 实时 signal 检测（盘后 0 数据是 expected 不是 "stalled"）
+
+**何时用全天端点（1-min kline / daily）**：
+- 历史 backfill 必须（per-tick 没历史，realtime only）
+- cron 跨时段不间断跑（凌晨 cron tick 也要有数据）
+- retention 拉长（per-fill 7d 包含盘后分钟 bar，per-tick 1d 仅盘内）
+
+**反例**：
+```go
+// ❌ 拿 push2 details/get 跑 backfill 7 天前数据
+rows, _ := src.FetchPerTick(ctx, tsCode, now.AddDate(0, 0, -7))
+// 永远 0 rows — details/get 屏蔽历史 query，公开端点只 publish 当天
+// (push2his details/get?date= 公开端点屏蔽，永远返空 "full":1 但 details=[])
+```
+
+**参考**：alphahunter G22.10 PHASES §"G22.10 — realtime per-tick source" + G22.1 PHASES（选 1-min kline 而非 per-tick 的 rationale "market hours only"）+ G22.5.a `PerFillStalled` alert trading hours mask 限制。
+
+## 共享表第 3 路径：discriminator column 模式从 N=2 扩到 N=3+ 仍 0 schema 改动
+
+**陷阱**：G22.1.d 加了 daily + per-fill 双路径（`order_type` 2 value），G22.10.b 加 per-tick 第 3 路径 — 容易想"现在表更复杂了，是不是该分表了"。**仍然不需要**：
+- `large_order` 表 + 3 discriminator value（`主力/大单/中单/小单/unknown` + `1min_kline` + `per_tick`）
+- composite key `(ts_code, trade_time, tier)` 仍 work（per-tick HH:MM:SS 跟 per-fill HH:MM:00 几乎不撞 + tier 区分）
+- retention 3 path cron 走 3 个 service method + 3 个 const filter
+
+**alphahunter G22.10.b 扩展**：
+```go
+// G22.1.d: 2 path (daily + per-fill)
+DeleteOlderThan(ctx, cutoff)         // filter: order_type != "1min_kline"
+DeletePerFillOlderThan(ctx, cutoff)  // filter: order_type = "1min_kline"
+
+// G22.10.b: 3 path (daily + per-fill + per-tick) — 0 schema 改动
+DeleteOlderThan(ctx, cutoff)              // filter: order_type != "1min_kline" AND order_type != "per_tick"
+DeletePerFillOlderThan(ctx, cutoff)       // filter: order_type = "1min_kline"
+DeletePerTickOlderThan(ctx, cutoff)       // filter: order_type = "per_tick"
+// ^ DeleteOlderThan 的 exclude list 从 [per-fill] → [per-fill, per-tick]
+// ^ 3 method 各自独立 zero-guard + log message
+```
+
+**关键点**：
+- **N=3 时 DeleteOlderThan exclude list 用 AND 链而不是嵌套 if** — `order_type != X AND order_type != Y` 走单 SQL query，比 service 层 `if path=="per-fill" {} else if path=="per-tick" {}` 快 10x（少 2 次 round-trip）
+- **加 N+1 path 仍 0 schema 改动** — 只要新 discriminator value + 新 service method + 新 cron 调用，跟 G22.1.d 模式直接复制
+- **3 method 名字包含 retention path** — `DeletePerFillOlderThan` / `DeletePerTickOlderThan` 看着就知道是哪个 path，typo guard 跟 G22.1.d 一致
+- **discriminator 跟随 composite key 进 unique index** — `(ts_code, trade_time, tier)` 已经够区分 3 path（trade_time 颗粒度不同 daily/per-fill/per-tick 几乎不撞 + tier 区分 amount 量级），**不**需要 `(ts_code, trade_time, tier, order_type)` 4 元 key
+
+**何时改 composite key 加 `order_type`**（alphahunter G22.10 **不**做）：
+- 撞 tier 边缘 case 频次 > 0.1% （alphahunter G22.10 估算 ~0.4%）
+- 想完全消除 ON CONFLICT 覆盖风险
+- 接受 breaking change：G18.1 historical rows 跟 G22.1 / G22.10 新 rows 不再共享 unique index，要重新建表 + backfill
+
+**何时 N=4+ 考虑分表**：
+- 4+ path 各自 retention 策略差异大（不是单纯 filter 不同）
+- 4+ path 各自 query pattern 完全不同（永不 union）
+- 表行数差异 > 100x（1 path 10M vs 另一 path 1B）
+
+**反例**：
+```go
+// ❌ 嵌套 if 处理多 path
+func (s *LargeOrderService) DeleteOlderThan(ctx, cutoff, path string) {
+    switch path {
+    case "perfill":
+        res := s.db.Where("order_type = ?", "1min_kline").Delete(...)
+    case "pertick":
+        res := s.db.Where("order_type = ?", "per_tick").Delete(...)
+    default:
+        res := s.db.Where("order_type NOT IN (?, ?)", "1min_kline", "per_tick").Delete(...)
+    }
+}
+// 3 method × 1 SQL call 跟 1 method × 1 SQL call 性能差 ~3x
+// service 内部 if-else 嵌套让 operator 改 retention 时多一层 trace
+```
+
+**参考**：alphahunter G22.10.b `server/service/large_order_service.go` `DeleteOlderThan` + `DeletePerFillOlderThan` + `DeletePerTickOlderThan` 3 method + `DeleteOlderThan` exclude list `[per-fill, per-tick]`；G22.1.d `pankou_housekeep.go` cron 5-path（depth + daily + per-fill + per-tick + cancel）模式直接扩展；G22.1.d GOTCHAS "共享表按 discriminator column 切多 retention 路径：0 schema 改动" 是 N=2 版本，本 entry 是 N=3 扩展。
+
+## per-tick 频率-阈值 trade-off：高频数据源门槛按频率倒数缩
+
+**陷阱**：per-tick 跟 per-fill / daily 同样用 50 万 / 100 万门槛会导致 per-tick 写入几乎为 0（高频但每笔小），或 per-fill 写入太多（低频但每笔聚合）。**门槛应该跟数据源频率成反比**：
+- daily (4 rows/code/day) → 100 万 (大资金 / 主力)
+- per-fill (240 rows/code/day) → 50 万 (中资金 / 大单)
+- per-tick (几百 rows/code/min) → 10 万 (显著活跃 / 频繁交易)
+
+**alphahunter G22.10.a 选 10 万**：
+- liquid A-share code (e.g. 600519.SH) 每天 ~100 trades >= 10万，足够看"频繁交易"信号
+- 1 万门槛会让 liquid code 写几千 rows/day 进 `large_order` 表，30d 30M rows 单 code 直接炸
+- 50 万门槛（per-fill 同）会让 per-tick 几乎 0 写入（per-tick 单笔平均 30-50 万，50 万门槛会过滤 80%）
+
+**alphahunter G22.10 频率-阈值表**：
+
+| 路径 | 频率 | 门槛 | 写入 rows/code/day | 1d retention rows | 30d retention rows |
+| --- | --- | --- | --- | --- | --- |
+| daily | 4/day | 100 万 | 4 | 4 | 120 |
+| per-fill | 240/day | 50 万 | 50-100 | 50-100 | 7d=350-700（避免 30d 5k+） |
+| per-tick | 几百/min | 10 万 | 50-200 | 50-200 | 1d=50-200（避免 30d 1.5k-6k） |
+
+**经验公式**（粗估）：
+```
+threshold ≈ baseline_threshold × (per_fill_freq / per_tick_freq)
+         ≈ 50万 × (240/day ÷ 100/min)
+         ≈ 50万 × 0.04
+         ≈ 2万
+```
+alphahunter G22.10 选 10 万（比经验值高 5x 留 buffer） — 1万会噪声太多，10万仍能抓主要 signal。
+
+**关键点**：
+- **门槛跟频率倒数缩** — 频率高 100x → 门槛缩 5-10x（不是 100x，因为高频有冗余 — 同一笔交易会被 5+ 个 1-min bar 反映，但 per-tick 是 1 row 1 trade 不冗余）
+- **per-tick 是单笔不是聚合** — per-fill 是 1-min bar amount (聚合 60+ tick)，per-tick 是单 trade amount；同样门槛 per-tick 写会少 60x
+- **retention 长度跟写入频率成反比** — 频率高 100x → retention 缩 7-30x（30d → 1d，7d → 7d 不动）
+
+**何时用 per-tick 高频路径**（alphahunter G22.10 适用场景）：
+- 实时 microstructure 分析（order flow / order book imbalance / 主力追踪）
+- 短线进出信号（< 5min 决策窗口）
+- 大单跟随（看到 50万+ 大单立即 follow）
+
+**何时 per-fill 就够**（不用上 per-tick）：
+- 5min - 60min 决策窗口（per-fill 1-min bar 颗粒度够）
+- 日内 pattern 识别（"11:00 拉 / 14:00 砸"pattern）
+- 历史 backfill（per-tick 没历史，只能"看当天"）
+
+**反例**：
+```yaml
+# ❌ per-tick 跟 per-fill 同门槛
+pankou_config:
+  per_fill_min_amount: "500000"   # 50万
+  per_tick_min_amount: "500000"   # 50万 (应该 10万)
+# 后果: per-tick 写入 0 rows (高频但每笔 < 50万)
+# 实际: 600519.SH 单 trade 平均 30-50万, 50万门槛过滤 60-80% trades
+```
+
+**参考**：alphahunter G22.10.a `server/source/akshare/pertick.go` `pertickMinAmount = "100000"` (10万) + doc "lower than per-fill (50万) because per-tick is 100x+ more frequent"；G22.1.a `server/source/akshare/perfill.go` `perfillMinAmount = "500000"` (50万)；G18.1 daily 用 eastmoney upstream label "主力/大单/中单/小单" 不直接走 amount threshold。
