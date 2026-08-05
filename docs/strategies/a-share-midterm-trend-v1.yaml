@@ -1,0 +1,280 @@
+# A 股中线趋势策略 v1
+# 设计文档：聊天的 markdown 版本（docs/strategies/ 是机器可读规则版）
+# 作者：金亚峰 <jinyafeng@zhoupdata.com>
+# 状态：DRAFT（未回测 / 未实盘验证）
+# 警告：策略框架，不构成买卖建议
+
+meta:
+  name: a-share-midterm-trend
+  version: "1.0.0"
+  status: draft
+  author: 金亚峰 <jinyafeng@zhoupdata.com>
+  created: 2026-08-05
+  market: A 股（沪深主板 / 创业板 / 科创板 / 北交所）
+  holding_period: midterm         # 短线 / 中线 / 长线
+  typical_holding_days: [10, 60]  # 经验范围
+  target_max_drawdown: 0.10       # 账户层面 10% 回撤约束
+  single_trade_risk_budget: 0.015 # 1.5% / 笔
+
+# ─────────────────────────────────────────────────────────────
+# 1. 大盘过滤：择时
+# ─────────────────────────────────────────────────────────────
+market_filter:
+  index_universe: ["000300.SH", "000905.SH"]   # 沪深 300 + 中证 500
+  index_trend:
+    rule: "weekly_close > MA20(weekly)"
+    fallback: "no_new_positions"               # 不通过 → 不开新仓
+  index_momentum:
+    rule: "pct_change_20d > 0"
+    fallback: "no_new_positions"
+  index_volatility:
+    rule: "ATR(20, daily) / close < 0.06"
+    on_breach: "halve_total_position"           # 高波动 → 总仓位减半
+  risk_event_window:
+    block_new_positions_days_before: 3
+    events:
+      - "重大监管 / 政策事件"
+      - "海外流动性事件（FOMC / 央行决议）"
+      - "汇率 / 国债收益率异动"
+
+# ─────────────────────────────────────────────────────────────
+# 2. 个股过滤：流动性 + 基本面
+# ─────────────────────────────────────────────────────────────
+stock_filter:
+  liquidity:
+    avg_amount_20d_min: 5.0e8        # 5 亿元
+    free_float_mv_min: 5.0e9         # 50 亿元
+    turnover_20d_range: [0.01, 0.15] # 1% ~ 15%
+  tags_excluded: ["ST", "*ST", "退市整理", "新股(<60 交易日)"]
+  fundamental:
+    profit_ttm_positive_4q: true
+    ocf_to_net_profit_min: 0.5
+    debt_to_asset_max: 0.70          # 地产/基建类 0.80
+    goodwill_to_equity_max: 0.30
+    pe_ttm_percentile_max_5y: 0.90   # 不在近 5 年前 10%
+    industry_rank_top_in_sw2: 10     # 申万二级 top 10
+
+# ─────────────────────────────────────────────────────────────
+# 3. 入场规则
+# ─────────────────────────────────────────────────────────────
+entry:
+  trend_daily_required:
+    - "close > MA20(daily) > MA60(daily)"
+    - "MA20(daily) > MA20(daily, 20d ago)"     # 短期均线上行
+    - "close > (high_60d * 0.5)"               # 不在深度下跌
+  trend_weekly_required:
+    - "weekly_close > MA10(weekly)"            # 周线再确认
+  trend_optional_score:
+    items:
+      macd_golden_cross: 1
+      rsi14_in_50_70: 1
+      sector_weekly_bullish: 1
+    min_score: 1                                # ≥ 1 优先入
+  trigger:
+    type: "pullback_after_breakout | trend_pullback"
+    options:
+      pullback_after_breakout:
+        - "high_20d breakout by > 1%"
+        - "pullback to MA10(daily) or breakout_level ± 1.5%"
+        - "close back above MA10(daily)"
+        - "volume >= 1.2 * MA20(volume)"
+      trend_pullback:
+        - "pullback to MA20(daily) without breaking"
+        - "close > MA20(daily)"
+        - "MACD histogram contracting or turning red"
+        - "volume >= 0.8 * MA20(volume)"
+  capital_flow_required_count: 2                 # 至少满足 2 项
+  capital_flow_signals:
+    - "北向资金当日净买入 > 0"
+    - "主力资金净流入 > 流通市值 * 0.001"
+    - "大单/特大单成交占比 > 中单 + 小单"
+    - "龙虎榜机构席位净买入（若上榜）"
+  time_window:
+    no_new_positions:
+      - "09:15-09:30"                            # 集合竞价
+      - "13:00-13:30"                            # 午盘开
+      - "14:30-15:00"                            # 尾盘
+    no_new_positions_before_earnings_days: 5
+
+# ─────────────────────────────────────────────────────────────
+# 4. 仓位管理
+# ─────────────────────────────────────────────────────────────
+position:
+  single_trade:
+    formula: "shares = risk_budget_amt / (entry - stop) * 1"
+    risk_per_trade_pct: 0.015                   # 1.5% 账户净值
+    initial_probe_pct: 0.50                     # 试仓 50% 计划仓
+  scaling_in:
+    - when: "floating_pnl >= +5% AND price not below MA20(上移)"
+      add_pct: 0.25
+    - when: "floating_pnl >= +10% AND trend still bullish"
+      add_pct: 0.25
+  scaling_out_on_profit_drawdown:
+    trigger: "drawdown_from_high >= 50% of max_profit"
+    action: "reduce 1/3"
+  rule: "no_averaging_down"                     # 绝不向下加仓
+  total_position:
+    bull_low_vol:  0.80
+    bull_high_vol: 0.50
+    range_bound:   [0.30, 0.40]
+    bear:          [0.00, 0.20]
+  diversification:
+    max_concurrent_holdings: 5
+    max_holdings: 3
+    max_single_position_pct: 0.30
+    max_industry_sw1_pct: 0.50
+    max_industry_sw2_pct: 0.30
+
+# ─────────────────────────────────────────────────────────────
+# 5. 止盈
+# ─────────────────────────────────────────────────────────────
+take_profit:
+  batched:
+    - at_pnl: +0.10
+      sell_pct: 0.25
+    - at_pnl: +0.20
+      sell_pct: 0.25
+    - at_pnl: +0.35
+      sell_pct: 0.25
+    # 剩余 0.25 留给 trailing_stop
+  trailing_stop:
+    type: "high_close * (1 - k * ATR20%)"
+    k: 2.0
+    trigger: "close below trailing line"
+    next_day_action: "open: flatten remaining"
+  structural:
+    - "daily close < MA20(daily) → next day open sell 1/3"
+    - "daily close < MA60(daily) → next day open flatten"
+    - "weekly close < MA10(weekly) → flatten all"
+
+# ─────────────────────────────────────────────────────────────
+# 6. 止损（三选一，最先触发执行）
+# ─────────────────────────────────────────────────────────────
+stop_loss:
+  priority: "structural > ATR > time"
+  structural:
+    rule: "daily close < low_10d * 0.99"
+    action: "next day open: flatten"
+  atr:
+    formula: "stop = entry - 2 * ATR(20, daily)"
+    action: "daily close < stop → next day open: flatten"
+  time:
+    rule: "held >= 20 trading days AND max_floating_pnl < +3%"
+    action: "next day open: flatten (策略没奏效，不耗)"
+
+# ─────────────────────────────────────────────────────────────
+# 7. 风险事件（无条件次日开盘清）
+# ─────────────────────────────────────────────────────────────
+risk_event:
+  action: "next_day_open_flatten"
+  triggers:
+    - "公司被立案调查 / 重大诉讼"
+    - "业绩下修 >= 30%"
+    - "商誉大额减值公告"
+    - "大股东减持 > 3%"
+    - "行业重大政策利空"
+    - "标的被调出重要指数"
+    - "5 日均成交额 < 入场时 50%"
+
+# ─────────────────────────────────────────────────────────────
+# 8. 监控与再平衡
+# ─────────────────────────────────────────────────────────────
+monitoring:
+  daily:
+    - "扫描每只持仓的加/减/止损/止盈触发"
+    - "检查大盘 trend/momentum/volatility 状态切换"
+    - "扫描 risk_event 公告"
+    - "记录操作理由"
+  weekly:
+    metrics:
+      - "rolling 20w max drawdown"
+      - "rolling 20w win rate"
+      - "rolling 20w profit factor"
+    pause_rules:
+      - "rolling 20w max drawdown > 0.12 → 总仓位减半"
+      - "rolling 20w win_rate < 0.35 AND profit_factor < 1.5 → 暂停 2 周"
+  monthly:
+    - "重新跑 stock_filter（基本面包袱）"
+    - "参数调整前需要样本量 > 100 笔"
+    - "所有调整记录在 changelog"
+
+# ─────────────────────────────────────────────────────────────
+# 9. 资金与执行假设
+# ─────────────────────────────────────────────────────────────
+capital_assumptions:
+  initial_capital: 1000000                # 回测起点 100 万
+  lot_size: 100                            # A 股整手
+  min_trade_amount: 10000                  # 单笔最小 1 万
+  small_cap_fallback_to_odd_lot: true      # 小资金允许碎股
+execution:
+  commission_rate: 0.00025                 # 双向 0.025%
+  commission_min: 5.0                      # 最低 5 元
+  stamp_tax_sell_only: 0.0005              # 印花税卖出 0.05%
+  transfer_fee: 0.00001                    # 过户费 0.001%（沪深有差异，按需校准）
+  slippage_default_bps: 5                  # 默认 5 bps
+  slippage_volume_share_cap: 0.005         # 成交量占比上限 0.5%（防一根 K 滑 20%）
+  t_plus_1: true                           # 关键：A 股 T+1
+  avoid_market_open_minutes: [0, 15]        # 09:30-09:45
+  avoid_lunch_open_minutes: [120, 150]     # 13:00-13:30
+  avoid_close_minutes: [210, 240]          # 14:30-15:00
+
+# ─────────────────────────────────────────────────────────────
+# 10. 红线（绝不）
+# ─────────────────────────────────────────────────────────────
+red_lines:
+  - "绝不向下加仓"
+  - "绝不在空头市场开新仓（仅在已有底仓上做 T）"
+  - "绝不违反 6.1 结构止损（哪怕消息面'看起来没事'）"
+  - "绝不在重大事件窗口前 3 日开新仓"
+  - "绝不持有超过 max_concurrent_holdings"
+  - "绝不让单笔亏损 > 1.5% 账户净值"
+
+# ─────────────────────────────────────────────────────────────
+# 11. 边界 / 已知风险
+# ─────────────────────────────────────────────────────────────
+known_weaknesses:
+  - "A 股单边急跌（如雪球敲入）时结构止损救不了，需要大盘过滤+总仓位控制"
+  - "T+1 让盘中触发止损当日卖不出，要次日开盘走"
+  - "印花税+佣金+滑点 单边 ~0.1-0.15%，年化换手 4-6x 约 1-2% 成本"
+  - "中线策略信号频率不高，盘感会下降，建议用 paper trading 保持手感"
+  - "策略对'假突破'不免疫，资金面过滤只是降低概率不是消除"
+  - "中线策略在震荡市表现会显著差于趋势市，需配合大盘过滤"
+
+# ─────────────────────────────────────────────────────────────
+# 12. 回测引擎需要的元数据
+# ─────────────────────────────────────────────────────────────
+backtest_meta:
+  required_data:
+    - "日 K + 周 K（开高低收 + 成交量 + 成交额）"
+    - "复权方式：前复权"
+    - "指数行情（沪深 300 / 中证 500 / 中证 800）"
+    - "北向资金（按股）"
+    - "Level-2 主力资金 / 大单成交"
+    - "龙虎榜（按日）"
+    - "基本面：利润表/资产负债表/现金流/PE-TTM/商誉/行业归属"
+    - "公告：业绩预告/调整/重大事项"
+    - "分红送转（处理除权除息）"
+  benchmark: "000300.SH"
+  metrics_required:
+    - "annual_return"
+    - "sharpe"
+    - "calmar"
+    - "max_drawdown"
+    - "win_rate"
+    - "profit_factor"
+    - "avg_holding_days"
+    - "trade_count"
+  data_warmup_days: 120                    # 留够 120 天计算 MA/ATR/RSI
+  sample_split:
+    train_window: ["2018-01-01", "2022-12-31"]
+    val_window:   ["2023-01-01", "2024-12-31"]
+    test_window:  ["2025-01-01", "2026-06-30"]
+
+# ─────────────────────────────────────────────────────────────
+# 13. 变更日志
+# ─────────────────────────────────────────────────────────────
+changelog:
+  - version: "1.0.0"
+    date: 2026-08-05
+    author: 金亚峰
+    changes: "初版。从聊天讨论落成的结构化规则。未回测、未实盘。"
