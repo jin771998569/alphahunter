@@ -112,12 +112,9 @@ func (m *Manager) HealthReport(ctx context.Context) HealthReport {
 
 // ---- fallback helper ----
 
-// trySources runs op on primary, then fallbacks in order.
-//
-// Returns:
-//   - first successful result, OR
-//   - first non-transient error (for example ErrNoData), OR
-//   - error wrapping the last attempted source error if all fail.
+// logTransientFallback records a single source's transient failure.
+// ErrNotImplemented is logged at Debug (capability-routing signal,
+// not a real failure); other transient kinds log at Warn.
 func logTransientFallback(log *zap.Logger, opName string, src Source, idx int, err error) {
 	fields := []zap.Field{
 		zap.String("op", opName),
@@ -134,6 +131,55 @@ func logTransientFallback(log *zap.Logger, opName string, src Source, idx int, e
 	log.Warn("source op failed (transient), trying fallback", fields...)
 }
 
+// attemptSource runs op on a single Source and records per-attempt
+// metrics. Returns the result, the error (nil on success), and
+// isCapabilitySkip=true when the source returned ErrNotImplemented
+// (the source is a known non-implementer for this op and must not
+// count toward "exhausted" failures — G22.11).
+//
+// G22.5.a: every attempt emits SourceFetchTotal/SourceErrorsTotal
+// (latency / success / error_kind), so dashboards can see the
+// "fallback slow" scenario as well as the steady-state one.
+func attemptSource[T any](
+	ctx context.Context,
+	op func(ctx context.Context, s Source) (T, error),
+	s Source,
+	opName string,
+) (T, error, bool) {
+	start := time.Now()
+	res, err := op(ctx, s)
+	observeSourceAttempt(opName, s.Name(), time.Since(start), err)
+	if err != nil && errors.Is(err, ErrNotImplemented) {
+		var zero T
+		return zero, err, true
+	}
+	return res, err, false
+}
+
+// trySources runs op on primary, then fallbacks in order.
+//
+// Returns:
+//   - first successful result, OR
+//   - first non-transient error (for example ErrNoData), OR
+//   - error wrapping the last attempted *non-capability-skip*
+//     failure (typically the real upstream outage, not a
+//     stub that always returns ErrNotImplemented) if all real
+//     sources fail, OR
+//   - "no source implements <op>" if every configured source
+//     returned ErrNotImplemented (G22.11 corner case).
+//
+// G22.11 capability-aware behaviour: ErrNotImplemented is no
+// longer treated as a "transient failure" for the purpose of
+// the final error message. We still log it at Debug (so operators
+// can see the routing decision on first boot) and still emit
+// SourceFetchTotal{status=error_not_implemented} (so dashboards
+// know the capability matrix). But the "exhausted all sources,
+// last err from <X>" message now points at the last source
+// that ACTUALLY tried to serve the request — not a stub that
+// always returns ErrNotImplemented. This prevents the 21:40
+// perfill scenario where akshare transiently failed and the
+// log claimed "last err from tushare: not implemented", which
+// was misleading (the real failure was the upstream).
 func trySources[T any](
 	ctx context.Context,
 	opName string,
@@ -143,35 +189,40 @@ func trySources[T any](
 	op func(ctx context.Context, s Source) (T, error),
 ) (T, error) {
 	var zero T
-	// G22.5.a: wrap each per-source attempt (primary + each
-	// fallback) with metrics. We observe the latency of every
-	// attempt, not just the one that succeeded — fallback
-	// attempts that fail are still wire / parse time we
-	// spent, and dashboards want to see the fallback-slow
-	// scenario (e.g. tushare 401 retries for 30s before
-	// tencent returns). See core/metrics/source.go header for
-	// label cardinality.
-	start := time.Now()
-	res, err := op(ctx, primary)
-	observeSourceAttempt(opName, primary.Name(), time.Since(start), err)
+
+	// Primary attempt. capabilitySkip means "this source does
+	// not implement this op"; we must NOT count it toward the
+	// final "exhausted" lastErr because that misrepresents the
+	// chain state.
+	res, err, capSkip := attemptSource(ctx, op, primary, opName)
 	if err == nil {
 		return res, nil
 	}
-	if !IsTransient(err) {
+	if capSkip {
+		logTransientFallback(log, opName, primary, -1, err)
+	} else if !IsTransient(err) {
 		log.Warn("source op failed (permanent)",
 			zap.String("op", opName),
 			zap.String("source", primary.Name()),
 			zap.Error(err),
 		)
 		return zero, err
+	} else {
+		logTransientFallback(log, opName, primary, -1, err)
 	}
-	logTransientFallback(log, opName, primary, -1, err)
-	lastSource := primary.Name()
-	lastErr := err
+
+	// G22.11: lastSource / lastErr only track REAL attempts
+	// (non-capability-skip). A primary that is just a stub for
+	// this op must not poison the final "exhausted" error.
+	var lastSource string
+	var lastErr error
+	if !capSkip {
+		lastSource = primary.Name()
+		lastErr = err
+	}
+
 	for i, fb := range fallbacks {
-		fbStart := time.Now()
-		res, err = op(ctx, fb)
-		observeSourceAttempt(opName, fb.Name(), time.Since(fbStart), err)
+		res, err, capSkip := attemptSource(ctx, op, fb, opName)
 		if err == nil {
 			log.Info("source op succeeded via fallback",
 				zap.String("op", opName),
@@ -180,6 +231,13 @@ func trySources[T any](
 			)
 			metrics.SourceFallbackUsedTotal.WithLabelValues(opName, fb.Name()).Inc()
 			return res, nil
+		}
+		if capSkip {
+			// Capability skip: this source doesn't implement
+			// this op. Continue to the next fallback without
+			// touching lastSource/lastErr (G22.11).
+			logTransientFallback(log, opName, fb, i, err)
+			continue
 		}
 		if !IsTransient(err) {
 			log.Warn("fallback failed (permanent)",
@@ -194,11 +252,25 @@ func trySources[T any](
 		lastSource = fb.Name()
 		lastErr = err
 	}
-	// All sources tried, all failed transient. Emit one
+
+	// All sources tried. G22.11: if every source (including
+	// primary) returned ErrNotImplemented, lastErr is nil —
+	// emit a clearer "no source implements <op>" error instead
+	// of the misleading "exhausted all sources, last err from
+	// <last stub>: not implemented".
+	if lastErr == nil {
+		log.Warn("no source implements op",
+			zap.String("op", opName),
+		)
+		return zero, fmt.Errorf("source op %s: no source implements this op (every configured source returned %w)", opName, ErrNotImplemented)
+	}
+
+	// All real sources tried, all failed transient. Emit one
 	// "exhausted" event so dashboards can alert on "the
 	// whole fallback chain is down" distinctly from "primary
 	// is degraded but fallback is carrying" (which is the
-	// SourceFallbackUsedTotal signal).
+	// SourceFallbackUsedTotal signal). lastSource is the last
+	// source that ACTUALLY tried to serve the request (G22.11).
 	metrics.SourceFetchTotal.WithLabelValues(lastSource, opName, "error_exhausted").Inc()
 	metrics.SourceErrorsTotal.WithLabelValues(lastSource, opName, "exhausted").Inc()
 	return zero, fmt.Errorf("source op %s exhausted all sources, last err from %s: %w",

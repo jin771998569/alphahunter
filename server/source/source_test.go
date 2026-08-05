@@ -382,3 +382,168 @@ func TestManager_HealthReport(t *testing.T) {
 		t.Fatal("fb2 should have an error message")
 	}
 }
+
+// ---- G22.11 capability-aware fallback tests ----
+//
+// Before G22.11, ErrNotImplemented was lumped with other transient
+// errors for the purpose of the final "exhausted all sources, last
+// err from <X>" message. With two stubs (tencent + tushare) and
+// one real source (akshare), an akshare outage produced a misleading
+// "last err from tushare: not implemented" log line — the operator
+// couldn't tell that the real failure was upstream.
+
+// G22.11: a NotImplemented source must NOT contaminate the final
+// "exhausted" error — the message should point at the source that
+// ACTUALLY tried to serve the request. Pattern: stub → fail → stub.
+func TestManager_CapabilitySkipDoesNotPolluteLastErr(t *testing.T) {
+	primary := &mockSource{name: "tencent-stub"}
+	primary.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+	fb1 := &mockSource{name: "akshare-down"}
+	fb1.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill:source http: source unavailable", source.ErrSourceUnavailable)
+	}
+	fb2 := &mockSource{name: "tushare-stub"}
+	fb2.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+
+	mgr := source.NewManager(primary, []source.Source{fb1, fb2}, zap.NewNop())
+	_, err := mgr.FetchPerFill(context.Background(), "000001.SZ", time.Now())
+	if err == nil {
+		t.Fatal("expected error after all real sources failed")
+	}
+	// The exhausted message must point at the source that ACTUALLY
+	// failed (akshare-down), not the trailing stub (tushare-stub).
+	if !strings.Contains(err.Error(), "akshare-down") {
+		t.Fatalf("expected 'akshare-down' in error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "tushare-stub") {
+		t.Fatalf("'tushare-stub' should NOT be mentioned (it was a capability skip, not a real failure), got: %v", err)
+	}
+	// The wrapped error should still be the akshare SourceUnavailable.
+	if !errors.Is(err, source.ErrSourceUnavailable) {
+		t.Fatalf("expected wrapped ErrSourceUnavailable from akshare, got: %v", err)
+	}
+}
+
+// G22.11: when EVERY source (primary + all fallbacks) is just a
+// stub for this op, the chain has no real attempt at all. The
+// final error must say so explicitly instead of "exhausted last
+// err from <last stub>: not implemented" (which made it look like
+// the real attempt failed when there was none).
+func TestManager_AllCapabilitySkippedReturnsNoImplError(t *testing.T) {
+	primary := &mockSource{name: "tencent-stub"}
+	primary.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+	fb1 := &mockSource{name: "akshare-stub"}
+	fb1.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+	fb2 := &mockSource{name: "tushare-stub"}
+	fb2.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+
+	mgr := source.NewManager(primary, []source.Source{fb1, fb2}, zap.NewNop())
+	_, err := mgr.FetchPerFill(context.Background(), "000001.SZ", time.Now())
+	if err == nil {
+		t.Fatal("expected error when no source implements the op")
+	}
+	// G22.11 signature: the message is a clear "no source implements"
+	// rather than the misleading "exhausted last from <stub>".
+	if !strings.Contains(err.Error(), "no source implements") {
+		t.Fatalf("expected 'no source implements' in error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "FetchPerFill") {
+		t.Fatalf("expected op name 'FetchPerFill' in error, got: %v", err)
+	}
+	if !errors.Is(err, source.ErrNotImplemented) {
+		t.Fatalf("expected wrapped ErrNotImplemented, got: %v", err)
+	}
+}
+
+// G22.11: end-to-end replica of the 21:40 cold-poll log spam
+// (large_order_poll_cold: perfill fetch failed ... exhausted
+// all sources, last err from tushare: source FetchPerFill:
+// not implemented). The fix: lastErr must point at akshare
+// (the only real implementer) when it fails transiently, not
+// at tushare (a capability skip that shouldn't be in the
+// "exhausted" tally).
+func TestManager_PerFillColdPollExhaustedPointsAtRealFailure(t *testing.T) {
+	primary := &mockSource{name: "tencent"}
+	primary.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+	akshare := &mockSource{name: "akshare"}
+	akshare.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill:source http: source unavailable: source unavailable", source.ErrSourceUnavailable)
+	}
+	tushare := &mockSource{name: "tushare"}
+	tushare.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+
+	mgr := source.NewManager(primary, []source.Source{akshare, tushare}, zap.NewNop())
+	_, err := mgr.FetchPerFill(context.Background(), "600499.SH", time.Now())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	// The production log line was: "source op FetchPerFill
+	// exhausted all sources, last err from tushare: source
+	// FetchPerFill: not implemented". After G22.11 it must
+	// be: "last err from akshare: source FetchPerFill:source
+	// http: source unavailable".
+	if !strings.Contains(err.Error(), "last err from akshare") {
+		t.Fatalf("expected 'last err from akshare' (the real failure), got: %v", err)
+	}
+	if strings.Contains(err.Error(), "last err from tushare") {
+		t.Fatalf("'last err from tushare' is misleading (it was a capability skip), got: %v", err)
+	}
+}
+
+// G22.11: a NotImplemented source must NOT log a Warn — only
+// Debug. This is a regression guard: the production 21:40
+// incident was visible because of Warn-level spam, and the
+// fix should keep NotImplemented at Debug so operators can
+// still see the routing decision on first boot without
+// high-frequency noise.
+func TestManager_NotImplementedLogsDebugNotWarn(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(core)
+
+	primary := &mockSource{name: "tencent-stub"}
+	primary.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+	akshare := &mockSource{name: "akshare"}
+	akshare.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill:source http: source unavailable", source.ErrSourceUnavailable)
+	}
+	tushare := &mockSource{name: "tushare-stub"}
+	tushare.FetchPerFillFunc = func(context.Context, string, time.Time) ([]model.LargeOrder, error) {
+		return nil, source.Wrap("FetchPerFill", source.ErrNotImplemented)
+	}
+
+	mgr := source.NewManager(primary, []source.Source{akshare, tushare}, logger)
+	_, _ = mgr.FetchPerFill(context.Background(), "000001.SZ", time.Now())
+
+	// Expected log shape:
+	//   2× Debug "source op not supported, trying fallback" (tencent + tushare)
+	//   1× Warn  "source op failed (transient), trying fallback" (akshare — the real failure)
+	// The "exhausted" message is *not* logged here — the manager
+	// returns it as the call's err, and the job layer logs it
+	// via zap.Error(err). Keeping the manager silent on exhaustion
+	// avoids double-logging when a job processes thousands of codes
+	// per tick (e.g. large_order_poll_cold: 5400 codes × 5min).
+	if got := logs.FilterLevelExact(zapcore.WarnLevel).Len(); got != 1 {
+		t.Fatalf("warn logs=%d, want 1 (akshare transient; tushare/tencent stubs must NOT log Warn): %v",
+			got, logs.FilterLevelExact(zapcore.WarnLevel).All())
+	}
+	if got := logs.FilterLevelExact(zapcore.DebugLevel).Len(); got != 2 {
+		t.Fatalf("debug logs=%d, want 2 (tencent + tushare NotImpl): %v",
+			got, logs.FilterLevelExact(zapcore.DebugLevel).All())
+	}
+}
