@@ -338,3 +338,246 @@ func TestLargeOrder_DeleteOlderThan(t *testing.T) {
 		t.Errorf("deleted = %d, want 1", deleted)
 	}
 }
+
+// ---- G22.10.b: SyncPerTick (realtime per-tick path) ----
+
+// TestLargeOrder_SyncPerTick_Persists verifies the G22.10.b
+// per-tick writer takes a batch of per_tick rows and lands
+// them via the same `clause.OnConflict` upsert path as the
+// daily / per-fill writers. The "per_tick" OrderType on
+// every row is the G22.10.a source adapter's contract
+// (model.LargeOrderOrderTypePerTick).
+func TestLargeOrder_SyncPerTick_Persists(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	now := time.Now().Truncate(time.Second)
+	rows := []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: now, Tier: "1m", Side: "buy",
+			Amount: decimal.RequireFromString("200000"), OrderType: "per_tick"},
+		{TSCode: "600519.SH", TradeTime: now.Add(-time.Second), Tier: "200k", Side: "sell",
+			Amount: decimal.RequireFromString("150000"), OrderType: "per_tick"},
+		{TSCode: "000001.SZ", TradeTime: now, Tier: "500k", Side: "buy",
+			Amount: decimal.RequireFromString("800000"), OrderType: "per_tick"},
+	}
+	if err := svc.SyncPerTick(context.Background(), now, rows); err != nil {
+		t.Fatalf("SyncPerTick: %v", err)
+	}
+	var count int64
+	db.Model(&model.LargeOrder{}).Count(&count)
+	if count != 3 {
+		t.Errorf("rows in DB = %d, want 3", count)
+	}
+	// OrderType must round-trip as "per_tick" (not coerced
+	// into another value by the upsert).
+	var got model.LargeOrder
+	db.Where("ts_code = ? AND trade_time = ? AND tier = ?", "600519.SH", now, "1m").First(&got)
+	if got.OrderType != "per_tick" {
+		t.Errorf("OrderType = %q, want per_tick (G22.10.a source contract)", got.OrderType)
+	}
+}
+
+// TestLargeOrder_SyncPerTick_OverwritesSameKey verifies the
+// G22.10.b per-tick writer re-polls are idempotent at the
+// (ts_code, trade_time, tier) composite key — a second call
+// with a corrected amount overwrites, not duplicates.
+func TestLargeOrder_SyncPerTick_OverwritesSameKey(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	now := time.Now().Truncate(time.Second)
+	first := []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: now, Tier: "1m", Side: "buy",
+			Amount: decimal.RequireFromString("200000"), OrderType: "per_tick"},
+	}
+	if err := svc.SyncPerTick(context.Background(), now, first); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	second := []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: now, Tier: "1m", Side: "sell",
+			Amount: decimal.RequireFromString("250000"), OrderType: "per_tick"},
+	}
+	if err := svc.SyncPerTick(context.Background(), now, second); err != nil {
+		t.Fatalf("second: %v", err)
+	}
+	var count int64
+	db.Model(&model.LargeOrder{}).Count(&count)
+	if count != 1 {
+		t.Errorf("rows in DB = %d, want 1 (upsert overwrote)", count)
+	}
+	var got model.LargeOrder
+	db.Where("ts_code = ? AND trade_time = ? AND tier = ?", "600519.SH", now, "1m").First(&got)
+	if !got.Amount.Equal(decimal.RequireFromString("250000")) {
+		t.Errorf("amount = %s, want 250000 (overwritten)", got.Amount)
+	}
+	if got.Side != "sell" {
+		t.Errorf("side = %q, want sell (overwritten)", got.Side)
+	}
+}
+
+// TestLargeOrder_SyncPerTick_EmptyIsNoop mirrors
+// SyncDaily/SyncPerFill: empty / nil rows is a no-op, not
+// an error. The cron layer relies on this to safely wire
+// the after-hours / empty-watchlist / upstream-empty case
+// without surfacing a spurious error to job_log.
+func TestLargeOrder_SyncPerTick_EmptyIsNoop(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	if err := svc.SyncPerTick(context.Background(), time.Now(), nil); err != nil {
+		t.Errorf("SyncPerTick(nil): %v", err)
+	}
+	if err := svc.SyncPerTick(context.Background(), time.Now(), []model.LargeOrder{}); err != nil {
+		t.Errorf("SyncPerTick(empty): %v", err)
+	}
+	var count int64
+	db.Model(&model.LargeOrder{}).Count(&count)
+	if count != 0 {
+		t.Errorf("rows in DB = %d, want 0", count)
+	}
+}
+
+// TestLargeOrder_SyncPerTick_CoexistsWithDailyAndPerFill
+// confirms the G22.10.b 3-way table sharing pattern: daily
+// (HH:MM=00:00, OrderType="主力") + per-fill (HH:MM=09:30+,
+// OrderType="1min_kline") + per-tick (HH:MM:SS today,
+// OrderType="per_tick") all live in the same `large_order`
+// table without conflict, discriminated by (trade_time,
+// OrderType).
+func TestLargeOrder_SyncPerTick_CoexistsWithDailyAndPerFill(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	dailyDate := time.Date(2026, 7, 22, 0, 0, 0, 0, time.UTC)
+	perFillMinute := time.Date(2026, 7, 22, 9, 35, 0, 0, time.UTC)
+	perTickTime := time.Date(2026, 7, 22, 9, 35, 12, 0, time.UTC) // HH:MM:SS = 09:35:12
+
+	if err := svc.SyncDaily(context.Background(), dailyDate, []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: dailyDate, Tier: "5m", Side: "buy",
+			Amount: decimal.RequireFromString("5000000"), OrderType: "主力"},
+	}); err != nil {
+		t.Fatalf("SyncDaily: %v", err)
+	}
+	if err := svc.SyncPerFill(context.Background(), perFillMinute, []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: perFillMinute, Tier: "1m", Side: "sell",
+			Amount: decimal.RequireFromString("1500000"), OrderType: "1min_kline"},
+	}); err != nil {
+		t.Fatalf("SyncPerFill: %v", err)
+	}
+	if err := svc.SyncPerTick(context.Background(), perTickTime, []model.LargeOrder{
+		{TSCode: "600519.SH", TradeTime: perTickTime, Tier: "200k", Side: "buy",
+			Amount: decimal.RequireFromString("200000"), OrderType: "per_tick"},
+	}); err != nil {
+		t.Fatalf("SyncPerTick: %v", err)
+	}
+	var count int64
+	db.Model(&model.LargeOrder{}).Count(&count)
+	if count != 3 {
+		t.Errorf("rows in DB = %d, want 3 (daily + per-fill + per-tick coexist)", count)
+	}
+	// Verify the 3-way OrderType discriminator round-trips.
+	var dailyRow, perFillRow, perTickRow model.LargeOrder
+	db.Where("order_type = ?", "主力").First(&dailyRow)
+	db.Where("order_type = ?", "1min_kline").First(&perFillRow)
+	db.Where("order_type = ?", "per_tick").First(&perTickRow)
+	if dailyRow.TradeTime != dailyDate {
+		t.Errorf("daily trade_time = %s, want %s", dailyRow.TradeTime, dailyDate)
+	}
+	if perFillRow.TradeTime != perFillMinute {
+		t.Errorf("perfill trade_time = %s, want %s", perFillRow.TradeTime, perFillMinute)
+	}
+	if perTickRow.TradeTime != perTickTime {
+		t.Errorf("pertick trade_time = %s, want %s", perTickRow.TradeTime, perTickTime)
+	}
+}
+
+// ---- G22.10.b: DeletePerTickOlderThan (1d default retention) ----
+
+// TestLargeOrder_DeletePerTickOlderThan verifies the G22.10.b
+// per-tick prune at the 1d default. Per-tick rows older than
+// cutoff go; daily / per-fill rows of the same age survive
+// (independent windows). Mirrors the G22.1.d per-fill
+// split-style test.
+//
+// Composite-key note: the (ts_code, trade_time, tier) key
+// is shared across all three retention paths. To avoid
+// per-tick and per-fill rows colliding on the same key
+// (which would cause one to overwrite the other via
+// `clause.OnConflict`), the test uses different `tier`
+// values for each path. In production this collision
+// could still happen for a tick at exactly the minute
+// boundary whose amount puts it in the same tier as the
+// per-fill bar that closes the same minute — a known
+// edge case, not addressed in G22.10.b.
+func TestLargeOrder_DeletePerTickOlderThan(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	ctx := context.Background()
+
+	now := time.Now()
+	oldPerTick := now.AddDate(0, 0, -2)    // > 1d, per-tick prune target
+	currPerTick := now.Add(-1 * time.Hour) // < 1d, per-tick keeps
+	oldPerFill := now.AddDate(0, 0, -2)    // > 1d but per-fill 7d keeps it
+	oldDaily := now.AddDate(0, 0, -2)      // > 1d but daily 30d keeps it
+
+	// Seed per-tick rows (OrderType="per_tick", Tier="200k" —
+	// 10万 falls in the 200k tier per the per-tick staircase).
+	if err := svc.SyncPerTick(ctx, oldPerTick, []model.LargeOrder{
+		{TSCode: "X.SH", TradeTime: oldPerTick, Tier: "200k", Side: "buy",
+			Amount: decimal.RequireFromString("200000"), OrderType: "per_tick"},
+	}); err != nil {
+		t.Fatalf("seed old per-tick: %v", err)
+	}
+	if err := svc.SyncPerTick(ctx, currPerTick, []model.LargeOrder{
+		{TSCode: "X.SH", TradeTime: currPerTick, Tier: "200k", Side: "buy",
+			Amount: decimal.RequireFromString("200000"), OrderType: "per_tick"},
+	}); err != nil {
+		t.Fatalf("seed curr per-tick: %v", err)
+	}
+	// Seed per-fill + daily rows at the same age — both
+	// should be left alone by DeletePerTickOlderThan because
+	// of the OrderType discriminator. Different Tier values
+	// to avoid composite-key collision with the per-tick rows.
+	if err := svc.SyncPerFill(ctx, oldPerFill, []model.LargeOrder{
+		{TSCode: "X.SH", TradeTime: oldPerFill, Tier: "1m", Side: "buy",
+			Amount: decimal.RequireFromString("1500000"), OrderType: "1min_kline"},
+	}); err != nil {
+		t.Fatalf("seed old per-fill: %v", err)
+	}
+	if err := svc.SyncDaily(ctx, oldDaily, []model.LargeOrder{
+		{TSCode: "X.SH", TradeTime: oldDaily, Tier: "5m", Side: "buy",
+			Amount: decimal.RequireFromString("5000000"), OrderType: "主力"},
+	}); err != nil {
+		t.Fatalf("seed old daily: %v", err)
+	}
+
+	cutoff := now.AddDate(0, 0, -1)
+	deleted, err := svc.DeletePerTickOlderThan(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("DeletePerTickOlderThan: %v", err)
+	}
+	if deleted != 1 {
+		t.Errorf("deleted = %d, want 1 (only the 2d-old per-tick row)", deleted)
+	}
+	var remaining int64
+	db.Model(&model.LargeOrder{}).Count(&remaining)
+	if remaining != 3 {
+		t.Errorf("remaining = %d, want 3 (1d per-tick + 2d per-fill + 2d daily)", remaining)
+	}
+	// Verify the surviving per-tick row is the fresh one.
+	var ptCount int64
+	db.Model(&model.LargeOrder{}).Where("order_type = ?", "per_tick").Count(&ptCount)
+	if ptCount != 1 {
+		t.Errorf("per_tick rows = %d, want 1 (only currPerTick survived)", ptCount)
+	}
+}
+
+// TestLargeOrder_DeletePerTickOlderThan_ZeroCutoffReturnsBadRequest
+// guards against a zero-cutoff footgun: a zero cutoff would
+// be "delete everything" if it slipped through, so the
+// service layer rejects it with ErrBadRequest (same shape
+// as the other retention methods).
+func TestLargeOrder_DeletePerTickOlderThan_ZeroCutoffReturnsBadRequest(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	svc := NewLargeOrderService(db, nil)
+	_, err := svc.DeletePerTickOlderThan(context.Background(), time.Time{})
+	if !IsBadRequest(err) {
+		t.Errorf("err = %v, want IsBadRequest", err)
+	}
+}

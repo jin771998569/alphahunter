@@ -196,6 +196,29 @@ scheduler:
     - name: "large_order_poll_cold"
       spec: "0 */5 * * * *"
       enabled: false
+    # ---- G22.10.b: realtime per-tick poller ----
+    # 3s tick drives the `order_type="per_tick"` rows in
+    # the large_order table. Different from large_order_poll_hot:
+    #   - 3s tick (vs 10s) — per-tick threshold is 10万, finer
+    #     tick needed to capture every interesting trade.
+    #   - Market-hours-only (Mon-Fri 09:30-11:30 + 13:00-15:00
+    #     Asia/Shanghai). Outside those windows the gate
+    #     short-circuits before the HTTP fetch.
+    #   - No cold tier — per-tick is realtime signal, not
+    #     historical pattern mining. Use the per-fill or
+    #     daily path for backfill.
+    # Source: only akshare's eastmoney `details/get` is a
+    # public per-tick endpoint today. tushare requires a
+    # paid tier; tencent only exposes daily. The source
+    # manager (deps.Mgr) routes through primary → fallback
+    # transparently so the poller stays source-agnostic.
+    # Default-disabled because the upstream is a 公开 endpoint
+    # with rate limits — opt in once the related jobs
+    # (large_order_poll_hot, depth_poll_hot) are running
+    # and the watchlist is non-empty.
+    - name: "pertick_poll"
+      spec: "*/3 * * * * *"
+      enabled: false  # 默认关 — watchlist 非空 + hot tier jobs 启用后再打开
     - name: "pankou_housekeep"
       spec: "0 0 * * * *"  # 每整点一次（1h tick）
       enabled: false
@@ -414,6 +437,13 @@ pankou_retention:
   # 7d 窗口够 realtime-detection 用, 30d 反而让表无意义膨胀。
   # 设 0 = 跳过 per-fill prune (不推荐, 表会无限增长)
   large_order_perfill_retention: 168h  # 7 天 = 7 * 24h
+  # G22.10.b: per-tick rows (order_type="per_tick") 单独
+  # 配 retention。Per-tick 是 eastmoney details/get 公开端点
+  # 拉到的单笔成交 (G22.10.a), 频率比 per-fill 再高 100x+,
+  # 几百 ticks/minute/热门 code。1d 窗口是唯一合理默认 —
+  # 7d 已经有 ~100k rows/50 hot codes, 更长没研究价值。
+  # 设 0 = 跳过 per-tick prune (不推荐, 表会爆炸)
+  large_order_pertick_retention: 24h  # 1 天
 
 # G20.3 cleanup + G22.8: pankou_config 调 G18.10 派生信号
 # 参数 + G18.5 poller timeouts (原来 hardcoded 在

@@ -96,6 +96,43 @@ func (s *LargeOrderService) SyncPerFill(ctx context.Context, tradeTime time.Time
 	return nil
 }
 
+// SyncPerTick upserts a per-tick batch. G22.10.b addition
+// that runs the same `clause.OnConflict` upsert path as
+// SyncDaily and SyncPerFill but per-row trade_time is the
+// tick's HH:MM:SS (today's date stamp, per the G22.10.a
+// source adapter's parsePerTickRows contract) and
+// order_type="per_tick". All three methods share upsertOne
+// so re-polling the same tick is idempotent (corrected
+// amount overwrites in place).
+//
+// tradeTime param is informational (logged for the per-tick
+// hot-tier log line); the actual trade_time lives on each
+// row so the caller doesn't have to align it manually. Pass
+// time.Now() at the call site so the log message has a
+// meaningful reference point.
+//
+// Empty rows is a no-op (returns nil, same as SyncDaily /
+// SyncPerFill). Rows whose OrderType is not "per_tick" are
+// upserted with whatever the writer set — the service layer
+// does NOT override order_type; that responsibility stays
+// with the source adapter (parsePerTickRows always sets it
+// to model.LargeOrderOrderTypePerTick).
+func (s *LargeOrderService) SyncPerTick(ctx context.Context, tradeTime time.Time, rows []model.LargeOrder) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	for i := range rows {
+		if err := s.upsertOne(ctx, &rows[i]); err != nil {
+			return Wrap(fmt.Sprintf("LargeOrder.SyncPerTick:upsert %s/%s: %v", rows[i].TSCode, rows[i].Tier, err), ErrInternal)
+		}
+	}
+	s.log.Info("large_order per-tick sync complete",
+		zap.Time("ref_time", tradeTime),
+		zap.Int("rows", len(rows)),
+	)
+	return nil
+}
+
 // upsertOne inserts the row, or updates the existing one if
 // the natural key (ts_code, trade_time, tier) matches. G16.7:
 // replaced the exists-check pattern with a single
@@ -185,22 +222,28 @@ func (s *LargeOrderService) GetByCodeSince(ctx context.Context, tsCode string, s
 
 // DeleteOlderThan prunes DAILY-aggregated rows with trade_time
 // strictly before cutoff. Per-fill rows (order_type = "1min_kline",
-// G22.1) are NOT touched here — they have a separate, shorter
-// retention window (default 7d) enforced by DeletePerFillOlderThan.
-// G18.3 housekeeping calls this with cutoff = "30 days ago" for
-// the daily retention block.
+// G22.1) and per-tick rows (order_type = "per_tick", G22.10) are
+// NOT touched here — they have separate, shorter retention
+// windows (default 7d / 1d) enforced by DeletePerFillOlderThan
+// and DeletePerTickOlderThan respectively. G18.3 housekeeping
+// calls this with cutoff = "30 days ago" for the daily retention
+// block.
 //
-// G22.1.d: before this change, this method pruned ALL rows
-// including per-fill. Splitting into two methods is the cleanest
-// way to give the two retention windows independent control;
-// the alternative (a single method with a "order_type" arg) makes
-// the call site noisier for the common case.
+// G22.1.d: before that change, this method pruned ALL rows
+// including per-fill. Splitting into two methods was the
+// cleanest way to give the two retention windows independent
+// control; the alternative (a single method with a "order_type"
+// arg) makes the call site noisier for the common case.
+// G22.10.b extends the same pattern to the third path — the
+// "exclude" list is now [per-fill, per-tick] rather than just
+// [per-fill], so daily 30d prune doesn't touch either sub-path.
 func (s *LargeOrderService) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
 	if cutoff.IsZero() {
 		return 0, ErrBadRequest
 	}
 	res := s.db.WithContext(ctx).
-		Where("trade_time < ? AND order_type != ?", cutoff, model.LargeOrderOrderTypePerFill).
+		Where("trade_time < ? AND order_type != ? AND order_type != ?",
+			cutoff, model.LargeOrderOrderTypePerFill, model.LargeOrderOrderTypePerTick).
 		Delete(&model.LargeOrder{})
 	if res.Error != nil {
 		return 0, Wrap(fmt.Sprintf("LargeOrder.DeleteOlderThan: %v", res.Error), ErrInternal)
@@ -239,6 +282,43 @@ func (s *LargeOrderService) DeletePerFillOlderThan(ctx context.Context, cutoff t
 	}
 	if res.RowsAffected > 0 {
 		s.log.Info("large_order per-fill retention prune",
+			zap.Time("cutoff", cutoff),
+			zap.Int64("deleted", res.RowsAffected),
+		)
+	}
+	return res.RowsAffected, nil
+}
+
+// DeletePerTickOlderThan prunes PER-TICK rows (order_type =
+// "per_tick", G22.10) with trade_time strictly before cutoff.
+// Default retention is 1d (PankouRetention.LargeOrderPerTickRetention).
+// Per-tick is the highest-frequency path: hundreds of
+// ticks/minute for hot codes (3s tick × ~100 cycles dedupe
+// window). A 1d window keeps the table under ~100k rows for
+// a typical 50-code hot set, which is the "realtime signal"
+// sweet spot — longer retention is rarely useful because
+// per-tick is detection, not pattern mining.
+//
+// Same shape as DeletePerFillOlderThan: a dedicated method
+// (not a parameter on DeleteOlderThan) so the cron layer
+// can't accidentally use the wrong prune. The 1d vs 7d gap
+// is the obvious failure mode — a typo of 30d on the
+// per-tick path would balloon the table 30x faster than
+// even per-fill, and a per-tick rows-with-30d-retention
+// table is the kind of operator error that doesn't surface
+// until disk fills up.
+func (s *LargeOrderService) DeletePerTickOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, ErrBadRequest
+	}
+	res := s.db.WithContext(ctx).
+		Where("trade_time < ? AND order_type = ?", cutoff, model.LargeOrderOrderTypePerTick).
+		Delete(&model.LargeOrder{})
+	if res.Error != nil {
+		return 0, Wrap(fmt.Sprintf("LargeOrder.DeletePerTickOlderThan: %v", res.Error), ErrInternal)
+	}
+	if res.RowsAffected > 0 {
+		s.log.Info("large_order per-tick retention prune",
 			zap.Time("cutoff", cutoff),
 			zap.Int64("deleted", res.RowsAffected),
 		)

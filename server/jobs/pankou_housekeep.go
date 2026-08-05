@@ -30,11 +30,20 @@ const (
 	pankouDefaultCancelRetention            = 24 * time.Hour
 	pankouDefaultLargeOrderRetention        = 30 * 24 * time.Hour
 	pankouDefaultLargeOrderPerFillRetention = 7 * 24 * time.Hour
+	// G22.10.b: per-tick retention default. 1d is the
+	// only sensible default — per-tick is the highest-
+	// frequency path (hundreds of ticks/minute for hot
+	// codes, 3s × ~100 cycles dedupe window) and a longer
+	// window would balloon the table past 100k rows for
+	// a 50-code hot set. Operators who want a 7d backfill
+	// set 168h; the 0-or-explicit rule applies (0 = skip
+	// the per-tick prune, NOT recommended).
+	pankouDefaultLargeOrderPerTickRetention = 1 * 24 * time.Hour
 )
 
 // PankouHousekeep prunes the three G18 tables that have
-// rolling retention windows. One job, four deletes —
-// cheaper than four separate cron entries and easier to
+// rolling retention windows. One job, FIVE deletes —
+// cheaper than five separate cron entries and easier to
 // reason about (one schedule to monitor, one job_log row
 // per tick).
 //
@@ -45,20 +54,25 @@ const (
 //   depth_snapshot    : PankouRetention.DepthRetention
 //                        (default 1h) → prune older
 //   large_order daily : PankouRetention.LargeOrderRetention
-//                        (default 30d, order_type != "1min_kline")
+//                        (default 30d, order_type != "1min_kline"
+//                        AND order_type != "per_tick")
 //                        → prune older
 //   large_order per-fill (G22.1.d):
 //                      PankouRetention.LargeOrderPerFillRetention
 //                        (default 7d, order_type = "1min_kline")
 //                        → prune older
+//   large_order per-tick (G22.10.b):
+//                      PankouRetention.LargeOrderPerTickRetention
+//                        (default 1d, order_type = "per_tick")
+//                        → prune older
 //   cancel_signal     : PankouRetention.CancelRetention
 //                        (default 24h) → prune older
 //
-// The per-fill and daily paths share a table (large_order)
-// but discriminate on order_type. Each gets its own DELETE
-// so the operator can set them independently — a typo in
-// the per-fill retention doesn't silently extend the daily
-// retention, and vice versa.
+// The per-fill / per-tick / daily paths share a table
+// (large_order) but discriminate on order_type. Each gets
+// its own DELETE so the operator can set them independently
+// — a typo in the per-fill retention doesn't silently extend
+// the daily retention, and vice versa.
 //
 // Validation: a retention value <= 0 is rejected with a
 // log warn and that table is skipped (not wiped). This
@@ -92,10 +106,10 @@ func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderSe
 			}
 		}
 		if loSvc != nil {
-			// Daily path first: prune non-per-fill rows older than
-			// the 30d window. We call the per-fill path below
-			// separately so the two windows are enforced
-			// independently.
+			// Daily path first: prune non-per-fill + non-per-tick
+			// rows older than the 30d window. We call the
+			// per-fill + per-tick paths below separately so
+			// the three windows are enforced independently.
 			if cutoffs.largeOrderCutoff.IsZero() {
 				log.Warn("pankou_housekeep: large_order daily retention <= 0, skipping (would wipe all daily rows)")
 			} else {
@@ -127,6 +141,28 @@ func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderSe
 					totalDeleted += int(deleted)
 				}
 			}
+			// Per-tick path (G22.10.b): prune only
+			// order_type="per_tick" rows older than the 1d
+			// window. Per-tick is the highest-frequency path
+			// (hundreds of ticks/minute for hot codes), so a
+			// 1d window is the only sensible default until
+			// operator signals otherwise. Same typo-guard
+			// pattern as per-fill: a separate DELETE + zero-
+			// cutoff skip so a "30d on per-tick" typo doesn't
+			// balloon the table 30x faster than even per-fill.
+			if cutoffs.largeOrderPerTickCutoff.IsZero() {
+				log.Warn("pankou_housekeep: large_order per-tick retention <= 0, skipping (would wipe all per-tick rows)")
+			} else {
+				deleted, err := loSvc.DeletePerTickOlderThan(ctx, cutoffs.largeOrderPerTickCutoff)
+				if err != nil {
+					log.Warn("pankou_housekeep: large_order per-tick prune failed",
+						zap.Time("cutoff", cutoffs.largeOrderPerTickCutoff),
+						zap.Error(err),
+					)
+				} else {
+					totalDeleted += int(deleted)
+				}
+			}
 		}
 		if cancelSvc != nil {
 			if cutoffs.cancelCutoff.IsZero() {
@@ -148,6 +184,7 @@ func PankouHousekeep(depthSvc *service.DepthService, loSvc *service.LargeOrderSe
 			zap.Time("depth_cutoff", cutoffs.depthCutoff),
 			zap.Time("large_order_cutoff", cutoffs.largeOrderCutoff),
 			zap.Time("large_order_perfill_cutoff", cutoffs.largeOrderPerFillCutoff),
+			zap.Time("large_order_pertick_cutoff", cutoffs.largeOrderPerTickCutoff),
 			zap.Time("cancel_cutoff", cutoffs.cancelCutoff),
 		)
 		return totalDeleted, nil
@@ -161,6 +198,7 @@ type pankouCutoffs struct {
 	depthCutoff             time.Time
 	largeOrderCutoff        time.Time
 	largeOrderPerFillCutoff time.Time
+	largeOrderPerTickCutoff time.Time
 	cancelCutoff            time.Time
 }
 
@@ -185,6 +223,7 @@ func pankouRetentionCutoffs(ret config.PankouRetention, now time.Time) pankouCut
 		depthCutoff:             resolveCutoff(ret.DepthRetention, now),
 		largeOrderCutoff:        resolveCutoff(ret.LargeOrderRetention, now),
 		largeOrderPerFillCutoff: resolveCutoff(ret.LargeOrderPerFillRetention, now),
+		largeOrderPerTickCutoff: resolveCutoff(ret.LargeOrderPerTickRetention, now),
 		cancelCutoff:            resolveCutoff(ret.CancelRetention, now),
 	}
 }

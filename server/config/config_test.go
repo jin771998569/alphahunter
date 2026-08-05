@@ -176,6 +176,13 @@ func TestPankouRetention_DefaultsViaZeroStruct(t *testing.T) {
 	if ret.LargeOrderPerFillRetention != 0 {
 		t.Errorf("LargeOrderPerFillRetention = %v, want 0 (zero value)", ret.LargeOrderPerFillRetention)
 	}
+	// G22.10.b: per-tick is the 5th retention field. Zero
+	// value (operator didn't set) lets the cron layer apply
+	// the 1d default; the explicit 0 path (operator typo) is
+	// the "skip the per-tick prune" path.
+	if ret.LargeOrderPerTickRetention != 0 {
+		t.Errorf("LargeOrderPerTickRetention = %v, want 0 (zero value)", ret.LargeOrderPerTickRetention)
+	}
 }
 
 // TestPankouRetention_ExplicitValues covers the operator-
@@ -189,11 +196,19 @@ func TestPankouRetention_ExplicitValues(t *testing.T) {
 		CancelRetention:            48 * time.Hour,
 		LargeOrderRetention:        60 * 24 * time.Hour,
 		LargeOrderPerFillRetention: 14 * 24 * time.Hour,
+		LargeOrderPerTickRetention: 7 * 24 * time.Hour,
 	}
 	if ret.DepthRetention != 2*time.Hour {
 		t.Errorf("DepthRetention = %v, want 2h", ret.DepthRetention)
 	}
 	if ret.LargeOrderPerFillRetention != 14*24*time.Hour {
 		t.Errorf("LargeOrderPerFillRetention = %v, want 14d", ret.LargeOrderPerFillRetention)
+	}
+	// G22.10.b: per-tick retention is a 5th independent
+	// knob. 7d here is "operator wants a week of per-tick
+	// backfill" — the 1d default is fine for the typical
+	// research use case, but the field exists for tuning.
+	if ret.LargeOrderPerTickRetention != 7*24*time.Hour {
+		t.Errorf("LargeOrderPerTickRetention = %v, want 7d", ret.LargeOrderPerTickRetention)
 	}
 }
