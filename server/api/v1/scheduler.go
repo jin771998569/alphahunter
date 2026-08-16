@@ -16,9 +16,12 @@ import (
 //
 // enabled     — mirrors config.scheduler.enabled
 // jobs        — registered jobs (live snapshot if global.AH_SCHED is
-//               set, otherwise config-derived placeholders)
+//
+//	set, otherwise config-derived placeholders)
+//
 // sources     — primary + fallback data-source health (best-effort,
-//               500ms timeout)
+//
+//	500ms timeout)
 type SchedulerResponse struct {
 	Enabled bool                    `json:"enabled"`
 	Jobs    []core.JobSnapshot      `json:"jobs"`
@@ -67,7 +70,7 @@ func SchedulerHandler(c *gin.Context) {
 		defer cancel()
 		rep := global.AH_SOURCE_MGR.HealthReport(ctx)
 		resp.Sources = map[string]SourceHealth{
-			rep.Primary: {Name: rep.Primary, OK: true},
+			rep.Primary: {Name: rep.Primary, OK: rep.PrimaryOK, Err: rep.PrimaryErr},
 		}
 		for _, f := range rep.Fallback {
 			resp.Sources[f.Name] = SourceHealth{Name: f.Name, OK: f.OK, Err: f.Err}
