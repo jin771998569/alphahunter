@@ -149,7 +149,7 @@ func TestIndexListSync_SourceErrorFails(t *testing.T) {
 	}
 }
 
-func TestIndexListSync_EmptyIsNoOp(t *testing.T) {
+func TestIndexListSync_EmptyIsRejected(t *testing.T) {
 	db := newTestDB(t)
 	log := zap.NewNop()
 
@@ -159,8 +159,8 @@ func TestIndexListSync_EmptyIsNoOp(t *testing.T) {
 		},
 	}
 	records, err := jobs.IndexListSync(mock, db, log)()
-	if err != nil {
-		t.Fatalf("empty should not be an error, got %v", err)
+	if err == nil {
+		t.Fatal("empty response should be rejected")
 	}
 	if records != 0 {
 		t.Errorf("expected 0 records, got %d", records)

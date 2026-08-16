@@ -83,8 +83,10 @@ func (m *Manager) HealthCheck(ctx context.Context) error { return m.primary.Heal
 
 // HealthReport summarizes primary + fallbacks liveness.
 type HealthReport struct {
-	Primary  string `json:"primary"`
-	Fallback []struct {
+	Primary    string `json:"primary"`
+	PrimaryOK  bool   `json:"primary_ok"`
+	PrimaryErr string `json:"primary_error,omitempty"`
+	Fallback   []struct {
 		Name string `json:"name"`
 		OK   bool   `json:"ok"`
 		Err  string `json:"error,omitempty"`
@@ -94,6 +96,11 @@ type HealthReport struct {
 // HealthReport pings every source and returns aggregated status.
 func (m *Manager) HealthReport(ctx context.Context) HealthReport {
 	r := HealthReport{Primary: m.primary.Name()}
+	if err := m.primary.HealthCheck(ctx); err != nil {
+		r.PrimaryErr = err.Error()
+	} else {
+		r.PrimaryOK = true
+	}
 	for _, f := range m.fallback {
 		entry := struct {
 			Name string `json:"name"`

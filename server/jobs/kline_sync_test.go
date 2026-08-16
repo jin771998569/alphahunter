@@ -184,6 +184,7 @@ func TestKlineSync_UpsertIdempotent(t *testing.T) {
 			d := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
 			return []model.KlineDaily{{
 				TSCode: tsCode, TradeDate: d,
+				Open: dec("10"), High: dec("11"), Low: dec("9"),
 				Close: dec("10.5000"),
 			}}, nil
 		},
@@ -218,7 +219,8 @@ func TestKlineSync_PartialFailureContinues(t *testing.T) {
 				return nil, source.ErrNoData
 			}
 			d := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
-			return []model.KlineDaily{{TSCode: tsCode, TradeDate: d}}, nil
+			return []model.KlineDaily{{TSCode: tsCode, TradeDate: d,
+				Open: dec("10"), High: dec("11"), Low: dec("9"), Close: dec("10.5")}}, nil
 		},
 	}
 
@@ -259,9 +261,10 @@ func TestKlineSync_Lookback(t *testing.T) {
 
 	var gotStart, gotEnd time.Time
 	mock := &klineMockSource{
-		fetchKline: func(_ context.Context, _ string, start, end time.Time) ([]model.KlineDaily, error) {
+		fetchKline: func(_ context.Context, tsCode string, start, end time.Time) ([]model.KlineDaily, error) {
 			gotStart, gotEnd = start, end
-			return nil, nil
+			return []model.KlineDaily{{TSCode: tsCode, TradeDate: end,
+				Open: dec("10"), High: dec("11"), Low: dec("9"), Close: dec("10.5")}}, nil
 		},
 	}
 
@@ -283,9 +286,10 @@ func TestKlineSync_PacesUpstreamCalls(t *testing.T) {
 
 	var calls []time.Time
 	mock := &klineMockSource{
-		fetchKline: func(_ context.Context, _ string, _, _ time.Time) ([]model.KlineDaily, error) {
+		fetchKline: func(_ context.Context, tsCode string, _, end time.Time) ([]model.KlineDaily, error) {
 			calls = append(calls, time.Now())
-			return nil, nil
+			return []model.KlineDaily{{TSCode: tsCode, TradeDate: end,
+				Open: dec("10"), High: dec("11"), Low: dec("9"), Close: dec("10.5")}}, nil
 		},
 	}
 
@@ -307,13 +311,14 @@ func TestKlineSync_AllowsPacedFullCatalog(t *testing.T) {
 
 	var remaining time.Duration
 	mock := &klineMockSource{
-		fetchKline: func(ctx context.Context, _ string, _, _ time.Time) ([]model.KlineDaily, error) {
+		fetchKline: func(ctx context.Context, tsCode string, _, end time.Time) ([]model.KlineDaily, error) {
 			deadline, ok := ctx.Deadline()
 			if !ok {
 				t.Fatal("FetchKlineDaily context has no deadline")
 			}
 			remaining = time.Until(deadline)
-			return nil, nil
+			return []model.KlineDaily{{TSCode: tsCode, TradeDate: end,
+				Open: dec("10"), High: dec("11"), Low: dec("9"), Close: dec("10.5")}}, nil
 		},
 	}
 
@@ -355,6 +360,7 @@ func TestKlineSync_JobLogWritten(t *testing.T) {
 		fetchKline: func(_ context.Context, tsCode string, _, _ time.Time) ([]model.KlineDaily, error) {
 			return []model.KlineDaily{{
 				TSCode: tsCode, TradeDate: time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC),
+				Open: dec("10"), High: dec("11"), Low: dec("9"), Close: dec("10.5"),
 			}}, nil
 		},
 	}
@@ -387,6 +393,7 @@ func TestKlineSync_PartialFailureJobLogRecordsRows(t *testing.T) {
 			}
 			return []model.KlineDaily{{
 				TSCode: tsCode, TradeDate: time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC),
+				Open: dec("10"), High: dec("11"), Low: dec("9"), Close: dec("10.5"),
 			}}, nil
 		},
 	}

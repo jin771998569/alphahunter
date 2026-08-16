@@ -105,7 +105,9 @@ func (c *Client) Get(ctx context.Context, path string) ([]byte, error) {
 // host pool (G17.1: datacenter / 龙虎榜; future: tushare-style REST
 // APIs that own their base URL). Same error semantics as Get.
 func (c *Client) GetURL(ctx context.Context, fullURL string) ([]byte, error) {
-	return c.attempt(ctx, fullURL)
+	return source.RetryNamed(ctx, source.DefaultRetryPolicy, "akshare", "GetURL", func(ctx context.Context) ([]byte, error) {
+		return c.attempt(ctx, fullURL)
+	})
 }
 
 // GetHistory issues a GET against Eastmoney's dedicated push2his
@@ -119,7 +121,9 @@ func (c *Client) getFromBases(ctx context.Context, bases []string, path string) 
 	var lastErr error
 	for i, base := range bases {
 		url := base + path
-		body, err := c.attempt(ctx, url)
+		body, err := source.RetryNamed(ctx, source.DefaultRetryPolicy, "akshare", "Get", func(ctx context.Context) ([]byte, error) {
+			return c.attempt(ctx, url)
+		})
 		if err == nil {
 			return body, nil
 		}

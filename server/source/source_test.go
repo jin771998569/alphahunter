@@ -357,7 +357,7 @@ func TestErrors_Wrap(t *testing.T) {
 
 func TestManager_HealthReport(t *testing.T) {
 	primary := &mockSource{name: "primary"}
-	primary.HealthCheckFunc = func(ctx context.Context) error { return nil }
+	primary.HealthCheckFunc = func(ctx context.Context) error { return source.ErrSourceUnavailable }
 
 	fb1 := &mockSource{name: "fb1"}
 	fb1.HealthCheckFunc = func(ctx context.Context) error { return nil }
@@ -368,6 +368,12 @@ func TestManager_HealthReport(t *testing.T) {
 	r := m.HealthReport(context.Background())
 	if r.Primary != "primary" {
 		t.Fatalf("expected primary name, got %q", r.Primary)
+	}
+	if r.PrimaryOK {
+		t.Fatal("primary should NOT be OK")
+	}
+	if r.PrimaryErr == "" {
+		t.Fatal("primary should have an error message")
 	}
 	if len(r.Fallback) != 2 {
 		t.Fatalf("expected 2 fallback entries, got %d", len(r.Fallback))

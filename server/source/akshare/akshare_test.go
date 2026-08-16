@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,6 +66,32 @@ func TestClient_Get_Success(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"rc":0`) {
 		t.Fatalf("unexpected body: %s", body)
+	}
+}
+
+func TestClient_Get_RetriesTransientResponse(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"rc":0}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(DefaultClientConfig(), zap.NewNop())
+	c.bases = []string{srv.URL}
+	body, err := c.Get(context.Background(), "/api/qt/clist/get")
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got %v", err)
+	}
+	if string(body) != `{"rc":0}` {
+		t.Fatalf("body = %s, want success response", body)
+	}
+	if got := requests.Load(); got != 3 {
+		t.Fatalf("requests = %d, want 3", got)
 	}
 }
 

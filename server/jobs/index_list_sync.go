@@ -35,11 +35,11 @@ func IndexListSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int,
 		if err != nil {
 			return 0, fmt.Errorf("index_list_sync: fetch: %w", err)
 		}
-		if len(rows) == 0 {
-			log.Warn("index_list_sync: source returned empty list")
-			return 0, nil
+		clean, rejected, qualityErr := cleanIndexes(rows)
+		if qualityErr != nil {
+			return 0, fmt.Errorf("index_list_sync: quality gate: %w", qualityErr)
 		}
-		log.Info("index_list_sync: fetched", zap.Int("count", len(rows)))
+		log.Info("index_list_sync: fetched", zap.Int("count", len(clean)), zap.Int("rejected", rejected))
 
 		res := db.WithContext(ctx).Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "ts_code"}},
@@ -47,7 +47,7 @@ func IndexListSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int,
 				"name", "market", "publisher", "category",
 				"list_date", "is_active",
 			}),
-		}).Create(rows)
+		}).Create(clean)
 		if res.Error != nil {
 			return 0, fmt.Errorf("index_list_sync: upsert: %w", res.Error)
 		}
