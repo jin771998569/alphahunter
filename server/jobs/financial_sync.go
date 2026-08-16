@@ -305,7 +305,11 @@ func fetchFinancialWork(
 				if fatalErr := recordFailure(item.code, item.period, "balance", err); fatalErr != nil {
 					return rowsAffected, fatalErr
 				}
-			} else if n, upsertErr := upsertFinancialBalance(ctx, db, rows); upsertErr != nil {
+			} else if clean, _, qualityErr := cleanFinancialBalance(rows, item.code, item.period); qualityErr != nil {
+				if fatalErr := recordFailure(item.code, item.period, "balance quality", qualityErr); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
+			} else if n, upsertErr := upsertFinancialBalance(ctx, db, clean); upsertErr != nil {
 				if fatalErr := recordFailure(item.code, item.period, "balance upsert", upsertErr); fatalErr != nil {
 					return rowsAffected, fatalErr
 				}
@@ -324,7 +328,11 @@ func fetchFinancialWork(
 				if fatalErr := recordFailure(item.code, item.period, "cashflow", err); fatalErr != nil {
 					return rowsAffected, fatalErr
 				}
-			} else if n, upsertErr := upsertFinancialCashflow(ctx, db, rows); upsertErr != nil {
+			} else if clean, _, qualityErr := cleanFinancialCashflow(rows, item.code, item.period); qualityErr != nil {
+				if fatalErr := recordFailure(item.code, item.period, "cashflow quality", qualityErr); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
+			} else if n, upsertErr := upsertFinancialCashflow(ctx, db, clean); upsertErr != nil {
 				if fatalErr := recordFailure(item.code, item.period, "cashflow upsert", upsertErr); fatalErr != nil {
 					return rowsAffected, fatalErr
 				}
@@ -343,7 +351,11 @@ func fetchFinancialWork(
 				if fatalErr := recordFailure(item.code, item.period, "income", err); fatalErr != nil {
 					return rowsAffected, fatalErr
 				}
-			} else if n, upsertErr := upsertFinancialIncome(ctx, db, rows); upsertErr != nil {
+			} else if clean, _, qualityErr := cleanFinancialIncome(rows, item.code, item.period); qualityErr != nil {
+				if fatalErr := recordFailure(item.code, item.period, "income quality", qualityErr); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
+			} else if n, upsertErr := upsertFinancialIncome(ctx, db, clean); upsertErr != nil {
 				if fatalErr := recordFailure(item.code, item.period, "income upsert", upsertErr); fatalErr != nil {
 					return rowsAffected, fatalErr
 				}
@@ -362,7 +374,11 @@ func fetchFinancialWork(
 				if fatalErr := recordFailure(item.code, item.period, "indicator", err); fatalErr != nil {
 					return rowsAffected, fatalErr
 				}
-			} else if n, upsertErr := upsertFinancialIndicator(ctx, db, rows); upsertErr != nil {
+			} else if clean, _, qualityErr := cleanFinancialIndicators(rows, item.code, item.period); qualityErr != nil {
+				if fatalErr := recordFailure(item.code, item.period, "indicator quality", qualityErr); fatalErr != nil {
+					return rowsAffected, fatalErr
+				}
+			} else if n, upsertErr := upsertFinancialIndicator(ctx, db, clean); upsertErr != nil {
 				if fatalErr := recordFailure(item.code, item.period, "indicator upsert", upsertErr); fatalErr != nil {
 					return rowsAffected, fatalErr
 				}

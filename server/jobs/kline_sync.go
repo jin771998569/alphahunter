@@ -186,8 +186,16 @@ func fetchKlineForBatch(
 			}
 			continue
 		}
+		clean, _, qualityErr := cleanKlines(rows, code, start, end)
+		if qualityErr != nil {
+			result.failed++
+			if result.firstErr == nil {
+				result.firstErr = qualityErr
+			}
+			continue
+		}
 		result.succeeded++
-		result.rows = append(result.rows, rows...)
+		result.rows = append(result.rows, clean...)
 	}
 	return result
 }

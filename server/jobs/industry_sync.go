@@ -35,18 +35,18 @@ func IndustrySync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int, 
 		if err != nil {
 			return 0, fmt.Errorf("industry_sync: fetch: %w", err)
 		}
-		if len(rows) == 0 {
-			log.Warn("industry_sync: source returned empty list")
-			return 0, nil
+		clean, rejected, qualityErr := cleanIndustries(rows)
+		if qualityErr != nil {
+			return 0, fmt.Errorf("industry_sync: quality gate: %w", qualityErr)
 		}
-		log.Info("industry_sync: fetched", zap.Int("count", len(rows)))
+		log.Info("industry_sync: fetched", zap.Int("count", len(clean)), zap.Int("rejected", rejected))
 
 		res := db.WithContext(ctx).Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "code"}},
 			DoUpdates: clause.AssignmentColumns([]string{
 				"name", "level", "parent_code",
 			}),
-		}).Create(rows)
+		}).Create(clean)
 		if res.Error != nil {
 			return 0, fmt.Errorf("industry_sync: upsert: %w", res.Error)
 		}

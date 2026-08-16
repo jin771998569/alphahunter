@@ -34,11 +34,11 @@ func StockListSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int,
 		if err != nil {
 			return 0, fmt.Errorf("fetch stock list: %w", err)
 		}
-		if len(stocks) == 0 {
-			log.Warn("stock_list_sync: source returned empty list")
-			return 0, nil
+		clean, rejected, qualityErr := cleanStocks(stocks)
+		if qualityErr != nil {
+			return 0, fmt.Errorf("stock_list_sync: quality gate: %w", qualityErr)
 		}
-		log.Info("stock_list_sync: fetched", zap.Int("count", len(stocks)))
+		log.Info("stock_list_sync: fetched", zap.Int("count", len(clean)), zap.Int("rejected", rejected))
 
 		// Upsert in batches of 200 (avoid huge SQL with 12k rows).
 		result := db.WithContext(ctx).Clauses(clause.OnConflict{
@@ -46,7 +46,7 @@ func StockListSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int,
 			DoUpdates: clause.AssignmentColumns([]string{
 				"symbol", "name", "market", "is_active", "extra", "updated_at",
 			}),
-		}).CreateInBatches(stocks, 200)
+		}).CreateInBatches(clean, 200)
 
 		if result.Error != nil {
 			return 0, fmt.Errorf("upsert stock list: %w", result.Error)
@@ -66,15 +66,16 @@ func StockListSyncOnce(ctx context.Context, src source.Source, db *gorm.DB, log 
 	if err != nil {
 		return 0, err
 	}
-	if len(stocks) == 0 {
-		return 0, nil
+	clean, _, qualityErr := cleanStocks(stocks)
+	if qualityErr != nil {
+		return 0, qualityErr
 	}
 	result := db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "ts_code"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"symbol", "name", "market", "is_active", "extra", "updated_at",
 		}),
-	}).CreateInBatches(stocks, 200)
+	}).CreateInBatches(clean, 200)
 	return int(result.RowsAffected), result.Error
 }
 

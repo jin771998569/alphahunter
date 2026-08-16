@@ -56,20 +56,21 @@ func QuoteSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int, err
 		if err != nil {
 			return 0, fmt.Errorf("quote_sync: fetch: %w", err)
 		}
-		if len(snapshots) == 0 {
-			log.Warn("quote_sync: source returned empty snapshot set")
-			return 0, nil
+		clean, rejected, qualityErr := cleanQuotes(snapshots, codes)
+		if qualityErr != nil {
+			return 0, fmt.Errorf("quote_sync: quality gate: %w", qualityErr)
 		}
+		log.Info("quote_sync: quality accepted", zap.Int("count", len(clean)), zap.Int("rejected", rejected))
 
 		// Stamp snapshot_time = now so every row in this run shares the
 		// same wall-clock time. Using UTC keeps cross-region comparisons
 		// sane; callers filter by Asia/Shanghai at read time.
 		now := time.Now().UTC()
-		for i := range snapshots {
-			snapshots[i].SnapshotTime = now
+		for i := range clean {
+			clean[i].SnapshotTime = now
 		}
 
-		res := db.WithContext(ctx).CreateInBatches(snapshots, quoteBatchSize)
+		res := db.WithContext(ctx).CreateInBatches(clean, quoteBatchSize)
 		if res.Error != nil {
 			return 0, fmt.Errorf("quote_sync: insert: %w", res.Error)
 		}
