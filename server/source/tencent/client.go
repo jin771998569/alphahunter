@@ -81,7 +81,7 @@ func (c *Client) getKline(ctx context.Context, path string) ([]byte, error) {
 }
 
 func (c *Client) get(ctx context.Context, baseURL, path string) ([]byte, error) {
-	return source.Retry(ctx, source.DefaultRetryPolicy, func(ctx context.Context) ([]byte, error) {
+	return source.RetryNamed(ctx, source.DefaultRetryPolicy, "tencent", "HTTP", func(ctx context.Context) ([]byte, error) {
 		return c.getOnce(ctx, baseURL, path)
 	})
 }

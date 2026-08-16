@@ -114,7 +114,7 @@ func (c *Client) Call(ctx context.Context, apiName string, params map[string]any
 		return nil, source.Wrap("marshal", source.ErrSourceUnavailable)
 	}
 
-	return source.Retry(ctx, source.DefaultRetryPolicy, func(ctx context.Context) (*apiResponse, error) {
+	return source.RetryNamed(ctx, source.DefaultRetryPolicy, "tushare", "Call", func(ctx context.Context) (*apiResponse, error) {
 		return c.callOnce(ctx, body)
 	})
 }

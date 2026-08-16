@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"alphahunter/core/metrics"
 )
 
 // RetryPolicy bounds attempts made against one provider before Manager gets
@@ -24,6 +26,11 @@ var DefaultRetryPolicy = RetryPolicy{
 // meaningful to retry against the same endpoint. ErrNotImplemented remains a
 // fallback-routing signal, not a retry signal.
 func Retry[T any](ctx context.Context, policy RetryPolicy, op func(context.Context) (T, error)) (T, error) {
+	return RetryNamed(ctx, policy, "unknown", "unknown", op)
+}
+
+// RetryNamed is Retry with bounded labels for operational metrics.
+func RetryNamed[T any](ctx context.Context, policy RetryPolicy, sourceName, operation string, op func(context.Context) (T, error)) (T, error) {
 	policy = normalizeRetryPolicy(policy)
 	var zero T
 	var lastErr error
@@ -42,6 +49,7 @@ func Retry[T any](ctx context.Context, policy RetryPolicy, op func(context.Conte
 		if !isRetryableSameSource(err) || attempt == policy.MaxAttempts {
 			return zero, err
 		}
+		metrics.RecordSourceRetry(sourceName, operation)
 
 		if delay > 0 {
 			timer := time.NewTimer(delay)
