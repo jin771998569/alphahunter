@@ -114,6 +114,13 @@ func (c *Client) Call(ctx context.Context, apiName string, params map[string]any
 		return nil, source.Wrap("marshal", source.ErrSourceUnavailable)
 	}
 
+	return source.Retry(ctx, source.DefaultRetryPolicy, func(ctx context.Context) (*apiResponse, error) {
+		return c.callOnce(ctx, body)
+	})
+}
+
+func (c *Client) callOnce(ctx context.Context, body []byte) (*apiResponse, error) {
+
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, source.Wrap("new-request", source.ErrSourceUnavailable)

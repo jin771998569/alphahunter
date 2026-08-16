@@ -81,6 +81,12 @@ func (c *Client) getKline(ctx context.Context, path string) ([]byte, error) {
 }
 
 func (c *Client) get(ctx context.Context, baseURL, path string) ([]byte, error) {
+	return source.Retry(ctx, source.DefaultRetryPolicy, func(ctx context.Context) ([]byte, error) {
+		return c.getOnce(ctx, baseURL, path)
+	})
+}
+
+func (c *Client) getOnce(ctx context.Context, baseURL, path string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		return nil, source.Wrap("tencent:new-request", source.ErrBadRequest)
