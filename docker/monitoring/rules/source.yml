@@ -50,6 +50,49 @@ groups:
             常见：akshare 公开端点被风控 / tushare 401 持续 / 网络问题
             看 server log + docker compose ps 看 backend 是否在跑。
 
+      # warning: source error rate > 20% 持续 5m
+      # 比 50% 的严重告警更早暴露 provider 退化，但过滤掉低流量噪声。
+      - alert: SourceFetchErrorRateElevated
+        expr: |
+          (
+            sum by (source, method) (rate(source_errors_total[5m]))
+            /
+            sum by (source, method) (rate(source_fetch_total[5m]))
+          ) > 0.2
+          and
+          sum by (source, method) (rate(source_fetch_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          component: source
+        annotations:
+          summary: "alphahunter source {{ $labels.source }} {{ $labels.method }} 错误率升高"
+          description: |
+            source={{ $labels.source }} method={{ $labels.method }}
+            过去 5min 错误率 {{ $value | humanizePercentage }} (> 20%)
+            先检查 source_errors_total 的 kind，再判断是否需要切换或修复 provider。
+
+      # warning: quality rejection rate > 10% 持续 5m
+      # denominator includes both accepted and rejected rows for the domain.
+      - alert: SourceQualityRejectionRateHigh
+        expr: |
+          (
+            sum by (domain) (rate(source_quality_rows_total{status="rejected"}[5m]))
+            /
+            sum by (domain) (rate(source_quality_rows_total[5m]))
+          ) > 0.1
+          and
+          sum by (domain) (rate(source_quality_rows_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          component: data-quality
+        annotations:
+          summary: "alphahunter {{ $labels.domain }} 数据质量拒绝率过高"
+          description: |
+            domain={{ $labels.domain }} 过去 5min 拒绝率 {{ $value | humanizePercentage }} (> 10%)
+            可能是上游字段变更、代码/日期污染或返回了异常行情；检查 source_quality_rejected_total。
+
       # critical: 所有 source 都失败 (error_exhausted 持续)
       # "exhausted" 标签 = primary + 所有 fallback 都 transient 失败
       # 这是 "整个数据源链断了" 的最严重信号
