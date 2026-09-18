@@ -101,14 +101,22 @@ func (p *EastMoneyProvider) Fetch(ctx context.Context, tsCode string, since time
 	out := make([]News, 0, len(raw))
 	for _, r := range raw {
 		out = append(out, News{
-			Title:   r.Title,
+			// G24.8: 请求里声明了 preTag/postTag=<em>，命中关键词会被
+			// 高亮标签包住，原样入库后每条标题都带着 <em> 垃圾。
+			Title:   stripEm(r.Title),
 			URL:     r.URL,
 			Source:  p.cfg.Name,
 			PubTime: parsePubTime(r.Date),
-			Summary: r.Content,
+			Summary: stripEm(r.Content),
 		})
 	}
 	return out, nil
+}
+
+// stripEm removes the <em> / </em> highlight wrappers the search API
+// puts around keyword hits (see the preTag/postTag request params).
+func stripEm(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "<em>", ""), "</em>", "")
 }
 
 // ---- internal: HTTP + JSONP strip ----
