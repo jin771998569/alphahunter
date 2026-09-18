@@ -49,10 +49,12 @@ func TestEastMoney_Success(t *testing.T) {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		// Return JSONP wrapping a realistic eastmoney response.
+		// G24.5: 字段名/时间格式以真实上游为准（date = 北京时间
+		// "2006-01-02 15:04:05"，不是 showTime，也不是 RFC3339）。
 		w.Header().Set("Content-Type", "application/javascript")
 		body := `jQuery({"result":{"cmsArticleWebOld":[
-			{"title":"600519 业绩超预期","url":"https://example.com/1","content":"茅台前三季度净利润同比+18%","showTime":"2026-07-02T10:00:00Z"},
-			{"title":"600519 机构调研","url":"https://example.com/2","content":"多家基金调研","showTime":"2026-07-01T09:00:00Z"}
+			{"title":"600519 业绩超预期","url":"https://example.com/1","content":"茅台前三季度净利润同比+18%","date":"2026-07-02 10:00:00"},
+			{"title":"600519 机构调研","url":"https://example.com/2","content":"多家基金调研","date":"2026-07-01 09:00:00"}
 		]}})`
 		_, _ = w.Write([]byte(body))
 	}))
@@ -77,13 +79,16 @@ func TestEastMoney_Success(t *testing.T) {
 	if items[0].Title == "" || items[0].URL == "" {
 		t.Errorf("missing fields: %+v", items[0])
 	}
+	if items[0].PubTime.IsZero() {
+		t.Errorf("PubTime should parse from the date field, got zero")
+	}
 }
 
 func TestEastMoney_SinceFilter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := `jQuery({"result":{"cmsArticleWebOld":[
-			{"title":"old","url":"u","content":"","showTime":"2026-01-01T00:00:00Z"},
-			{"title":"new","url":"u","content":"","showTime":"2026-07-01T00:00:00Z"}
+			{"title":"old","url":"u","content":"","date":"2026-01-01 00:00:00"},
+			{"title":"new","url":"u","content":"","date":"2026-07-01 00:00:00"}
 		]}})`
 		_, _ = w.Write([]byte(body))
 	}))
