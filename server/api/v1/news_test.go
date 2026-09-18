@@ -69,7 +69,10 @@ func TestGetNewsByDate_Empty(t *testing.T) {
 
 func TestGetNewsByDate_OK(t *testing.T) {
 	r, db := newsHandlerTestRouter(t)
-	now := time.Now()
+	// G24.4: handler 默认查 UTC 当天；此处原本用本地时区的 Y/M/D 拼一个
+	// "UTC 零点"，在 +08 时区 0 点到 8 点之间运行会拼出 UTC 的"明天"，
+	// 种进去的行全部落在查询窗口外 → 稳定 404。改为直接取 UTC 当天。
+	now := time.Now().UTC()
 	asOf := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	for i, code := range []string{"600519.SH", "000001.SZ", "601318.SH"} {
 		db.Create(&model.News{
