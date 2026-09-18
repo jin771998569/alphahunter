@@ -314,7 +314,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page page-shell">
     <!-- 顶 bar：标题 + 综合分 hero + 建议 -->
     <header
       v-if="data"
@@ -322,6 +322,7 @@ onBeforeUnmount(() => {
       :class="`dir-${scoreClass}`"
     >
       <div>
+        <div class="hero-eyebrow">RESEARCH DESK</div>
         <h1 class="page-title">
           技术分析
         </h1>
@@ -552,9 +553,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -579,6 +579,13 @@ onBeforeUnmount(() => {
 }
 .topbar > div:first-child {
   flex: 1;
+}
+.hero-eyebrow {
+  margin-bottom: var(--space-2);
+  color: var(--brand-teal, var(--brand));
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.12em;
 }
 .page-title {
   font-size: var(--font-xl);
@@ -666,7 +673,7 @@ onBeforeUnmount(() => {
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;

@@ -7,6 +7,7 @@ import {
   type FinancialHistoryItem,
   type FinancialSnapshot,
 } from '@/api/fundamental'
+import PageHeader from '@/components/ui/PageHeader.vue'
 
 const tsCode = ref('600519.SH')
 const snapshot = ref<FinancialSnapshot | null>(null)
@@ -84,18 +85,14 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
 </script>
 
 <template>
-  <div class="page">
-    <!-- 顶 bar -->
-    <header class="topbar">
-      <div>
-        <h1 class="page-title">
-          基本面分析
-        </h1>
-        <p class="muted">
-          三表 + 关键指标历史 · 同比环比
-        </p>
-      </div>
-      <div class="search">
+  <div class="page page-shell">
+    <PageHeader
+      eyebrow="RESEARCH DESK"
+      title="基本面分析"
+      summary="三表、关键指标历史与同比环比"
+    >
+      <template #actions>
+        <div class="search">
         <el-input
           v-model="tsCode"
           placeholder="600519.SH"
@@ -109,8 +106,9 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
         >
           查询
         </el-button>
-      </div>
-    </header>
+        </div>
+      </template>
+    </PageHeader>
 
     <div
       v-if="error"
@@ -312,9 +310,8 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -375,7 +372,7 @@ function fmtIndicator(row: { value: number | null | undefined; format: string })
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;

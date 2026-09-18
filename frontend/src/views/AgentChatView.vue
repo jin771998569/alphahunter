@@ -112,10 +112,11 @@ const onStrategyChange = () => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page page-shell">
     <!-- 顶 bar：标题 + 股票 + 策略 -->
     <header class="topbar">
       <div>
+        <div class="hero-eyebrow">AI RESEARCH</div>
         <h1 class="page-title">
           Agent 策略问股
         </h1>
@@ -226,9 +227,8 @@ const onStrategyChange = () => {
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -246,6 +246,13 @@ const onStrategyChange = () => {
 }
 .topbar > div:first-child {
   flex: 1;
+}
+.hero-eyebrow {
+  margin-bottom: var(--space-2);
+  color: var(--brand-teal, var(--brand));
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.12em;
 }
 .page-title {
   font-size: var(--font-xl);
@@ -273,7 +280,7 @@ const onStrategyChange = () => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;

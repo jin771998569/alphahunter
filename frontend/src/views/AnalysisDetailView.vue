@@ -99,7 +99,7 @@ const fmtTime = (ts?: string) => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page page-shell">
     <!-- 顶 bar：返回 + 标题 + 操作 hero -->
     <header class="topbar">
       <div
@@ -118,8 +118,9 @@ const fmtTime = (ts?: string) => {
         <div class="hero-score mono">
           {{ Math.round(report.score) }}
         </div>
-        <div class="hero-meta">
-          <div class="hero-code">
+      <div class="hero-meta">
+        <div class="hero-eyebrow">AI RESEARCH</div>
+        <div class="hero-code">
             {{ report.ts_code }}
           </div>
           <div
@@ -386,9 +387,8 @@ const fmtTime = (ts?: string) => {
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -455,6 +455,12 @@ const fmtTime = (ts?: string) => {
   flex-direction: column;
   gap: 4px;
 }
+.hero-eyebrow {
+  color: var(--brand-teal, var(--brand));
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
 .hero-code {
   font-size: var(--font-lg);
   font-weight: 600;
@@ -505,7 +511,7 @@ const fmtTime = (ts?: string) => {
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;

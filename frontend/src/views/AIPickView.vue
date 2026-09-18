@@ -16,6 +16,8 @@ import {
   toNum,
   type AIPickRow,
 } from '@/api/ai_pick'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import SignalTag from '@/components/ui/SignalTag.vue'
 
 const today = dayjs().format('YYYY-MM-DD')
 const date = ref<string>(today)
@@ -75,27 +77,32 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="ai-pick-view">
-    <header class="view-head">
-      <h1>AI 选股</h1>
-      <p class="subtitle">LLM 生成的每日 buy / sell / hold 信号</p>
-    </header>
-
-    <section class="controls">
-      <label class="date-label">
-        <span>日期</span>
-        <input
-          v-model="date"
-          type="date"
-          :max="today"
-          class="date-input"
-          @change="load"
+  <div class="ai-pick-view page-shell">
+    <PageHeader
+      eyebrow="AI RESEARCH"
+      title="AI 选股"
+      summary="LLM 生成的每日 buy / sell / hold 信号"
+    >
+      <template #actions>
+        <SignalTag
+          :label="hasData ? `${items.length} 个信号` : '等待生成'"
+          :tone="hasData ? 'brand' : 'neutral'"
         />
-      </label>
-      <button :disabled="loading" class="btn" @click="load">
-        {{ loading ? '加载中…' : '刷新' }}
-      </button>
-    </section>
+        <label class="date-label">
+          <span>日期</span>
+          <input
+            v-model="date"
+            type="date"
+            :max="today"
+            class="date-input"
+            @change="load"
+          />
+        </label>
+        <button :disabled="loading" class="btn" @click="load">
+          {{ loading ? '加载中…' : '刷新' }}
+        </button>
+      </template>
+    </PageHeader>
 
     <section v-if="error" class="error-banner">
       加载失败：{{ error }}
@@ -161,9 +168,8 @@ onMounted(load)
 
 <style scoped>
 .ai-pick-view {
-  padding: var(--space-4) var(--space-6);
-  max-width: 1200px;
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
 }
 .view-head h1 {
   margin: 0 0 var(--space-1) 0;
@@ -196,7 +202,7 @@ onMounted(load)
 }
 .btn {
   padding: var(--space-1) var(--space-3);
-  background: var(--brand);
+  background: var(--brand-teal, var(--brand));
   color: white;
   border: none;
   border-radius: var(--radius-sm);
@@ -209,8 +215,9 @@ onMounted(load)
 }
 .error-banner {
   padding: var(--space-3);
-  background: var(--color-danger-bg);
-  color: var(--color-danger);
+  background: var(--up-soft);
+  color: var(--up);
+  border: 1px solid var(--up);
   border-radius: var(--radius-sm);
   margin-bottom: var(--space-3);
 }

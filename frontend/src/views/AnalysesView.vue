@@ -8,6 +8,7 @@ import {
   createAnalysis,
   type AnalysisReport,
 } from '@/api/analyses'
+import PageHeader from '@/components/ui/PageHeader.vue'
 
 const router = useRouter()
 
@@ -125,18 +126,14 @@ const fmtScore = (s: number) => (s ?? 0).toFixed(0)
 </script>
 
 <template>
-  <div class="page">
-    <!-- 顶 bar -->
-    <header class="topbar">
-      <div>
-        <h1 class="page-title">
-          决策报告
-        </h1>
-        <p class="muted">
-          AI 分析历史 · 评分 · 操作建议 · 状态
-        </p>
-      </div>
-      <div class="hero-stats">
+  <div class="page page-shell">
+    <PageHeader
+      eyebrow="AI RESEARCH"
+      title="决策报告"
+      summary="AI 分析历史 · 评分 · 操作建议 · 状态"
+    >
+      <template #actions>
+        <div class="hero-stats">
         <div class="stat">
           <div class="stat-value mono">
             {{ stats.success }}
@@ -161,14 +158,15 @@ const fmtScore = (s: number) => (s ?? 0).toFixed(0)
             失败
           </div>
         </div>
-      </div>
-      <el-button
-        type="primary"
-        @click="dialogVisible = true"
-      >
-        新建分析
-      </el-button>
-    </header>
+        </div>
+        <el-button
+          type="primary"
+          @click="dialogVisible = true"
+        >
+          新建分析
+        </el-button>
+      </template>
+    </PageHeader>
 
     <!-- 过滤条 -->
     <div class="filter-bar">
@@ -331,9 +329,8 @@ const fmtScore = (s: number) => (s ?? 0).toFixed(0)
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -397,7 +394,7 @@ const fmtScore = (s: number) => (s ?? 0).toFixed(0)
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;

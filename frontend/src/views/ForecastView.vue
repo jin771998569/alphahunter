@@ -10,6 +10,7 @@ import {
   type ForecastRankItem,
   type ForecastResp,
 } from '@/api/forecast'
+import PageHeader from '@/components/ui/PageHeader.vue'
 
 const route = useRoute()
 
@@ -104,26 +105,19 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page">
-    <!-- 顶 bar：标题 + 模型元信息 -->
-    <header class="topbar">
-      <div>
-        <h1 class="page-title">
-          AI 预测
-        </h1>
-        <p class="muted">
-          单股预测 · Top 20 排行 · 置信度分布
-          <span
-            v-if="rankMeta"
-            class="meta-sep"
-          >|</span>
-          <span
-            v-if="rankMeta"
-            class="mono"
-          >{{ rankMeta.model_name }}@{{ rankMeta.version }} · horizon={{ rankMeta.horizon }}d</span>
-        </p>
-      </div>
-    </header>
+  <div class="page page-shell">
+    <PageHeader
+      eyebrow="RESEARCH DESK"
+      title="AI 预测"
+      summary="单股预测、Top 20 排行与置信度分布"
+    >
+      <template #actions>
+        <span
+          v-if="rankMeta"
+          class="model-meta mono"
+        >{{ rankMeta.model_name }}@{{ rankMeta.version }} · horizon={{ rankMeta.horizon }}d</span>
+      </template>
+    </PageHeader>
 
     <div
       v-if="error"
@@ -360,9 +354,8 @@ onMounted(() => {
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -382,7 +375,7 @@ onMounted(() => {
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;
