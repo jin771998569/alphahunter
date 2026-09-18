@@ -217,6 +217,11 @@ var (
 	// unavailable; handler 503s in that case.
 	AH_NEWS_SVC *service.NewsService
 
+	// AH_KNOWLEDGE_SVC is the owner-scoped private research-material
+	// ingestion and evidence search service (Phase G23.0). It is nil
+	// when knowledge.enabled=false or the database is unavailable.
+	AH_KNOWLEDGE_SVC *service.KnowledgeService
+
 	// AH_AUTO_TRADE_SVC is the G20.1 paper-trade orchestrator
 	// that turns ai_pick signals into position_transaction rows
 	// in a per-user "AI 模拟盘" portfolio. Depends on db +
