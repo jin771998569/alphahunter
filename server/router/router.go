@@ -202,19 +202,6 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/large-order/:tsCode", v1.GetLargeOrderByCodeHandler)
 		apiV1.GET("/cancel-signal/:tsCode", v1.GetCancelSignalByCodeHandler)
 
-		// G18.10 extra signals (orderbook imbalance + spread
-		// widening + book lock) — same shape as cancel-signal:
-		//   /orderbook-imbalance/:tsCode?minutes= → extreme buy/sell
-		//   /spread-signal/:tsCode?minutes=        → widening events
-		//   /book-lock/:tsCode?minutes=            → crossed/locked L1 events
-		// Backing service: G18.10a OrderBookImbalanceService +
-		// SpreadSignalService + G18.10 cleanup
-		// BookLockSignalService. No write paths; the
-		// extra_signals_sync cron writes the data.
-		apiV1.GET("/orderbook-imbalance/:tsCode", v1.GetOrderBookImbalanceByCodeHandler)
-		apiV1.GET("/spread-signal/:tsCode", v1.GetSpreadSignalByCodeHandler)
-		apiV1.GET("/book-lock/:tsCode", v1.GetBookLockSignalByCodeHandler)
-
 		// AI 选股 (Phase G19.1) — ai_pick table read + generate.
 		//   /ai-pick?date=                     → all picks for a date
 		//   /ai-pick/code/:tsCode?days=        → history for one code
@@ -320,6 +307,23 @@ func InitRouter() *gin.Engine {
 				authed.GET("/paper-trade/win-rate", paperH.GetPaperTradeWinRate)
 				authed.GET("/paper-trade/equity-curve", paperH.GetPaperTradeEquityCurve)
 			}
+			// G18.10 extra signals (orderbook imbalance + spread
+			// widening + book lock) — same shape as cancel-signal:
+			//   /orderbook-imbalance/:tsCode?minutes= → extreme buy/sell
+			//   /spread-signal/:tsCode?minutes=        → widening events
+			//   /book-lock/:tsCode?minutes=            → crossed/locked L1 events
+			// Backing service: G18.10a OrderBookImbalanceService +
+			// SpreadSignalService + G18.10 cleanup
+			// BookLockSignalService. No write paths; the
+			// extra_signals_sync cron writes the data.
+			// G24.3: must stay inside the authed group — the handlers
+			// read middleware.CtxUserID and 401 when it's unset, so
+			// mounting them on apiV1 (no Auth) 401'd every request,
+			// valid Bearer token included (same bug class as the
+			// G24.2 paper-trade fix).
+			authed.GET("/orderbook-imbalance/:tsCode", v1.GetOrderBookImbalanceByCodeHandler)
+			authed.GET("/spread-signal/:tsCode", v1.GetSpreadSignalByCodeHandler)
+			authed.GET("/book-lock/:tsCode", v1.GetBookLockSignalByCodeHandler)
 		}
 	}
 
