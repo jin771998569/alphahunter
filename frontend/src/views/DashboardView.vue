@@ -14,7 +14,9 @@ const watchlist = useWatchlistStore()
 const newCode = ref('')
 
 onMounted(async () => {
-  await Promise.all([store.loadIndices(), store.loadSectors(2), watchlist.load()])
+  // G24.4: /industries 的 ?level= 真正生效后，level=2 只会拿到空列表
+  // （库内行业数据全是 level=1），看板"热点板块"直接清零——拉全量。
+  await Promise.all([store.loadIndices(), store.loadSectors(), watchlist.load()])
   // 把自选股 codes 同步到 market store 的 watchCodes 字段（refreshRealtime 用）
   store.setWatchCodes(watchlist.items.map((i) => i.ts_code))
   await Promise.all([store.refreshRealtime(), loadAllSparklines()])
