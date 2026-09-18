@@ -473,10 +473,11 @@ const fmtTime = (ts?: string) => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page page-shell">
     <!-- 顶 bar：标题 + 操作 -->
     <header class="topbar">
       <div>
+        <div class="hero-eyebrow">PORTFOLIO DESK</div>
         <h1 class="page-title">
           回测
         </h1>
@@ -846,9 +847,8 @@ const fmtTime = (ts?: string) => {
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -864,7 +864,7 @@ const fmtTime = (ts?: string) => {
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;

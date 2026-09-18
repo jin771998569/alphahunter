@@ -18,9 +18,10 @@ const roadmap = [
 </script>
 
 <template>
-  <div class="page">
+  <div class="page page-shell">
     <header class="topbar">
       <div>
+        <div class="hero-eyebrow">SYSTEM CONTROL</div>
         <h1 class="page-title">
           关于 alphahunter
         </h1>
@@ -90,9 +91,8 @@ const roadmap = [
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: 960px;
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -121,7 +121,7 @@ const roadmap = [
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;

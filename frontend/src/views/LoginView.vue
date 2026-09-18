@@ -160,14 +160,14 @@ async function submit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-primary);
+  background: radial-gradient(circle at 50% 0%, var(--brand-teal-soft, var(--brand-soft)), transparent 42%), var(--bg-primary);
   padding: var(--space-6);
 }
 
 .login-card {
   width: 100%;
   max-width: 420px;
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   padding: var(--space-8);
@@ -187,7 +187,7 @@ async function submit() {
   width: 48px;
   height: 48px;
   border-radius: var(--radius-md);
-  background: linear-gradient(135deg, var(--brand) 0%, var(--up) 100%);
+  background: linear-gradient(145deg, var(--brand-teal, var(--brand)) 0%, var(--brand-strong) 100%);
   display: flex;
   align-items: center;
   justify-content: center;

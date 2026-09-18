@@ -402,9 +402,10 @@ watch(expandedRows, (rows) => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page page-shell">
     <header class="topbar">
       <div>
+        <div class="hero-eyebrow">PORTFOLIO DESK</div>
         <h1 class="page-title">投资组合</h1>
         <p class="muted">多组合管理 · 初始资金 · 持仓 P&L（点行展开管理）</p>
       </div>
@@ -734,9 +735,8 @@ watch(expandedRows, (rows) => {
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -780,7 +780,7 @@ watch(expandedRows, (rows) => {
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   padding: var(--space-4) var(--space-2);

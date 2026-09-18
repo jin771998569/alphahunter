@@ -54,6 +54,15 @@ select:focus-visible {
   background: var(--surface-subtle, var(--bg-tertiary));
 }
 
+.hero-eyebrow {
+  margin-bottom: var(--space-2);
+  color: var(--brand-teal, var(--brand));
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
 a {
   color: var(--brand);
   text-decoration: none;

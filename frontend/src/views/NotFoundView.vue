@@ -48,7 +48,7 @@ const router = useRouter()
   pointer-events: none;
 }
 .nf-card {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   padding: var(--space-10) var(--space-8);

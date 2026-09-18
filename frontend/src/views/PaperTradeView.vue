@@ -263,8 +263,9 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="paper-trade-view">
+  <div class="paper-trade-view page-shell">
     <header class="view-head">
+      <div class="hero-eyebrow">PORTFOLIO DESK</div>
       <h1>AI 模拟盘</h1>
       <p class="subtitle">
         跟踪 G20.2 auto-trade 把 ai_pick 信号转 paper transaction 的表现
@@ -423,9 +424,8 @@ onMounted(load)
 
 <style scoped>
 .paper-trade-view {
-  padding: var(--space-4) var(--space-6);
-  max-width: 1200px;
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
 }
 .view-head h1 {
   margin: 0 0 var(--space-1) 0;
@@ -569,7 +569,7 @@ onMounted(load)
 .stat-sub.pl-up { color: var(--color-up, #f56c6c); }
 .stat-sub.pl-down { color: var(--color-down, #67c23a); }
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;
