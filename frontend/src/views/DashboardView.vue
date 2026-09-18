@@ -118,11 +118,16 @@ function toNumber(v: unknown): number | null {
   return null
 }
 
-function fmtPrice(v: number | null, digits = 2) {
-  return v == null ? '—' : v.toFixed(digits)
+// G24.4: fmt 入参放宽到 unknown 并先过 toNumber——store 里残留的
+// 字符串数值一旦漏进来，.toFixed 直接抛 TypeError，整个看板渲染
+// 冻结（表现为报价永远 "—"、状态停在"等待同步"）。
+function fmtPrice(v: unknown, digits = 2) {
+  const n = toNumber(v)
+  return n == null ? '—' : n.toFixed(digits)
 }
-function fmtPct(v: number | null) {
-  return v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
+function fmtPct(v: unknown) {
+  const n = toNumber(v)
+  return n == null ? '—' : `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
 }
 function fmtTime(ts?: string | number) {
   if (ts == null) return '—'
