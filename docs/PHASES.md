@@ -1090,6 +1090,17 @@ prompt 集成（`5892bbd`）。
 | 关键 commit | `62a2245` → `2a6ff8d` → `562f952` → `868a3d2` → `a0695d5` |
 | 已知边界 | 当前为 owner-scoped lexical retrieval；市场行情事实、引用规范化、向量 / rerank、主动雷达和 LLM 研究编排留给后续 G23.x 变更。原文不写入日志，API 只在文档详情接口按权限返回。 |
 
+## G23.1 — 市场事实层（🟡 branch `g23-market-research`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 把行情、日线、财务披露和新闻统一成可查询、可回溯的事实记录，为市场雷达和研究 Agent 提供稳定证据接口。 |
+| 设计 | `Fact` 携带 subject、metric、value、observed_at、as_of、source、source_record_id、freshness 和 confidence；事实服务按 `as_of` 截面过滤、按来源优先级选择最新事实，并保留来源冲突记录。数值先以字符串保存，避免浮点转换破坏精度。 |
+| 交付 | `market_facts` + `market_fact_sources` 两张表；行情 / 日线 / 财务 / 新闻适配器；默认关闭的 `market_facts_sync` 作业；认证只读 API：`/facts/latest`、`/facts/history`、`/facts/conflicts`。 |
+| 关键文件 | `server/facts/`、`server/model/market_fact*.go`、`server/service/market_facts_service.go`、`server/service/market_fact_adapters.go`、`server/jobs/market_facts_sync.go`、`server/api/v1/market_facts.go` |
+| 关键决策 | Fact 是证据，不是交易信号；财务报告期放在 `observed_at`，披露日放在 `as_of`；同步作业只读既有落库数据，不绕过 source Manager 产生网络扇出；所有 facts API 放在 JWT 认证组内。 |
+| 已知边界 | 当前适配器覆盖已落库的核心表，行业事实、公告全文语义和冲突裁决 UI 留给后续阶段；同步作业每类表按固定批量处理，默认不开启，需先观察数据量与 freshness 再启用。 |
+
 ## 维护说明
 
 ---
