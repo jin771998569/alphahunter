@@ -140,6 +140,15 @@ type Knowledge struct {
 	SearchMaxResults  int   `mapstructure:"search_max_results"`
 }
 
+// Facts controls the evidence-oriented market facts read model.
+type Facts struct {
+	Enabled            bool          `mapstructure:"enabled"`
+	MaxQueryResults    int           `mapstructure:"max_query_results"`
+	StaleAfterRealtime time.Duration `mapstructure:"stale_after_realtime"`
+	StaleAfterIntraday time.Duration `mapstructure:"stale_after_intraday"`
+	StaleAfterDaily    time.Duration `mapstructure:"stale_after_daily"`
+}
+
 // DailyAnalysis block (Phase G10.3). Stocks is a comma-separated
 // watchlist used by jobs/daily_analysis.go.
 type DailyAnalysis struct {
@@ -457,6 +466,7 @@ type Config struct {
 	Scheduler       Scheduler       `mapstructure:"scheduler"`
 	News            News            `mapstructure:"news"`
 	Knowledge       Knowledge       `mapstructure:"knowledge"`
+	Facts           Facts           `mapstructure:"facts"`
 	Notify          Notify          `mapstructure:"notify"`
 	DailyAnalysis   DailyAnalysis   `mapstructure:"daily_analysis"`
 	WS              WS              `mapstructure:"ws"`

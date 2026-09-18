@@ -76,11 +76,12 @@ func InitScheduler(
 	// G18.5 hardcoded defaults via resolvedDepthTimeouts /
 	// resolvedLargeOrderTimeouts.
 	deps := jobs.DispatchDeps{
-		Mgr:         mgr,
-		DB:          db,
-		AnalysisSvc: analysisSvc,
-		NotifyMgr:   notifyMgr,
-		ForecastSvc: forecastSvc,
+		Mgr:            mgr,
+		DB:             db,
+		AnalysisSvc:    analysisSvc,
+		NotifyMgr:      notifyMgr,
+		ForecastSvc:    forecastSvc,
+		MarketFactsSvc: global.AH_MARKET_FACTS_SVC,
 		PollerTimeouts: jobs.PankouPollerTimeouts{
 			DepthHotTimeout:          global.AH_CONFIG.PankouConfig.DepthHotTimeout,
 			DepthColdTimeout:         global.AH_CONFIG.PankouConfig.DepthColdTimeout,

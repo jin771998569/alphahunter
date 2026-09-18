@@ -74,6 +74,14 @@ knowledge:
   chunk_overlap_runes: 160
   search_max_results: 20
 
+# 结构化市场事实层（G23.1）。只提供带来源的事实，不生成交易指令。
+facts:
+  enabled: true
+  max_query_results: 100
+  stale_after_realtime: 1m
+  stale_after_intraday: 15m
+  stale_after_daily: 36h
+
 # 财务披露期增量同步：每次只处理有限股票并对上游请求做保守限速。
 financial_sync:
   max_stocks_per_run: 300
@@ -146,6 +154,12 @@ scheduler:
       # 财报披露月份每日 01:00 增量补齐（年报/Q1/半年报/Q3）
       spec: "0 0 1 * 1-4,7-8,10 *"
       enabled: true
+    # ---- 结构化事实层（G23.1）----
+    # 只读取已经落库的行情 / 财务 / 新闻，重建带来源的事实索引。
+    # 默认关闭，先人工验证数据量和 freshness 再启用。
+    - name: "market_facts_sync"
+      spec: "0 30 18 * * 1-5"
+      enabled: false
     # ---- AI 分析（G10.3）----
     - name: "daily_analysis"
       # 工作日 18:00 — 盘后跑当日决策仪表盘并推送

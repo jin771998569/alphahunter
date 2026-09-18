@@ -275,6 +275,12 @@ func InitRouter() *gin.Engine {
 				authed.DELETE("/knowledge/documents/:id", knowledgeH.DeleteDocument)
 				authed.GET("/knowledge/search", knowledgeH.Search)
 			}
+			if global.AH_MARKET_FACTS_SVC != nil {
+				factsH := v1.NewMarketFactsHandler(global.AH_MARKET_FACTS_SVC)
+				authed.GET("/facts/latest", factsH.GetLatest)
+				authed.GET("/facts/history", factsH.GetHistory)
+				authed.GET("/facts/conflicts", factsH.GetConflicts)
+			}
 			if global.AH_WATCHLIST_SVC != nil {
 				wlH := v1.NewWatchlistHandler(global.AH_WATCHLIST_SVC)
 				authed.GET("/watchlist", wlH.GetWatchlist)

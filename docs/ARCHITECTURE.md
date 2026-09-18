@@ -1,7 +1,7 @@
-# alphahunter · 架构设计 v2.3
+# alphahunter · 架构设计 v2.4
 
 > 项目代号：`alphahunter`
-> 文档版本：**v2.3（Go era · G23.0 knowledge foundation 同步）**
+> 文档版本：**v2.4（Go era · G23.1 market facts 同步）**
 > 适用人群：项目 owner / 后续协作者 / AI 编码 agent
 > 上一版本：v2.1（G18.x 时代快照，缺 G22 阶段全部增量）
 > 历史版本：[v1.0 Python era（已 archive）](#附录-v10-python-era-归档) —— 历史快照，跟当前代码已脱钩，请勿参考实现细节
@@ -14,11 +14,11 @@
 - §2 技术栈选型（带理由）
 - §3 系统架构图
 - §4 项目目录结构（Go era 实际布局）
-- §5 数据库 Schema（**38 张表**，G23.0 同步）
+- §5 数据库 Schema（**40 张表**，G23.1 同步）
 - §6 核心模块设计
 - §7 API 设计（Gin v1 实际路由，覆盖 G22.7 全部端点）
 - §8 性能 / 安全（G22.6 rate limit 落地）
-- §9 实施路线图（**G0-G22.1.d 已完成，G23.0 在 branch 完成**，后续 G23.x 方向）
+- §9 实施路线图（**G0-G22.1.d 已完成，G23.0/G23.1 在 branch 完成**，后续 G23.x 方向）
 - §10 风险 & 待确认事项
 - §11 交付物 & 文档链接
 
@@ -483,8 +483,17 @@ alphahunter/
 
 知识文档是 owner-scoped 的个人研究材料。原文先做换行归一化，再按稳定 rune offset 分块；chunk 的 hash、顺序和 locator 用于后续引用与重建。当前检索为数据库可移植的 lexical search，后续可在不改变证据契约的前提下增加 embedding / rerank。
 
-**38 张表总览**（G23.0 同步）：
-- 原有 36 张 + 私有研究知识 2 张 = **38**
+### 5.12 市场事实表（2 张，G23.1）
+
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `market_facts` | `model.MarketFact` | `(subject_type, subject_id, metric, observed_at, source)` UNIQUE | domain, subject, metric, value, numeric_value, unit, observed_at, as_of, source, freshness, confidence |
+| `market_fact_sources` | `model.MarketFactSource` | `(fact_id, source, source_record_id)` UNIQUE | fact_id, source, source_record_id, source_url, fetched_at, conflict_group |
+
+事实表是研究读模型，不是交易信号表。`observed_at` 表示事实对应的报告期或观测时刻；`as_of` 表示该事实何时可被当时的研究者知道。`market_fact_sources` 保留同一事实的来源记录，支持冲突审计。
+
+**40 张表总览**（G23.1 同步）：
+- 原有 36 张 + 私有研究知识 2 张 + 市场事实 2 张 = **40**
 
 > **Schema 演进纪律**：新建表 / 加列都通过 GORM model 的 struct tag 描述，启动时 `AutoMigrate` 自动同步。**不引入 alembic / migrate CLI**（AGENTS.md §3 已说明）；改动后跑一遍 `go test ./model` 验证 model 与 DB 一致。
 > **v2.1 特别提示**：v2.0 §5.7 把 job_log 列在用户域（24 张表计算时是 5+0=5），但实际 job_log 是 G14.3 跟 scheduler_jobs 配套的审计表；v2.1 拆开并按主类别归位。
@@ -655,7 +664,7 @@ core.Scheduler 包装 robfig/cron v3
 
 每个 job 走 `jobs.JobLog` 装饰器自动落 `job_log` 表（`status` / `started_at` / `finished_at` / `records_affected` / `error_message`）。
 
-### 6.8 全局状态（`global.AH_*`，G23.0 增加知识服务）
+### 6.8 全局状态（`global.AH_*`，G23.1 增加事实服务）
 
 | 单例 | 类型 | 初始化时机 |
 | --- | --- | --- |
@@ -670,6 +679,7 @@ core.Scheduler 包装 robfig/cron v3
 | `AH_ANALYSIS_SVC` | `*service.AnalysisService` | InitAnalysisService |
 | `AH_NEWS_AGG` | `*service.NewsAggregator` | InitNews |
 | `AH_KNOWLEDGE_SVC` | `*service.KnowledgeService` | InitKnowledgeService（config 开启且 DB 可用时） |
+| `AH_MARKET_FACTS_SVC` | `*service.MarketFactsService` | InitMarketFactsService（facts 开启且 DB 可用时） |
 | `AH_NOTIFY_MGR` | `*notify.Manager` | InitNotify |
 | `AH_AGENT_SVC` | `*agent.Service` | InitAgentService |
 | `AH_TECH_SVC` | `*service.TechAnalysisService` | InitTechAnalysisService |
@@ -683,7 +693,7 @@ core.Scheduler 包装 robfig/cron v3
 ## 7. API 设计
 
 > 实际路由见 `server/router/router.go`。下方表与代码 1:1 对齐，加新路由只改一个文件。
-> **G23.0 同步**：新增 5 个 JWT 保护的 owner-scoped 知识库端点；私有文档 API 不暴露给匿名请求。
+> **G23.1 同步**：新增 3 个 JWT 保护的只读事实端点；facts API 不暴露给匿名请求，并始终返回时间与来源字段。
 
 ### 7.1 系统 / 诊断 / 调度
 
@@ -807,7 +817,17 @@ core.Scheduler 包装 robfig/cron v3
 
 上传内容受配置的大小与 rune 上限约束；搜索结果带 document / chunk ID、标题、来源、locator、时间和 score，后续 Agent 必须把这些 evidence 作为回答的可追溯依据。
 
-### 7.11 WebSocket
+### 7.11 市场事实（G23.1，JWT 必须）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/facts/latest?subject_type=stock&subject_id=600519.SH&metric=close&as_of=...` | 按时间截面和来源优先级返回最新事实 |
+| GET | `/api/v1/facts/history?subject_id=600519.SH&metric=close&start=...&end=...` | 返回有稳定顺序的事实历史 |
+| GET | `/api/v1/facts/conflicts?subject_id=600519.SH&metric=close&as_of=...` | 返回匹配事实的来源记录，供冲突审计 |
+
+事实接口只读、不下单；调用方必须把 `as_of`、`observed_at`、`freshness` 和 `source_record_id` 一并展示或传给后续研究编排。
+
+### 7.12 WebSocket
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -828,7 +848,7 @@ status UPDATE 后）/ `success`（transaction commit 后）/ `failed`（markAsyn
 `service.JobPublisher` 是接口层（nil-safe），bus-backed 实现 `*BusJobPublisher` 由
 `main.go` 注入到 `BacktestService`。
 
-**70 端点 v2.3 计数**：原 v2.2 的 65 + G23.0 知识库 5 = 70（不重复计算 `/ai-pick/generate` GET mirror）。
+**73 端点 v2.4 计数**：原 v2.2 的 65 + G23.0 知识库 5 + G23.1 事实 3 = 73（不重复计算 `/ai-pick/generate` GET mirror）。
 
 ---
 
@@ -901,17 +921,17 @@ status UPDATE 后）/ `success`（transaction commit 后）/ `failed`（markAsyn
 | **G22.8** | housekeep config 收尾（`PankouConfig` +9 字段全 config-driven，viper decimal hook，0-or-explicit 一致） | `14e292a` |
 | **G22.9** | legacy worktree 清理（19 个老 / 已合并 worktree 一次性 archive + AGENTS.md §1 重写） | `4cdd678` |
 | **G23.0** 🟡 | 金融研究知识基础：owner-scoped 私有文档、稳定分块、provenance evidence、词法检索与 JWT API | `62a2245` → `a0695d5` |
+| **G23.1** 🟡 | 市场事实层：事实契约、来源与 freshness、as-of 查询、已有数据适配器、同步作业与 JWT 只读 API | `6f09f62` → `384f909` |
 
 > 详细 commit hash 列表参见 `git log --oneline main` + `docs/PHASES.md` 每个 phase 行的"关键 commit"列。
 
-### 9.2 下一阶段方向（G23.1+ · **待 owner 拍板**）
+### 9.2 下一阶段方向（G23.2+ · **待 owner 拍板**）
 
-> G23.0 已完成知识底座（当前 branch，见 §9.1）。下面列市场事实、主动雷达和研究 Agent 的后续候选方向。
+> G23.0 知识底座与 G23.1 市场事实层已在当前 branch 完成（见 §9.1）。下面列主动雷达和研究 Agent 的后续候选方向。
 > 不预设路线，由 owner 根据实际使用情况定先后。
 
 | 候选 | 前置依赖 | 预期收益 | 风险 |
 | --- | --- | --- | --- |
-| **G23.1 — market facts + evidence** | G23.0 evidence contract + existing market/news services | 将行情、财务、新闻统一成带 as-of / source / freshness 的事实卡片 | 上游口径差异、时间截面与数据新鲜度治理 |
 | **G23.2 — market radar / brief** | G23.1 facts + scheduler | 盘前 / 盘后扫描异动、公告和 watchlist 变化，生成可回溯简报 | 噪声控制、重复提醒、行情源限频 |
 | **G23.3 — research agent** | G23.1 facts + G23.2 radar + G23.0 personal KB | 对话式研究、自动引用证据、区分事实与推断 | LLM 幻觉、引用完整性、成本与延迟 |
 | **G23.4 — semantic retrieval + evaluation** | G23.0 lexical baseline + research traces | embedding / rerank、离线检索评测和回答质量回归 | 引入向量基础设施、评测集维护 |

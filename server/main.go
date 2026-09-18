@@ -38,6 +38,7 @@ func main() {
 	initialize.InitLogger()
 	initialize.InitGorm()
 	initialize.InitKnowledgeService()
+	initialize.InitMarketFactsService()
 	initialize.InitRedis()
 	mgr := initialize.InitSourceManager()
 	// WebSocket market-data hub (Phase G13.2). Depends on config +

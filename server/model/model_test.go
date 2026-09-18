@@ -78,6 +78,8 @@ func TestModelSmoke(t *testing.T) {
 		{"cancel_signal", &model.CancelSignal{}},
 		{"knowledge_documents", &model.KnowledgeDocument{}},
 		{"knowledge_chunks", &model.KnowledgeChunk{}},
+		{"market_facts", &model.MarketFact{}},
+		{"market_fact_sources", &model.MarketFactSource{}},
 	}
 
 	for _, c := range cases {

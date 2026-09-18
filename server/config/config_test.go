@@ -229,3 +229,19 @@ func TestKnowledgeConfig_Defaults(t *testing.T) {
 		t.Fatalf("unexpected knowledge search defaults: %+v", cfg)
 	}
 }
+
+func TestFactsConfig_Defaults(t *testing.T) {
+	cfg := Facts{
+		Enabled:            true,
+		MaxQueryResults:    100,
+		StaleAfterRealtime: time.Minute,
+		StaleAfterIntraday: 15 * time.Minute,
+		StaleAfterDaily:    36 * time.Hour,
+	}
+	if !cfg.Enabled || cfg.MaxQueryResults != 100 {
+		t.Fatalf("unexpected facts defaults: %+v", cfg)
+	}
+	if cfg.StaleAfterRealtime != time.Minute || cfg.StaleAfterIntraday != 15*time.Minute || cfg.StaleAfterDaily != 36*time.Hour {
+		t.Fatalf("unexpected facts freshness defaults: %+v", cfg)
+	}
+}
