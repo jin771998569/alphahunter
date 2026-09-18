@@ -244,6 +244,38 @@ func TestListStocks_HappyWithFilter(t *testing.T) {
 	}
 }
 
+func TestListStocks_Keyword(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.Create(&model.Stock{
+		TSCode: "600000.SH", Symbol: "600000", Name: "浦发银行",
+		Market: "SH", IsActive: 1,
+	}).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := db.Create(&model.Stock{
+		TSCode: "000001.SZ", Symbol: "000001", Name: "平安银行",
+		Market: "SZ", IsActive: 1,
+	}).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	mgr := source.NewManager(&mockSource{name: "m"}, nil, nil)
+	r, teardown := newRouter(t, db, mgr)
+	defer teardown()
+
+	code, body := do(t, r, "/api/v1/stocks?keyword=%E5%B9%B3%E5%AE%89")
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body=%v)", code, body)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 keyword hit, got %d", len(items))
+	}
+	first := items[0].(map[string]any)
+	if first["ts_code"] != "000001.SZ" {
+		t.Errorf("expected 000001.SZ, got %v", first["ts_code"])
+	}
+}
+
 func TestListStocks_BadMarket(t *testing.T) {
 	db := newTestDB(t)
 	mgr := source.NewManager(&mockSource{name: "m"}, nil, nil)
