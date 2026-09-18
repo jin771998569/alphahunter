@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"alphahunter/model"
 )
@@ -145,6 +149,22 @@ func TestZtPool_GetByCode_FiltersByCodeAndDays(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Errorf("got %d, want 2 (last 2 days for 600519.SH)", len(got))
+	}
+}
+
+func TestZtPool_GetByCode_DoesNotUseLimitedInSubquery(t *testing.T) {
+	db := newZtPoolTestDB(t)
+	var sqlLog bytes.Buffer
+	dryDB := db.Session(&gorm.Session{
+		DryRun: true,
+		Logger: logger.New(log.New(&sqlLog, "", 0), logger.Config{LogLevel: logger.Info}),
+	})
+	svc := NewZtPoolService(dryDB, nil)
+	if _, err := svc.GetByCode(context.Background(), "600519.SH", 30); err != nil {
+		t.Fatalf("GetByCode dry run: %v", err)
+	}
+	if strings.Contains(strings.ToUpper(sqlLog.String()), "IN (SELECT") {
+		t.Fatalf("GetByCode must avoid MySQL-incompatible limited IN subquery, SQL: %s", sqlLog.String())
 	}
 }
 

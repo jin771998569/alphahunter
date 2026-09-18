@@ -116,17 +116,25 @@ func (s *ZtPoolService) GetByCode(ctx context.Context, tsCode string, days int) 
 	if days > 365 {
 		days = 365
 	}
+	var recentDates []time.Time
+	if err := s.db.WithContext(ctx).
+		Table("zt_pool").
+		Select("DISTINCT trade_date").
+		Where("ts_code = ?", tsCode).
+		Order("trade_date desc").
+		Limit(days).
+		Pluck("trade_date", &recentDates).Error; err != nil {
+		return nil, Wrap(fmt.Sprintf("ZtPool.GetByCode:dates: %v", err), ErrInternal)
+	}
+	if len(recentDates) == 0 {
+		return []model.ZtPool{}, nil
+	}
 	var rows []model.ZtPool
 	err := s.db.WithContext(ctx).
 		Table("zt_pool AS z").
 		Select("z.*").
 		Where("z.ts_code = ?", tsCode).
-		Where("z.trade_date IN (?)", s.db.Table("zt_pool").
-			Select("DISTINCT trade_date").
-			Where("ts_code = ?", tsCode).
-			Order("trade_date desc").
-			Limit(days),
-		).
+		Where("z.trade_date IN ?", recentDates).
 		Order("z.trade_date asc").
 		Find(&rows).Error
 	if err != nil {
