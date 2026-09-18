@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"alphahunter/model"
 )
@@ -151,6 +155,27 @@ func TestTopList_GetByCode_FiltersByCodeAndDays(t *testing.T) {
 		if r.TSCode != "600519.SH" {
 			t.Errorf("row ts_code = %q, want 600519.SH (should not include 000001.SZ)", r.TSCode)
 		}
+	}
+}
+
+// TestTopList_GetByCode_DoesNotUseLimitedInSubquery guards the
+// MySQL ER 1235 fix: MySQL rejects LIMIT inside an IN subquery,
+// so GetByCode must pluck the recent trade_dates in a separate
+// query instead of nesting a limited subquery inside IN (same
+// regression as zt_pool_service).
+func TestTopList_GetByCode_DoesNotUseLimitedInSubquery(t *testing.T) {
+	db := newTopListTestDB(t)
+	var sqlLog bytes.Buffer
+	dryDB := db.Session(&gorm.Session{
+		DryRun: true,
+		Logger: logger.New(log.New(&sqlLog, "", 0), logger.Config{LogLevel: logger.Info}),
+	})
+	svc := NewTopListService(dryDB, nil)
+	if _, err := svc.GetByCode(context.Background(), "600519.SH", 30); err != nil {
+		t.Fatalf("GetByCode dry run: %v", err)
+	}
+	if strings.Contains(strings.ToUpper(sqlLog.String()), "IN (SELECT") {
+		t.Fatalf("GetByCode must avoid MySQL-incompatible limited IN subquery, SQL: %s", sqlLog.String())
 	}
 }
 

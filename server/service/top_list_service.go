@@ -141,21 +141,30 @@ func (s *TopListService) GetByCode(ctx context.Context, tsCode string, days int)
 	if days > 365 {
 		days = 365
 	}
-	// Subquery for the most recent N distinct trade_dates, then
+	// MySQL rejects LIMIT inside an IN subquery (ER 1235), so
+	// pluck the most recent N distinct trade_dates first, then
 	// fetch all rows (per actor) in those dates ordered by
-	// trade_date + actor. Mirrors the pattern in
-	// chip_service.fetchKlines.
+	// trade_date + actor. Same pattern as zt_pool_service /
+	// chip_service / large_order_service.
+	var recentDates []time.Time
+	if err := s.db.WithContext(ctx).
+		Table("top_list").
+		Select("DISTINCT trade_date").
+		Where("ts_code = ?", tsCode).
+		Order("trade_date desc").
+		Limit(days).
+		Pluck("trade_date", &recentDates).Error; err != nil {
+		return nil, Wrap(fmt.Sprintf("TopList.GetByCode:dates: %v", err), ErrInternal)
+	}
+	if len(recentDates) == 0 {
+		return []model.TopList{}, nil
+	}
 	var rows []model.TopList
 	err := s.db.WithContext(ctx).
 		Table("top_list AS t").
 		Select("t.*").
 		Where("t.ts_code = ?", tsCode).
-		Where("t.trade_date IN (?)", s.db.Table("top_list").
-			Select("DISTINCT trade_date").
-			Where("ts_code = ?", tsCode).
-			Order("trade_date desc").
-			Limit(days),
-		).
+		Where("t.trade_date IN ?", recentDates).
 		Order("t.trade_date asc, t.net_buy_actor asc, t.id asc").
 		Find(&rows).Error
 	if err != nil {
