@@ -8,18 +8,45 @@ import { storeToRefs } from 'pinia'
 const route = useRoute()
 const auth = useAuthStore()
 
-// TradingView 风格左侧导航：symbol icon + 文字
-const navItems = [
-  { path: '/', label: '看板', icon: '◆' },
-  { path: '/stocks', label: '个股', icon: '◇' },
-  { path: '/financial', label: '基本面', icon: '◉' },
-  { path: '/industry', label: '行业', icon: '▤' },
-  { path: '/forecast', label: '预测', icon: '◈' },
-  { path: '/portfolio', label: '组合', icon: '◧' },
-  { path: '/backtest', label: '回测', icon: '▦' },
-  { path: '/agent', label: '策略问股', icon: '◊' },
-  { path: '/scheduler', label: '调度', icon: '⏱' },
-  { path: '/about', label: '关于', icon: '○' },
+// 智能情报台导航：按工作流分组，保持 path 与既有路由兼容。
+const navGroups = [
+  {
+    label: '市场',
+    items: [
+      { path: '/', label: '行情看板', icon: '◆' },
+      { path: '/stocks', label: '个股', icon: '◇' },
+      { path: '/industry', label: '行业', icon: '▤' },
+      { path: '/news', label: '资讯', icon: '▥' },
+      { path: '/top-list', label: '龙虎榜', icon: '↗' },
+      { path: '/zt-pool', label: '涨停池', icon: '△' },
+    ],
+  },
+  {
+    label: '研究',
+    items: [
+      { path: '/financial', label: '基本面', icon: '◉' },
+      { path: '/tech', label: '技术分析', icon: '⌁' },
+      { path: '/forecast', label: '预测', icon: '◈' },
+      { path: '/ai-pick', label: 'AI 选股', icon: '✦' },
+      { path: '/analyses', label: '分析报告', icon: '▧' },
+      { path: '/agent', label: '策略问股', icon: '◊' },
+    ],
+  },
+  {
+    label: '组合',
+    items: [
+      { path: '/portfolio', label: '投资组合', icon: '◧' },
+      { path: '/paper-trade', label: '模拟盘', icon: '◎' },
+      { path: '/backtest', label: '回测', icon: '▦' },
+    ],
+  },
+  {
+    label: '系统',
+    items: [
+      { path: '/scheduler', label: '调度', icon: '⏱' },
+      { path: '/about', label: '关于', icon: '○' },
+    ],
+  },
 ]
 
 const activePath = computed(() => route.path)
@@ -42,8 +69,10 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
   >
     <!-- 左侧栏（TradingView 风格） -->
     <aside class="sidebar">
-      <div
+      <button
         class="brand"
+        type="button"
+        aria-label="折叠或展开导航"
         @click="toggleSidebar"
       >
         <div class="brand-mark">
@@ -53,22 +82,35 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
           v-if="!collapsed"
           class="brand-text"
         >alphahunter</span>
-      </div>
+      </button>
 
       <nav class="nav">
-        <RouterLink
-          v-for="item in navItems"
-          :key="item.path"
-          :to="item.path"
-          class="nav-item"
-          :class="{ active: activePath === item.path || (item.path !== '/' && activePath.startsWith(item.path)) }"
+        <div
+          v-for="group in navGroups"
+          :key="group.label"
+          class="nav-group"
         >
-          <span class="nav-icon">{{ item.icon }}</span>
-          <span
+          <div
             v-if="!collapsed"
-            class="nav-label"
-          >{{ item.label }}</span>
-        </RouterLink>
+            class="nav-group-label"
+          >
+            {{ group.label }}
+          </div>
+          <RouterLink
+            v-for="item in group.items"
+            :key="item.path"
+            :to="item.path"
+            class="nav-item"
+            :class="{ active: activePath === item.path || (item.path !== '/' && activePath.startsWith(item.path)) }"
+            :aria-current="activePath === item.path || (item.path !== '/' && activePath.startsWith(item.path)) ? 'page' : undefined"
+          >
+            <span class="nav-icon">{{ item.icon }}</span>
+            <span
+              v-if="!collapsed"
+              class="nav-label"
+            >{{ item.label }}</span>
+          </RouterLink>
+        </div>
       </nav>
 
       <div class="sidebar-bottom">
@@ -109,6 +151,10 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
         </button>
 
         <div class="sidebar-footer">
+          <span class="connection-status">
+            <span class="connection-dot" />
+            <span v-if="!collapsed">研究台在线</span>
+          </span>
           <span
             v-if="!collapsed"
             class="version"
@@ -136,11 +182,11 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
 }
 
 .sidebar {
-  background: var(--bg-secondary);
+  background: linear-gradient(180deg, var(--surface-shell, var(--bg-secondary)) 0%, var(--bg-secondary) 100%);
   border-right: 1px solid var(--border-primary);
   display: flex;
   flex-direction: column;
-  padding: var(--space-3) 0;
+  padding: var(--space-4) 0 var(--space-3);
   position: sticky;
   top: 0;
   height: 100vh;
@@ -148,19 +194,25 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
 }
 
 .brand {
+  appearance: none;
   display: flex;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
+  width: 100%;
+  background: transparent;
+  border: 0;
   cursor: pointer;
+  font: inherit;
   user-select: none;
   margin-bottom: var(--space-3);
 }
 .brand-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-sm);
-  background: linear-gradient(135deg, var(--brand) 0%, var(--up) 100%);
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(53, 208, 177, 0.35);
+  border-radius: 10px;
+  background: linear-gradient(145deg, var(--brand-teal, var(--brand)) 0%, var(--brand-strong) 100%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -170,10 +222,10 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
   flex-shrink: 0;
 }
 .brand-text {
-  font-size: var(--font-md);
-  font-weight: 600;
-  letter-spacing: 0.3px;
   color: var(--text-primary);
+  font-size: var(--font-lg);
+  font-weight: 700;
+  letter-spacing: 0.2px;
 }
 
 .nav {
@@ -182,6 +234,18 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
   flex-direction: column;
   gap: 2px;
   padding: 0 var(--space-2);
+}
+
+.nav-group {
+  margin-bottom: var(--space-4);
+}
+
+.nav-group-label {
+  padding: 0 var(--space-3) var(--space-2);
+  color: var(--text-tertiary);
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.12em;
 }
 
 .nav-item {
@@ -201,9 +265,9 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
   color: var(--text-primary);
 }
 .nav-item.active {
-  background: var(--brand-soft);
-  color: var(--brand);
-  font-weight: 500;
+  background: var(--brand-teal-soft, var(--brand-soft));
+  color: var(--brand-teal, var(--brand));
+  font-weight: 650;
 }
 .nav-item.active::before {
   content: '';
@@ -213,7 +277,7 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
   transform: translateY(-50%);
   width: 3px;
   height: 16px;
-  background: var(--brand);
+  background: var(--brand-teal, var(--brand));
   border-radius: 0 2px 2px 0;
 }
 .nav-icon {
@@ -280,9 +344,27 @@ const isDark = computed(() => resolvedTheme.value === 'dark')
 }
 
 .sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-4) var(--space-3);
   color: var(--text-tertiary);
   font-size: var(--font-xs);
+}
+
+.connection-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+}
+
+.connection-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand-teal, var(--brand));
+  box-shadow: 0 0 0 4px var(--brand-teal-soft, var(--brand-soft));
 }
 
 .main {
