@@ -5,6 +5,9 @@ import { useMarketStore } from '@/stores/market'
 import { useWatchlistStore } from '@/stores/watchlist'
 import { ElMessage } from 'element-plus'
 import Sparkline from '@/components/Sparkline.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import MetricCard from '@/components/ui/MetricCard.vue'
+import SignalTag from '@/components/ui/SignalTag.vue'
 
 const store = useMarketStore()
 const watchlist = useWatchlistStore()
@@ -134,22 +137,31 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
 </script>
 
 <template>
-  <div class="dashboard">
-    <!-- 顶 bar：标题 + 关键指数 hero + 操作 -->
-    <header class="topbar">
-      <div>
-        <h1 class="page-title">
-          行情看板
-        </h1>
-        <p class="muted">
-          自选股实时报价 · 指数快照 · 板块行情 · 3s tick
-        </p>
-      </div>
+  <div class="dashboard page-shell">
+    <PageHeader
+      eyebrow="MARKET INTELLIGENCE"
+      title="行情看板"
+      summary="自选股实时报价 · 指数快照 · 板块行情 · 3s tick"
+    >
+      <template #actions>
+        <SignalTag
+          :label="store.quotesUpdatedAt ? `更新 ${fmtTime(store.quotesUpdatedAt)}` : '等待同步'"
+          :tone="store.quotesUpdatedAt ? 'brand' : 'neutral'"
+        />
+        <el-button
+          size="small"
+          :loading="store.loading"
+          @click="refresh"
+        >
+          刷新行情
+        </el-button>
+      </template>
+    </PageHeader>
 
-      <!-- 关键指数 hero（雪球式大字 + sparkline） -->
+    <section class="market-summary">
       <div
         v-if="heroIndex"
-        class="hero"
+        class="hero summary-hero"
       >
         <div class="hero-left">
           <div class="hero-label">
@@ -175,23 +187,17 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
           />
         </div>
       </div>
-
-      <div class="actions">
-        <el-tag
-          :type="store.quotesUpdatedAt ? 'success' : 'info'"
-          effect="plain"
-        >
-          {{ store.quotesUpdatedAt ? `更新 ${fmtTime(store.quotesUpdatedAt)}` : '等待中' }}
-        </el-tag>
-        <el-button
-          size="small"
-          :loading="store.loading"
-          @click="refresh"
-        >
-          刷新
-        </el-button>
-      </div>
-    </header>
+      <MetricCard
+        label="自选股"
+        :value="String(watchlist.items.length)"
+        detail="重点跟踪标的"
+      />
+      <MetricCard
+        label="热点板块"
+        :value="String(store.sectors.length)"
+        detail="已加载板块"
+      />
+    </section>
 
     <!-- 自选股 panel（紧凑表格 + sparkline） -->
     <section class="panel">
@@ -354,12 +360,25 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
 
 <style scoped>
 .dashboard {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+}
+
+.market-summary {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.35fr) repeat(2, minmax(150px, 0.7fr));
+  gap: var(--content-gap);
+}
+
+.summary-hero {
+  min-height: 112px;
+  padding: var(--space-5);
+  background: radial-gradient(circle at 90% 0%, rgba(53, 208, 177, 0.18), transparent 48%), var(--surface-panel, var(--bg-secondary));
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
 }
 
 .topbar {
@@ -409,7 +428,7 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;
@@ -525,5 +544,21 @@ function directionClass(v: number | null): 'up' | 'down' | 'flat' {
   text-align: center;
   color: var(--text-tertiary);
   font-size: var(--font-sm);
+}
+
+@media (max-width: 960px) {
+  .market-summary {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .summary-hero {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 680px) {
+  .market-summary {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

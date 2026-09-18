@@ -5,6 +5,8 @@ import { useRoute } from 'vue-router'
 import { fetchIndustryStocks, type IndustryStock } from '@/api/fundamental'
 import { useMarketStore } from '@/stores/market'
 import Sparkline from '@/components/Sparkline.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import SignalTag from '@/components/ui/SignalTag.vue'
 
 const route = useRoute()
 const store = useMarketStore()
@@ -59,49 +61,35 @@ function fmtPct(v: number | null): string {
 </script>
 
 <template>
-  <div class="page">
-    <!-- 顶 bar：板块 hero -->
-    <header class="topbar">
-      <div>
-        <h1 class="page-title">
-          行业分析
-        </h1>
-        <p class="muted">
-          同 industry code 成分股 · 板块行情 · 龙头股识别
-        </p>
-      </div>
-
-      <div
-        v-if="sectorChange != null"
-        class="hero"
-      >
-        <div class="hero-name">
-          {{ sectorName }}
-        </div>
-        <div
-          class="hero-pct mono"
-          :class="dirClass(sectorChange)"
-        >
-          {{ fmtPct(sectorChange) }}
-        </div>
-      </div>
-
-      <div class="input-form">
-        <el-input
-          v-model="industryCode"
-          placeholder="BK0446"
-          size="default"
-          @keyup.enter="load"
+  <div class="page page-shell">
+    <PageHeader
+      eyebrow="MARKET INTELLIGENCE"
+      title="行业分析"
+      summary="板块成分股、相对强弱与热门行业导航"
+    >
+      <template #actions>
+        <SignalTag
+          v-if="sectorChange != null"
+          :label="`${sectorName} ${fmtPct(sectorChange)}`"
+          :tone="sectorChange >= 0 ? 'up' : 'down'"
         />
-        <el-button
-          type="primary"
-          :loading="loading"
-          @click="load"
-        >
-          查询
-        </el-button>
-      </div>
-    </header>
+        <div class="input-form">
+          <el-input
+            v-model="industryCode"
+            placeholder="BK0446"
+            size="default"
+            @keyup.enter="load"
+          />
+          <el-button
+            type="primary"
+            :loading="loading"
+            @click="load"
+          >
+            查询
+          </el-button>
+        </div>
+      </template>
+    </PageHeader>
 
     <div
       v-if="error"
@@ -213,9 +201,8 @@ function fmtPct(v: number | null): string {
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -274,7 +261,7 @@ function fmtPct(v: number | null): string {
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;

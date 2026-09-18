@@ -516,7 +516,7 @@ function formatProfitRatio(value: unknown): string {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page page-shell">
     <!-- 顶 bar：代码 + 价格 hero（雪球式大字） -->
     <header
       class="topbar"
@@ -524,6 +524,9 @@ function formatProfitRatio(value: unknown): string {
     >
       <div class="topbar-left">
         <div class="symbol">
+          <div class="hero-eyebrow">
+            STOCK INTELLIGENCE
+          </div>
           <h1 class="symbol-code">
             {{ code || '—' }}
           </h1>
@@ -1103,9 +1106,8 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -1117,7 +1119,7 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   justify-content: space-between;
   gap: var(--space-6);
   padding: var(--space-5) var(--space-6);
-  background: var(--bg-secondary);
+  background: radial-gradient(circle at 88% 0%, rgba(53, 208, 177, 0.14), transparent 38%), var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   border-left: 4px solid var(--border-primary);
@@ -1141,6 +1143,13 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   margin: 0;
   font-family: var(--font-mono);
   letter-spacing: 0.5px;
+}
+.hero-eyebrow {
+  margin-bottom: var(--space-2);
+  color: var(--brand-teal, var(--brand));
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.12em;
 }
 .symbol-name {
   font-size: var(--font-md);
@@ -1214,7 +1223,7 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;
@@ -1264,7 +1273,7 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  background: var(--bg-secondary);
+  background: var(--surface-subtle, var(--bg-tertiary));
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-md);
   padding: var(--space-3);
@@ -1309,7 +1318,7 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  background: var(--bg-secondary);
+  background: var(--surface-subtle, var(--bg-tertiary));
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-md);
   padding: var(--space-3);
@@ -1318,7 +1327,7 @@ function directionClass(cur: number | null, base: number | null): 'up' | 'down' 
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  background: var(--bg-secondary);
+  background: var(--surface-subtle, var(--bg-tertiary));
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-md);
   padding: var(--space-3);

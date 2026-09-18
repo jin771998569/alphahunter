@@ -17,6 +17,8 @@ import { computed, onMounted, ref } from 'vue'
 import dayjs from 'dayjs'
 
 import { fetchNewsByDate, type NewsRow } from '@/api/news'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import SignalTag from '@/components/ui/SignalTag.vue'
 
 const today = dayjs().format('YYYY-MM-DD')
 const date = ref<string>(today)
@@ -65,27 +67,32 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="news-view">
-    <header class="view-head">
-      <h1>资讯 / 公告流</h1>
-      <p class="subtitle">每日新闻 + 公告，按发布时间倒序</p>
-    </header>
-
-    <section class="controls">
-      <label class="date-label">
-        <span>日期</span>
-        <input
-          v-model="date"
-          type="date"
-          :max="today"
-          class="date-input"
-          @change="load"
+  <div class="news-view page-shell">
+    <PageHeader
+      eyebrow="MARKET INTELLIGENCE"
+      title="资讯 / 公告流"
+      summary="每日新闻与公告，按发布时间倒序聚合"
+    >
+      <template #actions>
+        <SignalTag
+          :label="hasData ? `${items.length} 条资讯` : '等待同步'"
+          :tone="hasData ? 'brand' : 'neutral'"
         />
-      </label>
-      <button :disabled="loading" class="btn" @click="load">
-        {{ loading ? '加载中…' : '刷新' }}
-      </button>
-    </section>
+        <label class="date-label">
+          <span>日期</span>
+          <input
+            v-model="date"
+            type="date"
+            :max="today"
+            class="date-input"
+            @change="load"
+          />
+        </label>
+        <button :disabled="loading" class="btn" @click="load">
+          {{ loading ? '加载中…' : '刷新' }}
+        </button>
+      </template>
+    </PageHeader>
 
     <section v-if="error" class="error-banner">
       加载失败：{{ error }}
@@ -134,9 +141,8 @@ onMounted(load)
 
 <style scoped>
 .news-view {
-  padding: var(--space-4) var(--space-6);
-  max-width: 1200px;
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
 }
 .view-head h1 {
   margin: 0 0 var(--space-1) 0;
@@ -169,7 +175,7 @@ onMounted(load)
 }
 .btn {
   padding: var(--space-1) var(--space-3);
-  background: var(--brand);
+  background: var(--brand-teal, var(--brand));
   color: white;
   border: none;
   border-radius: var(--radius-sm);
@@ -182,8 +188,9 @@ onMounted(load)
 }
 .error-banner {
   padding: var(--space-3);
-  background: var(--color-danger-bg);
-  color: var(--color-danger);
+  background: var(--up-soft);
+  color: var(--up);
+  border: 1px solid var(--up);
   border-radius: var(--radius-sm);
   margin-bottom: var(--space-3);
 }
@@ -202,7 +209,7 @@ onMounted(load)
   gap: var(--space-3);
 }
 .news-card {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-md);
   padding: var(--space-3);
@@ -210,9 +217,9 @@ onMounted(load)
   flex-direction: column;
   gap: var(--space-2);
 }
-.news-card.sentiment-positive { border-left: 4px solid var(--color-up, #f56c6c); }
-.news-card.sentiment-negative { border-left: 4px solid var(--color-down, #67c23a); }
-.news-card.sentiment-neutral { border-left: 4px solid var(--color-info, #909399); }
+.news-card.sentiment-positive { border-left: 4px solid var(--up); }
+.news-card.sentiment-negative { border-left: 4px solid var(--down); }
+.news-card.sentiment-neutral { border-left: 4px solid var(--text-tertiary); }
 .news-head {
   display: flex;
   justify-content: space-between;
@@ -228,9 +235,9 @@ onMounted(load)
   font-size: var(--font-xs);
   color: white;
 }
-.sentiment-badge.sentiment-positive { background: var(--color-up, #f56c6c); }
-.sentiment-badge.sentiment-negative { background: var(--color-down, #67c23a); }
-.sentiment-badge.sentiment-neutral { background: var(--color-info, #909399); }
+.sentiment-badge.sentiment-positive { background: var(--up); }
+.sentiment-badge.sentiment-negative { background: var(--down); }
+.sentiment-badge.sentiment-neutral { background: var(--text-tertiary); }
 .news-title {
   margin: 0;
   font-size: var(--font-md);
@@ -265,5 +272,16 @@ onMounted(load)
 }
 .pub-time {
   margin-left: auto;
+}
+
+@media (max-width: 680px) {
+  .news-list {
+    grid-template-columns: 1fr;
+  }
+
+  .controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
 }
 </style>

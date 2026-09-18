@@ -13,6 +13,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { fetchZtPoolByDate, toNum, type ZtPoolRow } from '@/api/zt_pool'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import MetricCard from '@/components/ui/MetricCard.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -131,45 +133,13 @@ function shortCode(code: string): string {
 </script>
 
 <template>
-  <div class="page">
-    <header class="topbar">
-      <div>
-        <h1 class="page-title">
-          涨停板
-        </h1>
-        <p class="muted">
-          每日涨停股池 · 封单 + 连板 · 东方财富
-        </p>
-      </div>
-
-      <div class="summary">
-        <div class="summary-item">
-          <div class="summary-label">
-            涨停家数
-          </div>
-          <div class="summary-value mono up">
-            {{ limitUpCount }}
-          </div>
-        </div>
-        <div class="summary-item">
-          <div class="summary-label">
-            连板数
-          </div>
-          <div class="summary-value mono">
-            {{ streakCount }}
-          </div>
-        </div>
-        <div class="summary-item">
-          <div class="summary-label">
-            平均封单
-          </div>
-          <div class="summary-value mono">
-            {{ avgSealAmount == null ? '—' : `${avgSealAmount.toFixed(2)}亿` }}
-          </div>
-        </div>
-      </div>
-
-      <div class="input-form">
+  <div class="page page-shell">
+    <PageHeader
+      eyebrow="MARKET INTELLIGENCE"
+      title="涨停板"
+      summary="每日涨停股池 · 封单 + 连板 · 东方财富"
+    >
+      <template #actions>
         <el-date-picker
           v-model="tradeDate"
           type="date"
@@ -184,8 +154,27 @@ function shortCode(code: string): string {
         >
           查询
         </el-button>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
+
+    <section class="summary summary-strip">
+      <MetricCard
+        label="涨停家数"
+        :value="String(limitUpCount)"
+        detail="当前日期"
+        direction="up"
+      />
+      <MetricCard
+        label="连板数"
+        :value="String(streakCount)"
+        detail="两板及以上"
+      />
+      <MetricCard
+        label="平均封单"
+        :value="avgSealAmount == null ? '—' : `${avgSealAmount.toFixed(2)}亿`"
+        detail="封单金额均值"
+      />
+    </section>
 
     <div
       v-if="errorMsg"
@@ -358,9 +347,8 @@ function shortCode(code: string): string {
 
 <style scoped>
 .page {
-  padding: var(--space-5) var(--space-6);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -387,9 +375,11 @@ function shortCode(code: string): string {
 .summary {
   display: flex;
   gap: var(--space-5);
-  padding: 0 var(--space-5);
-  border-left: 1px solid var(--border-primary);
-  border-right: 1px solid var(--border-primary);
+}
+.summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--content-gap);
 }
 .summary-item {
   display: flex;
@@ -426,7 +416,7 @@ function shortCode(code: string): string {
 }
 
 .panel {
-  background: var(--bg-secondary);
+  background: var(--surface-panel, var(--bg-secondary));
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
   overflow: hidden;
