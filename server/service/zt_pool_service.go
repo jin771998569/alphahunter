@@ -88,13 +88,19 @@ func (s *ZtPoolService) upsertOne(ctx context.Context, row *model.ZtPool) error 
 
 // GetByDate returns every zt_pool row for tradeDate, ordered
 // by ts_code. Empty slice + nil error when no rows.
+//
+// G24.6: range query 同 TopListService.GetByDate——DATE 列等值比较
+// 会因写入侧（上海 00:00）与读取侧（UTC 00:00 → loc=Local 变 08:00）
+// 的时区错位而永不命中。
 func (s *ZtPoolService) GetByDate(ctx context.Context, tradeDate time.Time) ([]model.ZtPool, error) {
 	if tradeDate.IsZero() {
 		return nil, ErrBadRequest
 	}
+	startOfDay := tradeDate.Format("2006-01-02")
+	endOfDay := tradeDate.AddDate(0, 0, 1).Format("2006-01-02")
 	var rows []model.ZtPool
 	if err := s.db.WithContext(ctx).
-		Where("trade_date = ?", tradeDate).
+		Where("trade_date >= ? AND trade_date < ?", startOfDay, endOfDay).
 		Order("ts_code asc").
 		Find(&rows).Error; err != nil {
 		return nil, Wrap(fmt.Sprintf("ZtPool.GetByDate: %v", err), ErrInternal)

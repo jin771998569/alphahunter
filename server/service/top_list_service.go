@@ -113,13 +113,20 @@ func (s *TopListService) upsertOne(ctx context.Context, row *model.TopList) erro
 // ts_code so the UI can render a stable list. Returns an empty
 // slice (not an error) when no rows exist for the date — the
 // handler maps that to a "no data" state.
+//
+// G24.6: range query ('YYYY-MM-DD' 字符串) instead of time.Time
+// equality — trade_date 是 DATE 列，job 写入侧用上海 00:00，而
+// handler 的 time.Parse 产出 UTC 00:00，经 DSN loc=Local 序列化成
+// 08:00，等值比较永远不命中（G19 ai_pick 同坑同修法）。
 func (s *TopListService) GetByDate(ctx context.Context, tradeDate time.Time) ([]model.TopList, error) {
 	if tradeDate.IsZero() {
 		return nil, ErrBadRequest
 	}
+	startOfDay := tradeDate.Format("2006-01-02")
+	endOfDay := tradeDate.AddDate(0, 0, 1).Format("2006-01-02")
 	var rows []model.TopList
 	if err := s.db.WithContext(ctx).
-		Where("trade_date = ?", tradeDate).
+		Where("trade_date >= ? AND trade_date < ?", startOfDay, endOfDay).
 		Order("ts_code asc, id asc").
 		Find(&rows).Error; err != nil {
 		return nil, Wrap(fmt.Sprintf("TopList.GetByDate: %v", err), ErrInternal)
