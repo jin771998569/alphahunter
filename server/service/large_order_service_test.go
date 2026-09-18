@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"alphahunter/model"
 )
@@ -579,5 +583,26 @@ func TestLargeOrder_DeletePerTickOlderThan_ZeroCutoffReturnsBadRequest(t *testin
 	_, err := svc.DeletePerTickOlderThan(context.Background(), time.Time{})
 	if !IsBadRequest(err) {
 		t.Errorf("err = %v, want IsBadRequest", err)
+	}
+}
+
+// TestLargeOrder_GetByCode_DoesNotUseLimitedInSubquery guards the
+// MySQL ER 1235 fix: MySQL rejects LIMIT inside an IN subquery,
+// so GetByCode must pluck the recent trade_times in a separate
+// query instead of nesting a limited subquery inside IN (same
+// regression as zt_pool_service).
+func TestLargeOrder_GetByCode_DoesNotUseLimitedInSubquery(t *testing.T) {
+	db := newLargeOrderTestDB(t)
+	var sqlLog bytes.Buffer
+	dryDB := db.Session(&gorm.Session{
+		DryRun: true,
+		Logger: logger.New(log.New(&sqlLog, "", 0), logger.Config{LogLevel: logger.Info}),
+	})
+	svc := NewLargeOrderService(dryDB, nil)
+	if _, err := svc.GetByCode(context.Background(), "600519.SH", 10); err != nil {
+		t.Fatalf("GetByCode dry run: %v", err)
+	}
+	if strings.Contains(strings.ToUpper(sqlLog.String()), "IN (SELECT") {
+		t.Fatalf("GetByCode must avoid MySQL-incompatible limited IN subquery, SQL: %s", sqlLog.String())
 	}
 }

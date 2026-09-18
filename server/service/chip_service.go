@@ -271,22 +271,31 @@ func (s *ChipService) GetOrCalculate(ctx context.Context, req ChipRequest) (*mod
 // algorithm expects (it iterates bars in time order to apply the
 // per-day decay).
 //
-// The subquery uses DISTINCT trade_date to defend against duplicate
-// rows for the same date — possible in pathological upsert paths or
-// manual seed data. Without DISTINCT, the IN clause could return
-// the same bar twice and throw off the per-day decay.
+// DISTINCT trade_date defends against duplicate rows for the same
+// date — possible in pathological upsert paths or manual seed data.
+// Without DISTINCT, the same bar could be returned twice and throw
+// off the per-day decay. The dates are plucked in a separate query
+// because MySQL rejects LIMIT inside an IN subquery (ER 1235).
 func (s *ChipService) fetchKlines(ctx context.Context, tsCode string, days int) ([]model.KlineDaily, error) {
+	var recentDates []time.Time
+	if err := s.db.WithContext(ctx).
+		Table("kline_daily").
+		Select("DISTINCT trade_date").
+		Where("ts_code = ?", tsCode).
+		Order("trade_date desc").
+		Limit(days).
+		Pluck("trade_date", &recentDates).Error; err != nil {
+		return nil, fmt.Errorf("fetchKlines %s:dates: %w", tsCode, err)
+	}
+	if len(recentDates) == 0 {
+		return []model.KlineDaily{}, nil
+	}
 	var rows []model.KlineDaily
 	err := s.db.WithContext(ctx).
 		Table("kline_daily AS k").
 		Select("k.*").
 		Where("k.ts_code = ?", tsCode).
-		Where("k.trade_date IN (?)", s.db.Table("kline_daily").
-			Select("DISTINCT trade_date").
-			Where("ts_code = ?", tsCode).
-			Order("trade_date desc").
-			Limit(days),
-		).
+		Where("k.trade_date IN ?", recentDates).
 		Order("k.trade_date asc").
 		Find(&rows).Error
 	if err != nil {

@@ -176,20 +176,29 @@ func (s *LargeOrderService) GetByCode(ctx context.Context, tsCode string, days i
 	if days > 365 {
 		days = 365
 	}
-	// Subquery for the most recent N distinct trade_times, then
+	// MySQL rejects LIMIT inside an IN subquery (ER 1235), so
+	// pluck the most recent N distinct trade_times first, then
 	// fetch all rows in those times. Same pattern as
-	// top_list_service.GetByCode.
+	// top_list_service.GetByCode / zt_pool_service.GetByCode.
+	var recentTimes []time.Time
+	if err := s.db.WithContext(ctx).
+		Table("large_order").
+		Select("DISTINCT trade_time").
+		Where("ts_code = ?", tsCode).
+		Order("trade_time desc").
+		Limit(days).
+		Pluck("trade_time", &recentTimes).Error; err != nil {
+		return nil, Wrap(fmt.Sprintf("LargeOrder.GetByCode:times: %v", err), ErrInternal)
+	}
+	if len(recentTimes) == 0 {
+		return []model.LargeOrder{}, nil
+	}
 	var rows []model.LargeOrder
 	err := s.db.WithContext(ctx).
 		Table("large_order AS t").
 		Select("t.*").
 		Where("t.ts_code = ?", tsCode).
-		Where("t.trade_time IN (?)", s.db.Table("large_order").
-			Select("DISTINCT trade_time").
-			Where("ts_code = ?", tsCode).
-			Order("trade_time desc").
-			Limit(days),
-		).
+		Where("t.trade_time IN ?", recentTimes).
 		Order("t.trade_time asc, t.tier asc").
 		Find(&rows).Error
 	if err != nil {

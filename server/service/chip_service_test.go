@@ -1,15 +1,19 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"alphahunter/model"
 )
@@ -310,5 +314,26 @@ func TestChipService_ClampsExcessiveValues(t *testing.T) {
 	}
 	if row.Bins != 300 {
 		t.Errorf("Bins = %d, want 300 (clamped)", row.Bins)
+	}
+}
+
+// TestChip_FetchKlines_DoesNotUseLimitedInSubquery guards the
+// MySQL ER 1235 fix: MySQL rejects LIMIT inside an IN subquery,
+// so fetchKlines must pluck the recent trade_dates in a separate
+// query instead of nesting a limited subquery inside IN (same
+// regression as zt_pool_service).
+func TestChip_FetchKlines_DoesNotUseLimitedInSubquery(t *testing.T) {
+	db := setupChipTestDB(t)
+	var sqlLog bytes.Buffer
+	dryDB := db.Session(&gorm.Session{
+		DryRun: true,
+		Logger: logger.New(log.New(&sqlLog, "", 0), logger.Config{LogLevel: logger.Info}),
+	})
+	svc := NewChipService(dryDB, nil)
+	if _, err := svc.fetchKlines(context.Background(), "600519.SH", 30); err != nil {
+		t.Fatalf("fetchKlines dry run: %v", err)
+	}
+	if strings.Contains(strings.ToUpper(sqlLog.String()), "IN (SELECT") {
+		t.Fatalf("fetchKlines must avoid MySQL-incompatible limited IN subquery, SQL: %s", sqlLog.String())
 	}
 }
