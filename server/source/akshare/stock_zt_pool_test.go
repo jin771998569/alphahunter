@@ -61,7 +61,7 @@ func TestFetchZtPool_ParsesEastMoneyShape(t *testing.T) {
 					"f3":  10.01,
 					"f5":  12345.0,
 					"f6":  2.1e9,
-					"f20": 0.5,
+					"f8":  0.5, // G24.5: 换手率（此前误用 f20 流通市值）
 				},
 			},
 		}
