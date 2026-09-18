@@ -3235,3 +3235,70 @@ db.Table("top_list AS t").Where("t.trade_date IN ?", recentDates)...
 
 - 写 `IN (subquery)` 前先看子查询链上有没有 `Limit(`——有就必须拆成两条查询
 - MySQL 官方 workaround 是再包一层派生表 `IN (SELECT * FROM (SELECT ... LIMIT n) AS x)`，多一层嵌套可读性差，alphahunter 没采用
+
+## G24.4 后端 decimal 全部序列化成 JSON 字符串 — 前端 `.toFixed` 一碰就整页冻结
+
+**陷阱**：GORM model 里价格 / 百分比 / 量额字段大量使用 `decimal.Decimal` /
+`NullDecimal`（或 string），GORM 序列化后 wire 格式是 **JSON 字符串**
+（`"price":"1257.12"`、`"change_pct":"-0.7174"`），不是 number。前端
+TS 接口却声明成 `number | null`，TypeScript 查不出来（编译期不校验
+运行时类型），视图一调 `.toFixed` 直接 TypeError。
+
+**触发条件**：Vue 模板渲染期间 computed / formatter 抛异常 → 该组件
+渲染中断且 **DOM 停留在上一次成功渲染**。行情看板的表现是：store 里
+数据其实拿到了（Pinia devtools 可见），但页面永久停在"等待同步 / —"，
+且只有 unhandledrejection 里有孤零零一条 `v.toFixed is not a function`。
+
+**影响范围**：`/stocks/quote`、`/stocks/:code/kline` 的全部数值字段；
+依赖它们的 DashboardView / IndustryView / StockDetailView。
+
+**修法**（G24.4 采用双层）：
+
+1. wire → domain 边界强转：`api/market.ts` 的 `toNum()` + `coerceQuote()`，
+   kline 映射同样过一遍；`change_pct` wire 里没有，用 `price/pre_close` 现算
+2. 视图 fmt 函数入参放宽为 `unknown`，内部先过 `toNumber()` 兜底
+
+**绕开**：新增行情类接口时，前端 wire 类型一律在 api 层映射，**不要**把
+后端 JSON 直接 `as` 成领域类型。
+
+## G24.4 encoding/json 拒绝 NaN — `c.JSON` 失败后 gin 返回 200 + 空 body
+
+**陷阱**：指标 warmup 段的 NaN（MA20 前 19 根无值）是**合法业务值**，
+但 Go `encoding/json` 不能序列化 NaN。handler 里 `c.JSON(200, result)`
+在状态码已写出后 marshal 失败 → 客户端收到 **HTTP 200 + Content-Length: 0**。
+同一个 NaN 还会让 `indicator_payload`（MySQL JSON 列）upsert 塞进空串
+而报 `Error 3140 Invalid JSON text`。
+
+**触发条件**：`/api/v1/analysis/:ts_code` 自 G11.4 起对所有输入都命中
+（MA20 warmup 无阈值可言）；前端拿到空 body 解析失败 → 页面永远空态，
+且后端日志只有 `errors: json: unsupported value: NaN` 一行。
+
+**修法**（G24.4）：`service.Series` 类型自定义 `MarshalJSON`，NaN/±Inf
+→ `null`（ECharts 原生断点跳过，语义不变）。见
+`service/tech_analysis_service.go`；回归测试
+`TestRunPipeline_ResultJSONSerializable`。
+
+**绕开**：
+
+- 任何"先 `c.JSON(status, x)` 后才发现 x 序列化不了"的 handler 都有同类
+  风险；新 indicator 字段一律走 `Series`，不要再引入裸 `[]float64`
+- 调试这类问题先看 gin logger 的 `"errors"` 字段，size=0 的 200 十有八九
+  是 render error
+
+## G24.2/G24.3 需要登录态的路由必须挂在 `authed` 组 — handler 兜底 401 会放大成"被登出"
+
+**陷阱**：handler 顶部检查 `c.GetInt64(middleware.CtxUserID) == 0 → 401`
+是兜底防御；但 `CtxUserID` 只有 `middleware.Auth` 会写。路由一旦挂在
+无 Auth 的 `apiV1` 根组（漏挂 / 迁移到一半），**带有效 token 也永远
+401**，且报错文案是 handler 的 `no-user` 而不是中间件的
+`missing or invalid Authorization header`。
+
+**影响范围**：G24.2 paper-trade、G24.3 extra-signals 两次同型 bug。
+前端彼时的 401 拦截器还会清 session 踢回 /login——单个后端路由挂错
+放大成"用户被强制登出"（G24.4 起前端先探测 `/auth/me` 再决定是否丢会话）。
+
+**修法**：见 `router/router.go` 的 `authed` 组；`router_test.go` 有共享
+helper 断言敏感路由全部注册在 authed 组内。
+
+**绕开**：新 handler 要读 `CtxUserID`，路由注册必须走 `authed := apiV1.Group("", middleware.Auth(...))`；review 时看到
+`"no-user"` 401 先查挂载，不是查前端有没有带 token。
