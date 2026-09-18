@@ -11,11 +11,15 @@
 
 :root {
   /* 暗色背景梯度（参考雪球暗 + TradingView 暗混合） */
-  --bg-primary: #0b0e11;       /* page bg */
-  --bg-secondary: #131722;     /* card bg */
-  --bg-tertiary: #1a1f2e;      /* hover / nested */
-  --bg-elevated: #232a3d;      /* popover / dialog */
-  --bg-overlay: rgba(11, 14, 17, 0.85); /* modal backdrop */
+  --bg-primary: #091316;       /* page bg */
+  --bg-secondary: #10272a;     /* card bg */
+  --bg-tertiary: #142e30;      /* hover / nested */
+  --bg-elevated: #173638;      /* popover / dialog */
+  --bg-overlay: rgba(7, 20, 22, 0.86); /* modal backdrop */
+  --surface-shell: #091316;
+  --surface-panel: #10272a;
+  --surface-subtle: #0d2023;
+  --surface-elevated: #173638;
 
   /* 文字梯度 */
   --text-primary: #e8eaed;     /* 主要文字 */
@@ -25,9 +29,9 @@
   --text-inverse: #0b0e11;     /* 在亮色背景上 */
 
   /* 边框 / 分割线 */
-  --border-primary: #2a2f3a;
-  --border-secondary: #1f242e;
-  --border-hover: #3a4150;
+  --border-primary: #21494a;
+  --border-secondary: #1a3a3d;
+  --border-hover: #2d6764;
 
   /* A 股涨跌色（涨红跌绿，红色警示/上行；绿色下行/平） */
   --up: #f6465d;               /* 红（涨） */
@@ -39,16 +43,20 @@
   --flat: #9aa0a6;             /* 平 / 无变化 */
 
   /* 品牌色（紫蓝系，区别于 up/down，避免混淆） */
-  --brand: #5b8def;
-  --brand-hover: #7aa3ff;
-  --brand-soft: rgba(91, 141, 239, 0.16);
-  --brand-strong: #3d72d4;
+  --brand: #35d0b1;
+  --brand-hover: #62e0c8;
+  --brand-soft: rgba(53, 208, 177, 0.14);
+  --brand-strong: #1fa58b;
+  --brand-teal: #35d0b1;
+  --brand-teal-hover: #62e0c8;
+  --brand-teal-soft: rgba(53, 208, 177, 0.14);
+  --focus-ring: rgba(53, 208, 177, 0.44);
 
   /* 辅助：成功 / 警告 / 危险 / 信息 */
   --success: #2cbd7c;
   --warning: #f5a623;
   --danger: #f6465d;
-  --info: #5b8def;
+  --info: #35d0b1;
 
   /* 间距（4 的倍数） */
   --space-1: 4px;
@@ -103,4 +111,8 @@
   --sidebar-width: 220px;
   --sidebar-collapsed-width: 64px;
   --content-max-width: 1680px;
+  --content-gutter: clamp(16px, 2.4vw, 36px);
+  --content-gap: clamp(12px, 1.4vw, 24px);
+  --breakpoint-tablet: 960px;
+  --breakpoint-phone: 680px;
 }

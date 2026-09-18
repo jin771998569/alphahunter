@@ -1,4 +1,4 @@
-/* alphahunter 全局样式（G15 TradingView 暗色重设）
+/* alphahunter 全局样式（智能情报台视觉基础）
  * design token 在 assets/styles/tokens.css
  * Element Plus dark 覆盖在 assets/styles/dark.css
  * 本文件只放 layout 基础 + utility class
@@ -20,6 +20,38 @@ body {
   background: var(--bg-primary);
   color: var(--text-primary);
   line-height: 1.5;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--brand));
+  outline-offset: 2px;
+}
+
+.page-shell {
+  width: min(100%, var(--content-max-width));
+  margin: 0 auto;
+  padding: var(--space-6) var(--content-gutter);
+}
+
+.surface-panel {
+  background: var(--surface-panel, var(--bg-secondary));
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+}
+
+.surface-subtle {
+  background: var(--surface-subtle, var(--bg-tertiary));
 }
 
 a {
@@ -182,4 +214,21 @@ a:hover {
 }
 .flash-down {
   animation: flash-down 600ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+@media (max-width: 960px) {
+  .grid-2,
+  .grid-3 {
+    grid-template-columns: 1fr !important;
+  }
 }

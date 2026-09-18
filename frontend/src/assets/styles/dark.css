@@ -30,7 +30,7 @@
   --el-fill-color-blank: var(--bg-secondary);
   --el-mask-color: var(--bg-overlay);
 
-  /* primary 改成 brand 蓝紫 */
+  /* primary 使用品牌青绿，与 A 股涨跌红绿分离 */
   --el-color-primary: var(--brand);
   --el-color-primary-light-3: var(--brand-hover);
   --el-color-primary-light-5: var(--brand-soft);
@@ -116,7 +116,7 @@
   box-shadow: 0 0 0 1px var(--border-hover) inset;
 }
 [data-theme='dark'] .el-input__wrapper.is-focus {
-  box-shadow: 0 0 0 1px var(--brand) inset;
+  box-shadow: 0 0 0 1px var(--brand-teal) inset;
 }
 
 /* button secondary 变体 */
@@ -155,9 +155,9 @@
   color: var(--up);
 }
 [data-theme='dark'] .el-tag--info {
-  background: rgba(91, 141, 239, 0.16);
-  border-color: rgba(91, 141, 239, 0.3);
-  color: var(--brand);
+  background: var(--brand-teal-soft);
+  border-color: rgba(53, 208, 177, 0.3);
+  color: var(--brand-teal);
 }
 
 /* description list 暗色 */
@@ -181,8 +181,8 @@
   color: var(--text-primary);
 }
 [data-theme='dark'] .el-menu-item.is-active {
-  background: var(--brand-soft);
-  color: var(--brand);
+  background: var(--brand-teal-soft);
+  color: var(--brand-teal);
 }
 
 /* tabs 暗色 */
@@ -194,7 +194,7 @@
   color: var(--text-primary);
 }
 [data-theme='dark'] .el-tabs__active-bar {
-  background: var(--brand);
+  background: var(--brand-teal);
 }
 
 /* 选中文本 */

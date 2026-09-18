@@ -4,7 +4,7 @@
  * Element Plus 变量同步覆盖，让组件跟着浅色背景走
  *
  * A 股红绿保持（涨红跌绿不变），但 soft 透明度降低（浅色背景不需要那么显眼）
- * 品牌色用更深紫蓝（#5b8def → #3b6fd6），浅色背景下对比度更稳
+ * 品牌色使用更深青绿，浅色背景下保持对比度
  */
 
 [data-theme='light'] {
@@ -14,6 +14,10 @@
   --bg-tertiary: #eef0f4;       /* hover / nested */
   --bg-elevated: #ffffff;       /* popover / dialog */
   --bg-overlay: rgba(15, 23, 42, 0.4); /* modal backdrop */
+  --surface-shell: #f4f8f7;
+  --surface-panel: #ffffff;
+  --surface-subtle: #f0f6f4;
+  --surface-elevated: #ffffff;
 
   /* 文字梯度（深 → 浅） */
   --text-primary: #1a1a1a;
@@ -37,16 +41,20 @@
   --flat: #9aa0a6;
 
   /* 品牌色：浅色下用更深紫蓝，hover 略浅 */
-  --brand: #3b6fd6;
-  --brand-hover: #5b8def;
-  --brand-soft: rgba(59, 111, 214, 0.08);
-  --brand-strong: #2d5fc6;
+  --brand: #147d6a;
+  --brand-hover: #1d9d86;
+  --brand-soft: rgba(20, 125, 106, 0.10);
+  --brand-strong: #0e6656;
+  --brand-teal: #147d6a;
+  --brand-teal-hover: #1d9d86;
+  --brand-teal-soft: rgba(20, 125, 106, 0.10);
+  --focus-ring: rgba(20, 125, 106, 0.35);
 
   /* success / warning / danger / info 跟 --up/--down/--warning 保持 */
   --success: #2cbd7c;
   --warning: #e69819;
   --danger: #f6465d;
-  --info: #3b6fd6;
+  --info: #147d6a;
 
   /* 阴影：浅色用更明显的 rgba 黑（不要 transparent） */
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
@@ -161,7 +169,7 @@
   box-shadow: 0 0 0 1px var(--border-hover) inset;
 }
 [data-theme='light'] .el-input__wrapper.is-focus {
-  box-shadow: 0 0 0 1px var(--brand) inset;
+  box-shadow: 0 0 0 1px var(--brand-teal) inset;
 }
 
 /* 浅色 button：白底 */
@@ -200,9 +208,9 @@
   color: var(--up);
 }
 [data-theme='light'] .el-tag--info {
-  background: rgba(59, 111, 214, 0.10);
-  border-color: rgba(59, 111, 214, 0.3);
-  color: var(--brand);
+  background: var(--brand-teal-soft);
+  border-color: rgba(20, 125, 106, 0.3);
+  color: var(--brand-teal);
 }
 
 /* 浅色 description list */
@@ -226,8 +234,8 @@
   color: var(--text-primary);
 }
 [data-theme='light'] .el-menu-item.is-active {
-  background: var(--brand-soft);
-  color: var(--brand);
+  background: var(--brand-teal-soft);
+  color: var(--brand-teal);
 }
 
 /* 浅色 tabs */
@@ -239,7 +247,7 @@
   color: var(--text-primary);
 }
 [data-theme='light'] .el-tabs__active-bar {
-  background: var(--brand);
+  background: var(--brand-teal);
 }
 
 /* 浅色选中文本 */
