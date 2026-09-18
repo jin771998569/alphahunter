@@ -101,6 +101,9 @@ func ChunkText(title, raw string, opts ChunkOptions) ([]Chunk, error) {
 			chunk.TokenCount = 1
 		}
 		chunks = append(chunks, chunk)
+		if end >= len(runes) {
+			break
+		}
 
 		next := end - opts.OverlapRunes
 		if next <= start {

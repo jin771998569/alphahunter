@@ -212,3 +212,20 @@ func TestPankouRetention_ExplicitValues(t *testing.T) {
 		t.Errorf("LargeOrderPerTickRetention = %v, want 7d", ret.LargeOrderPerTickRetention)
 	}
 }
+
+func TestKnowledgeConfig_Defaults(t *testing.T) {
+	cfg := Knowledge{
+		Enabled:           true,
+		MaxUploadBytes:    10 * 1024 * 1024,
+		MaxDocumentRunes:  200000,
+		ChunkSizeRunes:    1600,
+		ChunkOverlapRunes: 160,
+		SearchMaxResults:  20,
+	}
+	if !cfg.Enabled || cfg.MaxUploadBytes != 10*1024*1024 || cfg.MaxDocumentRunes != 200000 {
+		t.Fatalf("unexpected knowledge size defaults: %+v", cfg)
+	}
+	if cfg.ChunkSizeRunes != 1600 || cfg.ChunkOverlapRunes != 160 || cfg.SearchMaxResults != 20 {
+		t.Fatalf("unexpected knowledge search defaults: %+v", cfg)
+	}
+}

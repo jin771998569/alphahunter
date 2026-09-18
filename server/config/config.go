@@ -129,6 +129,17 @@ type News struct {
 	Enabled bool `mapstructure:"enabled"`
 }
 
+// Knowledge controls the private document ingestion and lexical retrieval
+// foundation used by the research agent.
+type Knowledge struct {
+	Enabled           bool  `mapstructure:"enabled"`
+	MaxUploadBytes    int64 `mapstructure:"max_upload_bytes"`
+	MaxDocumentRunes  int   `mapstructure:"max_document_runes"`
+	ChunkSizeRunes    int   `mapstructure:"chunk_size_runes"`
+	ChunkOverlapRunes int   `mapstructure:"chunk_overlap_runes"`
+	SearchMaxResults  int   `mapstructure:"search_max_results"`
+}
+
 // DailyAnalysis block (Phase G10.3). Stocks is a comma-separated
 // watchlist used by jobs/daily_analysis.go.
 type DailyAnalysis struct {
@@ -445,6 +456,7 @@ type Config struct {
 	LLM             LLM             `mapstructure:"llm"`
 	Scheduler       Scheduler       `mapstructure:"scheduler"`
 	News            News            `mapstructure:"news"`
+	Knowledge       Knowledge       `mapstructure:"knowledge"`
 	Notify          Notify          `mapstructure:"notify"`
 	DailyAnalysis   DailyAnalysis   `mapstructure:"daily_analysis"`
 	WS              WS              `mapstructure:"ws"`

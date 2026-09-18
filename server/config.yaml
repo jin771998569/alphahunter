@@ -65,6 +65,15 @@ data_source:
   tushare_token: ""
   # akshare 无需 token；tushare 需要
 
+# 私有研究资料知识库（G23.0）
+knowledge:
+  enabled: true
+  max_upload_bytes: 10485760
+  max_document_runes: 200000
+  chunk_size_runes: 1600
+  chunk_overlap_runes: 160
+  search_max_results: 20
+
 # 财务披露期增量同步：每次只处理有限股票并对上游请求做保守限速。
 financial_sync:
   max_stocks_per_run: 300
