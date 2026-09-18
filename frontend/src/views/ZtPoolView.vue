@@ -33,6 +33,17 @@ const loading = ref(false)
 const errorMsg = ref<string | null>(null)
 const notFound = ref(false)
 
+/** G24.7: 后端 sql.NullString 字段（name 等）的 wire 格式是
+ * {"String","Valid"} 对象或 null，直接上屏会显示 [object Object]。 */
+function nullStr(v: unknown): string {
+  if (v == null) return ''
+  if (typeof v === 'object') {
+    const o = v as { String?: string; Valid?: boolean }
+    return o.Valid ? (o.String ?? '') : ''
+  }
+  return String(v)
+}
+
 async function load() {
   if (!tradeDate.value) return
   loading.value = true
@@ -235,11 +246,14 @@ function shortCode(code: string): string {
           </el-table-column>
 
           <el-table-column
-            prop="name"
             label="名称"
             min-width="100"
             show-overflow-tooltip
-          />
+          >
+            <template #default="{ row }">
+              {{ nullStr(row.name) || '—' }}
+            </template>
+          </el-table-column>
 
           <el-table-column
             prop="zt_days"
