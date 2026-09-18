@@ -58,6 +58,13 @@
   --danger: #f6465d;
   --info: #35d0b1;
 
+  /* 旧页面和图表组件的兼容别名，统一指向新的语义令牌 */
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-info: var(--info);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--up-soft);
+
   /* 间距（4 的倍数） */
   --space-1: 4px;
   --space-2: 8px;
