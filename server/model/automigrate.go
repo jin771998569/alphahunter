@@ -56,6 +56,8 @@ func MigrateAll(db *gorm.DB) error {
 		&News{},
 		// Knowledge foundation (G23.0)
 		&KnowledgeDocument{}, &KnowledgeChunk{},
+		// Market facts (G23.1)
+		&MarketFact{}, &MarketFactSource{},
 		// User domain (G7)
 		&User{}, &Watchlist{},
 		&Portfolio{}, &Position{}, &PositionTransaction{},

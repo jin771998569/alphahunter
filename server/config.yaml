@@ -74,6 +74,14 @@ knowledge:
   chunk_overlap_runes: 160
   search_max_results: 20
 
+# 结构化市场事实层（G23.1）。只提供带来源的事实，不生成交易指令。
+facts:
+  enabled: true
+  max_query_results: 100
+  stale_after_realtime: 1m
+  stale_after_intraday: 15m
+  stale_after_daily: 36h
+
 # 财务披露期增量同步：每次只处理有限股票并对上游请求做保守限速。
 financial_sync:
   max_stocks_per_run: 300
