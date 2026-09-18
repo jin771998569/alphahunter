@@ -66,18 +66,48 @@ type SignalSummary struct {
 	Note      string  `json:"note,omitempty"`
 }
 
+// Series is a float64 series whose JSON marshaling maps NaN / ±Inf
+// to null. G24.4: indicator warmup bars legitimately carry NaN (MA20
+// is undefined for the first 19 bars), but encoding/json refuses to
+// marshal NaN — c.JSON failed with "json: unsupported value: NaN" and
+// the handler returned 200 with an EMPTY body (and the persist upsert
+// fed an empty string to the MySQL JSON column). Null keeps the
+// "no value here" semantics; ECharts breaks the line at null points
+// natively.
+type Series []float64
+
+func (s Series) MarshalJSON() ([]byte, error) {
+	buf := make([]byte, 0, len(s)*8+2)
+	buf = append(buf, '[')
+	for i, v := range s {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			buf = append(buf, "null"...)
+			continue
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		buf = append(buf, b...)
+	}
+	return append(buf, ']'), nil
+}
+
 // IndicatorTail holds the trailing N bars of the main indicators so
 // the frontend can re-render the chart without re-querying. Length
-// always equals len(bars) (NaN preserved for warmup bars).
+// always equals len(bars) (NaN preserved as null for warmup bars).
 type IndicatorTail struct {
-	Bars  []OhlcBar  `json:"bars,omitempty"`
-	MA5   []float64  `json:"ma5"`
-	MA10  []float64  `json:"ma10"`
-	MA20  []float64  `json:"ma20"`
-	MACD  *MACDTail  `json:"macd,omitempty"`
-	KDJ   *KDJTail   `json:"kdj,omitempty"`
-	BOLL  *BOLLTail  `json:"boll,omitempty"`
-	RSI14 []float64  `json:"rsi14"`
+	Bars  []OhlcBar `json:"bars,omitempty"`
+	MA5   Series    `json:"ma5"`
+	MA10  Series    `json:"ma10"`
+	MA20  Series    `json:"ma20"`
+	MACD  *MACDTail `json:"macd,omitempty"`
+	KDJ   *KDJTail  `json:"kdj,omitempty"`
+	BOLL  *BOLLTail `json:"boll,omitempty"`
+	RSI14 Series    `json:"rsi14"`
 }
 
 // OhlcBar is one OHLCV bar in the trailing indicator window. Used by
@@ -94,19 +124,19 @@ type OhlcBar struct {
 
 // MACDTail / KDJTail / BOLLTail trim the indicator result struct.
 type MACDTail struct {
-	DIF  []float64 `json:"dif"`
-	DEA  []float64 `json:"dea"`
-	Hist []float64 `json:"hist"`
+	DIF  Series `json:"dif"`
+	DEA  Series `json:"dea"`
+	Hist Series `json:"hist"`
 }
 type KDJTail struct {
-	K []float64 `json:"k"`
-	D []float64 `json:"d"`
-	J []float64 `json:"j"`
+	K Series `json:"k"`
+	D Series `json:"d"`
+	J Series `json:"j"`
 }
 type BOLLTail struct {
-	Mid []float64 `json:"mid"`
-	Up  []float64 `json:"up"`
-	Dn  []float64 `json:"dn"`
+	Mid Series `json:"mid"`
+	Up  Series `json:"up"`
+	Dn  Series `json:"dn"`
 }
 
 // TechAnalysisResult is the full output of one analysis run.
@@ -278,13 +308,13 @@ func (s *TechAnalysisService) RunPipeline(bars []KlineBar) (*TechAnalysisResult,
 
 	tail := &IndicatorTail{
 		Bars:  buildOhlcBars(bars),
-		MA5:   ma5,
-		MA10:  ma10,
-		MA20:  ma20,
-		MACD:  &MACDTail{DIF: macdRes.DIF, DEA: macdRes.DEA, Hist: macdRes.HIST},
-		KDJ:   &KDJTail{K: kdjRes.K, D: kdjRes.D, J: kdjRes.J},
-		BOLL:  &BOLLTail{Mid: bollRes.Mid, Up: bollRes.Up, Dn: bollRes.Dn},
-		RSI14: rsiRes,
+		MA5:   Series(ma5),
+		MA10:  Series(ma10),
+		MA20:  Series(ma20),
+		MACD:  &MACDTail{DIF: Series(macdRes.DIF), DEA: Series(macdRes.DEA), Hist: Series(macdRes.HIST)},
+		KDJ:   &KDJTail{K: Series(kdjRes.K), D: Series(kdjRes.D), J: Series(kdjRes.J)},
+		BOLL:  &BOLLTail{Mid: Series(bollRes.Mid), Up: Series(bollRes.Up), Dn: Series(bollRes.Dn)},
+		RSI14: Series(rsiRes),
 	}
 
 	return &TechAnalysisResult{
