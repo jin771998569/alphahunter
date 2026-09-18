@@ -267,6 +267,14 @@ func InitRouter() *gin.Engine {
 			// per-user endpoints here.
 			authed := apiV1.Group("", middleware.Auth(global.AH_AUTH_SVC))
 			authed.GET("/auth/me", authH.GetMe)
+			if global.AH_KNOWLEDGE_SVC != nil {
+				knowledgeH := v1.NewKnowledgeHandler(global.AH_KNOWLEDGE_SVC, global.AH_CONFIG.Knowledge.MaxUploadBytes)
+				authed.POST("/knowledge/documents", knowledgeH.PostDocument)
+				authed.GET("/knowledge/documents", knowledgeH.ListDocuments)
+				authed.GET("/knowledge/documents/:id", knowledgeH.GetDocument)
+				authed.DELETE("/knowledge/documents/:id", knowledgeH.DeleteDocument)
+				authed.GET("/knowledge/search", knowledgeH.Search)
+			}
 			if global.AH_WATCHLIST_SVC != nil {
 				wlH := v1.NewWatchlistHandler(global.AH_WATCHLIST_SVC)
 				authed.GET("/watchlist", wlH.GetWatchlist)
