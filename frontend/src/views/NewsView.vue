@@ -26,18 +26,29 @@ const today = dayjs().format('YYYY-MM-DD')
 const route = useRoute()
 const date = ref<string>((route.query.date as string) || today)
 
+// G24.9: 默认展示近 7 天窗口（date 为窗口末日）；可切回仅当天。
+const days = ref<number>(7)
+const windowOptions = [
+  { label: '近 7 天', value: 7 },
+  { label: '仅当天', value: 1 },
+]
+
 const loading = ref(false)
 const error = ref<string | null>(null)
 const items = ref<NewsRow[]>([])
 
 const hasData = computed(() => items.value.length > 0)
+const windowLabel = computed(() => {
+  if (days.value <= 1) return date.value
+  return `${dayjs(date.value).subtract(days.value - 1, 'day').format('YYYY-MM-DD')} ~ ${date.value}`
+})
 
 async function load() {
   if (!date.value) return
   loading.value = true
   error.value = null
   try {
-    const resp = await fetchNewsByDate(date.value)
+    const resp = await fetchNewsByDate(date.value, days.value)
     items.value = resp?.items ?? []
   } catch (e) {
     error.value = (e as Error).message
@@ -45,6 +56,12 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+function setDays(v: number) {
+  if (days.value === v) return
+  days.value = v
+  void load()
 }
 
 function sentimentClass(sentiment: string): string {
@@ -78,11 +95,23 @@ onMounted(load)
     >
       <template #actions>
         <SignalTag
-          :label="hasData ? `${items.length} 条资讯` : '等待同步'"
+          :label="hasData ? `${windowLabel} · ${items.length} 条` : '等待同步'"
           :tone="hasData ? 'brand' : 'neutral'"
         />
+        <div class="window-toggle">
+          <button
+            v-for="opt in windowOptions"
+            :key="opt.value"
+            type="button"
+            class="window-btn"
+            :class="{ active: days === opt.value }"
+            @click="setDays(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
         <label class="date-label">
-          <span>日期</span>
+          <span>{{ days > 1 ? '截至' : '日期' }}</span>
           <input
             v-model="date"
             type="date"
@@ -102,7 +131,7 @@ onMounted(load)
     </section>
 
     <section v-if="!loading && !error && !hasData" class="empty-state">
-      <p>该日期暂无资讯 / 公告</p>
+      <p>{{ windowLabel }} 暂无资讯 / 公告</p>
       <p class="hint">配置 watchlist + 打开 G21.2 news_sync cron 后，每交易日 18:00 自动同步</p>
     </section>
 
@@ -167,6 +196,29 @@ onMounted(load)
   align-items: center;
   gap: var(--space-2);
   font-size: var(--font-sm);
+}
+/* G24.9: 近 7 天 / 仅当天 窗口切换 */
+.window-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.window-btn {
+  padding: var(--space-1) var(--space-3);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border: none;
+  cursor: pointer;
+  font-size: var(--font-sm);
+}
+.window-btn + .window-btn {
+  border-left: 1px solid var(--border-secondary);
+}
+.window-btn.active {
+  background: var(--brand-teal-soft, var(--brand-soft));
+  color: var(--brand-teal, var(--brand));
+  font-weight: 600;
 }
 .date-input {
   padding: var(--space-1) var(--space-2);

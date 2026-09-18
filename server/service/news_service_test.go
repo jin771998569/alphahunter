@@ -200,17 +200,29 @@ func TestNewsService_GetByDate(t *testing.T) {
 		}
 		db.Create(&row)
 	}
-	// Yesterday — must NOT appear
+	// Yesterday — must NOT appear with days=1, MUST appear with days=7
 	db.Create(&model.News{
 		TSCode: "999999.SH", Title: "yesterday", Source: "eastmoney",
 		Sentiment: "neutral", PubTime: asOf.AddDate(0, 0, -1).Add(12 * time.Hour),
 	})
-	got, err := svc.GetByDate(context.Background(), asOf)
+	// 8 days ago — outside even the 7-day window
+	db.Create(&model.News{
+		TSCode: "888888.SH", Title: "old", Source: "eastmoney",
+		Sentiment: "neutral", PubTime: asOf.AddDate(0, 0, -8).Add(12 * time.Hour),
+	})
+	got, err := svc.GetByDate(context.Background(), asOf, 1)
 	if err != nil {
-		t.Fatalf("GetByDate: %v", err)
+		t.Fatalf("GetByDate(days=1): %v", err)
 	}
 	if len(got) != 3 {
-		t.Errorf("returned %d, want 3 (only asOf)", len(got))
+		t.Errorf("days=1 returned %d, want 3 (only asOf)", len(got))
+	}
+	got7, err := svc.GetByDate(context.Background(), asOf, 7)
+	if err != nil {
+		t.Fatalf("GetByDate(days=7): %v", err)
+	}
+	if len(got7) != 4 {
+		t.Errorf("days=7 returned %d, want 4 (asOf + yesterday)", len(got7))
 	}
 }
 
