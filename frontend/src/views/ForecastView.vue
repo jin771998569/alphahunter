@@ -23,7 +23,11 @@ const result = ref<ForecastResp | null>(null)
 const rankLoading = ref(false)
 const rankError = ref<string | null>(null)
 const rankItems = ref<ForecastRankItem[]>([])
-const rankMeta = ref<{ model_name: string; version: string; horizon: number } | null>(null)
+const rankMeta = ref<{ model_name: string; version: string; horizon: number; runtime?: string } | null>(null)
+
+// G24.4: 默认构建没有 ONNX 模型，static 兜底对任何输入都输出 50/50，
+// 排行看起来像真实结论会误导——runtime=static 时明确提示。
+const rankIsStatic = computed(() => rankMeta.value?.runtime === 'static')
 
 // 单股预测 - 紧凑仪表盘
 const dirLabel = computed(() =>
@@ -56,7 +60,7 @@ async function loadRank() {
   try {
     const r = await fetchForecastRank({ horizon: 1, limit: 20 })
     rankItems.value = r.items
-    rankMeta.value = { model_name: r.model_name, version: r.version, horizon: r.horizon }
+    rankMeta.value = { model_name: r.model_name, version: r.version, horizon: r.horizon, runtime: r.runtime }
   } catch (e) {
     rankError.value = (e as Error).message
     rankItems.value = []
@@ -116,6 +120,11 @@ onMounted(() => {
           v-if="rankMeta"
           class="model-meta mono"
         >{{ rankMeta.model_name }}@{{ rankMeta.version }} · horizon={{ rankMeta.horizon }}d</span>
+        <span
+          v-if="rankIsStatic"
+          class="static-badge"
+          title="默认构建无 ONNX 模型文件，static 兜底对任何输入都输出 50/50，不构成方向判断"
+        >静态兜底模型 · 非真实推理</span>
       </template>
     </PageHeader>
 
@@ -674,6 +683,28 @@ onMounted(() => {
 .rank-code {
   color: var(--text-primary);
   font-weight: 500;
+}
+/* G24.4: rank-num 宽 24px 且右对齐，序号右缘直接贴上代码起点，
+ * 视觉上粘成 "1000856.SZ"。给代码留出固定间隙。 */
+.col-code {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.col-code .rank-num {
+  flex-shrink: 0;
+  width: auto;
+  min-width: 24px;
+}
+/* G24.4: static 兜底模型提示徽标 */
+.static-badge {
+  padding: 2px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  cursor: help;
 }
 .dir-badge {
   display: inline-block;

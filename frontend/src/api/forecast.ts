@@ -54,6 +54,8 @@ export interface ForecastRankResp {
   horizon: number
   model_name: string
   version: string
+  /** G24.4: static / onnx — 与单股预测接口对齐，用于提示兜底模型 */
+  runtime?: string
   items: ForecastRankItem[]
 }
 
