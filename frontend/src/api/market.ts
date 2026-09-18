@@ -16,6 +16,46 @@ export async function fetchHealth(): Promise<HealthResp> {
 
 /* ---------------- 实时行情 ---------------- */
 
+/**
+ * G24.4：后端 decimal 字段全部序列化成 JSON 字符串（"1257.12"），
+ * 但 Quote/KLinePoint 的类型契约是 number。视图层拿到字符串后一调
+ * .toFixed 就抛 TypeError，Vue 渲染中断——行情看板首屏之后永久
+ * 冻结在"等待同步 / —"。在 wire → domain 边界统一强转。
+ */
+function toNum(v: unknown): number | null {
+  if (v == null || v === '') return null
+  const n = typeof v === 'number' ? v : Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
+function coerceQuote(q: Quote): Quote {
+  const price = toNum(q.price)
+  const preClose = toNum(q.pre_close)
+  return {
+    ...q,
+    price,
+    open: toNum(q.open),
+    high: toNum(q.high),
+    low: toNum(q.low),
+    pre_close: preClose,
+    vol: toNum(q.vol),
+    amount: toNum(q.amount),
+    bid1: toNum(q.bid1),
+    ask1: toNum(q.ask1),
+    bid1_vol: toNum(q.bid1_vol),
+    ask1_vol: toNum(q.ask1_vol),
+    snapshot_time: q.snapshot_time ?? null,
+    source: q.source ?? '',
+    // wire 里没有 change_pct：用 price/pre_close 现算，涨跌列不再恒 —
+    change_pct:
+      q.change_pct != null
+        ? toNum(q.change_pct)
+        : price != null && preClose != null && preClose !== 0
+          ? ((price - preClose) / preClose) * 100
+          : null,
+  }
+}
+
 export interface Quote {
   ts_code: string
   price: number | null
@@ -51,7 +91,7 @@ export async function fetchRealtime(codes: string[]): Promise<QuoteListResp> {
   })
   return {
     codes: raw.items.map((item) => item.ts_code),
-    quotes: raw.items,
+    quotes: raw.items.map(coerceQuote),
   }
 }
 
@@ -186,10 +226,23 @@ export async function fetchKLine(
       ...(end ? { end } : {}),
     },
   })
+  // G24.4: kline 数值字段同样是字符串 wire 格式，统一在此强转
+  const points = raw.items.map((p) => ({
+    ...p,
+    open: toNum(p.open),
+    high: toNum(p.high),
+    low: toNum(p.low),
+    close: toNum(p.close),
+    pre_close: toNum(p.pre_close),
+    change_pct: toNum(p.change_pct),
+    vol: toNum(p.vol),
+    amount: toNum(p.amount),
+    turnover_rate: toNum(p.turnover_rate),
+  }))
   return {
     ts_code: raw.ts_code,
     freq: raw.period,
     adj,
-    points: limit == null ? raw.items : raw.items.slice(-limit),
+    points: limit == null ? points : points.slice(-limit),
   }
 }

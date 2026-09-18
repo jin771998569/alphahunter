@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -298,4 +299,47 @@ func TestRoundTo_NaN(t *testing.T) {
 func newTechSvcForTest(t *testing.T) *TechAnalysisService {
 	t.Helper()
 	return &TechAnalysisService{}
+}
+
+// G24.4 regression: MA warmup bars carry NaN, and encoding/json
+// refuses to marshal NaN. The HTTP handler once returned 200 with an
+// EMPTY body because c.JSON failed after the status was written.
+// The tail's Series type must render NaN as null so the response —
+// and the indicator_payload DB column — stay valid JSON.
+func TestRunPipeline_ResultJSONSerializable(t *testing.T) {
+	bars := makeBars(100, 0.5, 60, "600519.SH")
+	svc := newTechSvcForTest(t)
+	result, err := svc.RunPipeline(bars)
+	if err != nil {
+		t.Fatalf("RunPipeline: %v", err)
+	}
+	payload, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal result: %v (NaN must serialize as null)", err)
+	}
+	var probe struct {
+		IndicatorTail struct {
+			MA5  json.RawMessage `json:"ma5"`
+			MA20 json.RawMessage `json:"ma20"`
+		} `json:"indicator_tail"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	// MA20 前 19 根是 warmup，必须序列化成 null 而不是数字或报错。
+	var ma20 []any
+	if err := json.Unmarshal(probe.IndicatorTail.MA20, &ma20); err != nil {
+		t.Fatalf("ma20 not valid JSON: %v", err)
+	}
+	if len(ma20) != 60 {
+		t.Fatalf("ma20 len = %d, want 60", len(ma20))
+	}
+	for i := 0; i < 19; i++ {
+		if ma20[i] != nil {
+			t.Fatalf("ma20[%d] = %v, want null (warmup bar)", i, ma20[i])
+		}
+	}
+	if ma20[19] == nil {
+		t.Fatalf("ma20[19] = null, want a number (warmup ends at index 19)")
+	}
 }

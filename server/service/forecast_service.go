@@ -55,10 +55,13 @@ type ForecastRankItem struct {
 
 // ForecastRankResult is returned by GET /api/v1/forecast/rank.
 type ForecastRankResult struct {
-	Horizon   int                `json:"horizon"`
-	ModelName string             `json:"model_name"`
-	Version   string             `json:"version"`
-	Items     []ForecastRankItem `json:"items"`
+	Horizon   int    `json:"horizon"`
+	ModelName string `json:"model_name"`
+	Version   string `json:"version"`
+	// G24.4: 与 GET /forecast/:code 对齐，暴露 runtime（static / onnx），
+	// 前端据此提示"当前是静态兜底模型，非真实推理"。
+	Runtime string             `json:"runtime"`
+	Items   []ForecastRankItem `json:"items"`
 }
 
 // ForecastService extracts deterministic market features and delegates
@@ -345,18 +348,60 @@ func (s *ForecastService) Rank(ctx context.Context, horizon, limit int, modelNam
 		Find(&rows).Error; err != nil {
 		return ForecastRankResult{}, Wrap("ForecastRank", err)
 	}
+	// G24.4: prediction 行里没有股票名，此前 rank 直接把 ts_code 填进
+	// name，前端名称列显示的永远是代码。两段查询补名（避免跨表 JOIN）；
+	// stock 表查不到的代码回退 ts_code，行不丢。
+	names := s.stockNames(ctx, tsCodesOf(rows))
 	items := make([]ForecastRankItem, 0, len(rows))
 	for _, row := range rows {
+		name := names[row.TSCode]
+		if name == "" {
+			name = row.TSCode
+		}
 		items = append(items, ForecastRankItem{
 			TSCode:     row.TSCode,
-			Name:       row.TSCode,
+			Name:       name,
 			Direction:  row.Direction,
 			ProbUp:     float32Value(row.ProbUp),
 			ProbDown:   float32Value(row.ProbDown),
 			Confidence: float32Value(row.Confidence),
 		})
 	}
-	return ForecastRankResult{Horizon: horizon, ModelName: modelName, Version: version, Items: items}, nil
+	return ForecastRankResult{Horizon: horizon, ModelName: modelName, Version: version, Runtime: s.engine.RuntimeName(), Items: items}, nil
+}
+
+func tsCodesOf(rows []model.Prediction) []string {
+	codes := make([]string, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		if _, ok := seen[r.TSCode]; ok {
+			continue
+		}
+		seen[r.TSCode] = struct{}{}
+		codes = append(codes, r.TSCode)
+	}
+	return codes
+}
+
+// stockNames maps ts_code → A 股简称 for the given codes. Missing
+// codes are simply absent from the map; caller falls back to ts_code.
+func (s *ForecastService) stockNames(ctx context.Context, codes []string) map[string]string {
+	out := make(map[string]string, len(codes))
+	if len(codes) == 0 {
+		return out
+	}
+	var rows []model.Stock
+	if err := s.db.WithContext(ctx).
+		Select("ts_code", "name").
+		Where("ts_code IN ?", codes).
+		Find(&rows).Error; err != nil {
+		// 名称只是展示增强，查询失败不拖垮 rank 本身
+		return out
+	}
+	for _, r := range rows {
+		out[r.TSCode] = r.Name
+	}
+	return out
 }
 
 func (s *ForecastService) extractFeatures(ctx context.Context, tsCode string) (forecast.FeatureVector, error) {

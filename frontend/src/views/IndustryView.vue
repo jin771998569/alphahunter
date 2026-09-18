@@ -34,7 +34,10 @@ async function load() {
 
 watch(industryCode, load)
 onMounted(async () => {
-  await store.loadSectors(2)
+  // G24.4: 后端 /industries 现在真正生效 ?level=（此前被忽略恒返回全量）。
+  // 库里行业数据目前只有 level=1，若仍传 level=2 导航会直接清空，
+  // 所以拉全量、按行真实 level 展示。
+  await store.loadSectors()
   await load()
   // G15.2：拉完行业成分股后，批量拉 sparkline 真实数据
   await store.loadSparklines(peerStocks.value.map((s) => s.ts_code))
@@ -168,7 +171,10 @@ function fmtPct(v: number | null): string {
         <h2 class="panel-title">
           板块导航
         </h2>
-        <span class="muted">L1 + L2</span>
+        <span
+          v-if="store.sectors.length"
+          class="muted"
+        >{{ store.sectors.length }} 个板块</span>
       </div>
       <div
         v-if="!store.sectors.length"

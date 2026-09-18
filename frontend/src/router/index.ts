@@ -72,6 +72,16 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '技术分析' },
   },
   {
+    // G24.4: 侧边栏"技术分析"一直指向 /tech，但路由表里只有
+    // /analysis/:ts_code，点了就是 NotFound。无参时组件落到输入框
+    // 空态（TechAnalysisView 本身支持 ts_code 缺省），带 code 直达
+    // 分析结果；/analysis/:ts_code 保留兼容旧链接。
+    path: '/tech/:ts_code?',
+    name: 'tech-analysis-entry',
+    component: () => import('@/views/TechAnalysisView.vue'),
+    meta: { title: '技术分析' },
+  },
+  {
     path: '/agent',
     name: 'agent',
     component: () => import('@/views/AgentChatView.vue'),

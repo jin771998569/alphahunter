@@ -14,7 +14,9 @@ const watchlist = useWatchlistStore()
 const newCode = ref('')
 
 onMounted(async () => {
-  await Promise.all([store.loadIndices(), store.loadSectors(2), watchlist.load()])
+  // G24.4: /industries 的 ?level= 真正生效后，level=2 只会拿到空列表
+  // （库内行业数据全是 level=1），看板"热点板块"直接清零——拉全量。
+  await Promise.all([store.loadIndices(), store.loadSectors(), watchlist.load()])
   // 把自选股 codes 同步到 market store 的 watchCodes 字段（refreshRealtime 用）
   store.setWatchCodes(watchlist.items.map((i) => i.ts_code))
   await Promise.all([store.refreshRealtime(), loadAllSparklines()])
@@ -118,11 +120,16 @@ function toNumber(v: unknown): number | null {
   return null
 }
 
-function fmtPrice(v: number | null, digits = 2) {
-  return v == null ? '—' : v.toFixed(digits)
+// G24.4: fmt 入参放宽到 unknown 并先过 toNumber——store 里残留的
+// 字符串数值一旦漏进来，.toFixed 直接抛 TypeError，整个看板渲染
+// 冻结（表现为报价永远 "—"、状态停在"等待同步"）。
+function fmtPrice(v: unknown, digits = 2) {
+  const n = toNumber(v)
+  return n == null ? '—' : n.toFixed(digits)
 }
-function fmtPct(v: number | null) {
-  return v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
+function fmtPct(v: unknown) {
+  const n = toNumber(v)
+  return n == null ? '—' : `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
 }
 function fmtTime(ts?: string | number) {
   if (ts == null) return '—'

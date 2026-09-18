@@ -48,25 +48,46 @@ export function bindRouter(r: { push: (path: string) => void }) {
   _router = r
 }
 
+// G24.4: single-flight 会话复核。此前任意一个接口 401 就立刻清
+// session 踢回 /login，太激进——G24.2/G24.3 两次"路由挂错组，带
+// 有效 token 也 401"的后端 bug 都被放大成"用户莫名被登出"。现在
+// 401 先探测 /auth/me：token 真失效才丢会话跳登录；token 仍有效
+// 视为单点故障，用户留在当前页，只报该接口的错误。
+let _verifyInFlight: Promise<void> | null = null
+function verifyThenMaybeKick() {
+  if (getActivePinia()) {
+    const auth = useAuthStore()
+    if (!_verifyInFlight) {
+      _verifyInFlight = auth
+        .refresh()
+        .catch(() => {})
+        .finally(() => {
+          _verifyInFlight = null
+        })
+    }
+    void _verifyInFlight.then(() => {
+      if (!auth.isAuthenticated && _router && window.location.pathname !== '/login') {
+        _router.push('/login')
+      }
+    })
+  }
+}
+
 http.interceptors.response.use(
   (resp) => resp,
   (error) => {
-    // 401：token 无效 / 过期 → 清 session + 跳 login
-    if (error?.response?.status === 401) {
-      if (getActivePinia()) {
-        const auth = useAuthStore()
-        // 避免 /auth/login 自身的 401（密码错）也触发 redirect：检查 path
-        const reqPath = error.config?.url ?? ''
-        if (!reqPath.includes('/auth/login') && !reqPath.includes('/auth/signup')) {
-          auth.clear()
-          if (_router && window.location.pathname !== '/login') {
-            _router.push('/login')
-          }
-        }
-      }
-    }
     const status = error?.response?.status
     const reqPath = error.config?.url ?? ''
+    // 401：先区分"会话真失效"和"个别接口坏掉"（见 verifyThenMaybeKick）
+    if (status === 401) {
+      const isAuthPath =
+        reqPath.includes('/auth/login') ||
+        reqPath.includes('/auth/signup') ||
+        reqPath.includes('/auth/me')
+      if (!isAuthPath && getActivePinia()) {
+        verifyThenMaybeKick()
+      }
+    }
     // 静默的状态码 / 端点组合：这些是"暂无数据"语义，不是用户错。
     //   - 404 全局：financial_indicator 等表为空 / 该 ts_code 没记录
     //   - 502 / 400 on /v1/stocks/.../kline：板块代码（BK 前缀）或源

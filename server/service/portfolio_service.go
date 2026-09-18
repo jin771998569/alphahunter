@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -24,6 +25,13 @@ import (
 // service to find the right portfolio.
 type PortfolioService struct {
 	db *gorm.DB
+	// G24.4: serialize EnsurePaperPortfolio. The paper-trade dashboard
+	// fires summary / win-rate / equity-curve in parallel; each handler
+	// calls EnsurePaperPortfolio, and the find-then-insert inside a
+	// transaction races under REPEATABLE READ — three simultaneous
+	// first-hits seeded three identical ai_paper_trade portfolios.
+	// The mutex makes find-or-create single-flight per process.
+	seedMu sync.Mutex
 }
 
 func NewPortfolioService(db *gorm.DB) *PortfolioService {
@@ -62,6 +70,9 @@ func (s *PortfolioService) EnsurePaperPortfolio(ctx context.Context, userID int6
 	if userID <= 0 {
 		return nil, Wrap("EnsurePaperPortfolio:userID<=0", ErrBadRequest)
 	}
+	// G24.4: single-flight — see the seedMu comment on the struct.
+	s.seedMu.Lock()
+	defer s.seedMu.Unlock()
 	var p model.Portfolio
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		findErr := tx.Where("user_id = ? AND is_paper = ?", userID, true).
