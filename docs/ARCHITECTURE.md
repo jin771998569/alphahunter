@@ -1,7 +1,7 @@
-# alphahunter · 架构设计 v2.2
+# alphahunter · 架构设计 v2.3
 
 > 项目代号：`alphahunter`
-> 文档版本：**v2.2（Go era · G22.1/5/6/7/8/9/1d 同步）**
+> 文档版本：**v2.3（Go era · G23.0 knowledge foundation 同步）**
 > 适用人群：项目 owner / 后续协作者 / AI 编码 agent
 > 上一版本：v2.1（G18.x 时代快照，缺 G22 阶段全部增量）
 > 历史版本：[v1.0 Python era（已 archive）](#附录-v10-python-era-归档) —— 历史快照，跟当前代码已脱钩，请勿参考实现细节
@@ -14,11 +14,11 @@
 - §2 技术栈选型（带理由）
 - §3 系统架构图
 - §4 项目目录结构（Go era 实际布局）
-- §5 数据库 Schema（**36 张表**，G22.1.d 同步）
+- §5 数据库 Schema（**38 张表**，G23.0 同步）
 - §6 核心模块设计
 - §7 API 设计（Gin v1 实际路由，覆盖 G22.7 全部端点）
 - §8 性能 / 安全（G22.6 rate limit 落地）
-- §9 实施路线图（**G0-G22.1.d 已完成**，G22.10+ 增量方向）
+- §9 实施路线图（**G0-G22.1.d 已完成，G23.0 在 branch 完成**，后续 G23.x 方向）
 - §10 风险 & 待确认事项
 - §11 交付物 & 文档链接
 
@@ -125,8 +125,8 @@
 │  │  Middleware: ZapLogger → Recovery → Cors                 │   │
 │  └──────────────────────────────────────────────────────────┘   │
 │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐    │
-│  │ /health │ │ market  │ │ analysis│ │ agent   │ │ backtest│    │
-│  │ /stock  │ │ /system │ │  (LLM)  │ │  (LLM)  │ │         │    │
+│  │ /health │ │ market  │ │ analysis│ │ agent   │ │knowledge│    │
+│  │ /stock  │ │ /system │ │  (LLM)  │ │  (LLM)  │ │  (JWT)  │    │
 │  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └─────────┘    │
 └──────┬───────────────────────────────────────────────────────────┘
        │ 读 / 写
@@ -134,7 +134,8 @@
 ┌──────────────────────────────────────────────────────────────────┐
 │                  Service Layer (业务编排)                          │
 │  MarketService · AnalysisService · AgentService                   │
-│  TechAnalysisService · BacktestService · NewsAggregator           │
+│  TechAnalysisService · BacktestService · KnowledgeService         │
+│  NewsAggregator                                                     │
 └──────┬──────────────┬─────────────────┬─────────────────┬────────┘
        │              │                 │                 │
        ▼              ▼                 ▼                 ▼
@@ -142,7 +143,7 @@
 │ GORM DB      │ │ Source Mgr   │ │ LLM Mgr      │ │ Notify Mgr   │
 │ (MySQL/SQLite│ │ akshare/tush │ │ Mock/OpenAI  │ │ wechat/feishu│
 │  AutoMigrate)│ │ are/news     │ │ compatible   │ │ /tg/disc/sl  │
-│ 24 张表      │ │              │ │              │ │ /email       │
+│ 38 张表      │ │              │ │              │ │ /email       │
 └──────────────┘ └──────┬───────┘ └──────────────┘ └──────────────┘
                         │
                         ▼
@@ -164,7 +165,7 @@
 ### 3.2 启动顺序（`server/main.go`）
 
 ```
-InitConfig → InitLogger → InitGorm → InitRedis
+InitConfig → InitLogger → InitGorm → InitKnowledgeService → InitRedis
    → InitSourceManager
    → InitWSHub  ──→ AH_WS_HUB + AH_WS_BUS (G14.1 + G22.7)
    → InitJobHub ──→ AH_JOB_HUB (复用 AH_WS_BUS, channel "ws.job")
@@ -290,7 +291,7 @@ alphahunter/
 │   │   ├── llm/                   # Mock + OpenAI-compatible + Manager
 │   │   ├── news/                  # eastmoney 实时新闻 + mock
 │   │   └── notify/                # 6 通道 + Manager
-│   ├── model/                     # GORM 模型（24 文件，36 张表）
+│   ├── model/                     # GORM 模型（26 文件，38 张表）
 │   │   ├── stock.go + index_basic.go + industry.go
 │   │   ├── kline.go + quote_realtime.go + depth_snapshot.go (G18.0)
 │   │   ├── large_order.go + cancel_signal.go (G18.4) + orderbook_imbalance.go + spread_signal.go (G18.10a) + book_lock_signal.go (cleanup)
@@ -302,6 +303,7 @@ alphahunter/
 │   │   ├── scheduler.go           # G14.1 scheduler_jobs
 │   │   ├── paper_trade.go (G20.1)
 │   │   ├── backtest.go            # backtest_runs + backtest_trades
+│   │   ├── knowledge_document.go + knowledge_chunk.go (G23.0)
 │   │   ├── request/ + response/   # DTO（部分 handler 用）
 │   │   ├── automigrate.go         # GORM AutoMigrate 注册入口
 │   │   └── errors.go
@@ -315,7 +317,7 @@ alphahunter/
 │   ├── global/                    # 22 个 AH_* 单例
 │   │   └── global.go              # AH_CONFIG/VP/LOG/DB/REDIS/SOURCE_MGR/LLM_MGR/NEWS_AGG/...
 │   ├── middleware/                # Zap logger + CORS + recovery
-│   ├── router/                    # Gin 路由注册（63 端点集中点）
+│   ├── router/                    # Gin 路由注册（70 端点集中点）
 │   │   └── router.go
 │   ├── config/                    # Viper 配置 struct（含 G18.9 PankouConfig / G20.3 PankouConfig.SpreadWindow）
 │   ├── plugin/                    # 预留：可插拔能力
@@ -472,8 +474,17 @@ alphahunter/
 | `backtest_runs` | `model.BacktestRun` | id | strategy_id, ts_code, start_date, end_date, initial_cash, metrics(JSON), equity_curve(JSON), config(JSON), status, finished_at |
 | `backtest_trades` | `model.BacktestTrade` | id / 索引 `(run_id, trade_date)` | run_id, trade_date, side(buy/sell), price, qty, notional, commission, realized_pnl, note |
 
-**36 张表总览**（v2.1 同步）：
-- 元数据 3 + 行情 4 + 基本面 4 + 技术 2 + AI/选股 5 + 龙虎榜/涨停/筹码/资讯 4 + 盘口派生 5 + 行业/调度 2 + 用户域 8 + 回测 2 = **36**
+### 5.11 私有研究知识表（2 张，G23.0）
+
+| 表名 | 模型 | 唯一键 | 核心字段 |
+| --- | --- | --- | --- |
+| `knowledge_documents` | `model.KnowledgeDocument` | `(owner_id, content_hash)` UNIQUE | owner_id, title, source_kind, media_type, source_url, raw_content, published_at, ingested_at, status |
+| `knowledge_chunks` | `model.KnowledgeChunk` | `(document_id, chunk_index)` UNIQUE | document_id, chunk_index, heading, content, start_offset, end_offset, content_hash, locator, token_count |
+
+知识文档是 owner-scoped 的个人研究材料。原文先做换行归一化，再按稳定 rune offset 分块；chunk 的 hash、顺序和 locator 用于后续引用与重建。当前检索为数据库可移植的 lexical search，后续可在不改变证据契约的前提下增加 embedding / rerank。
+
+**38 张表总览**（G23.0 同步）：
+- 原有 36 张 + 私有研究知识 2 张 = **38**
 
 > **Schema 演进纪律**：新建表 / 加列都通过 GORM model 的 struct tag 描述，启动时 `AutoMigrate` 自动同步。**不引入 alembic / migrate CLI**（AGENTS.md §3 已说明）；改动后跑一遍 `go test ./model` 验证 model 与 DB 一致。
 > **v2.1 特别提示**：v2.0 §5.7 把 job_log 列在用户域（24 张表计算时是 5+0=5），但实际 job_log 是 G14.3 跟 scheduler_jobs 配套的审计表；v2.1 拆开并按主类别归位。
@@ -644,7 +655,7 @@ core.Scheduler 包装 robfig/cron v3
 
 每个 job 走 `jobs.JobLog` 装饰器自动落 `job_log` 表（`status` / `started_at` / `finished_at` / `records_affected` / `error_message`）。
 
-### 6.8 全局状态（`global.AH_*`，13 个单例）
+### 6.8 全局状态（`global.AH_*`，G23.0 增加知识服务）
 
 | 单例 | 类型 | 初始化时机 |
 | --- | --- | --- |
@@ -658,6 +669,7 @@ core.Scheduler 包装 robfig/cron v3
 | `AH_MARKET_SVC` | `*service.MarketService` | InitSourceManager 末尾 |
 | `AH_ANALYSIS_SVC` | `*service.AnalysisService` | InitAnalysisService |
 | `AH_NEWS_AGG` | `*service.NewsAggregator` | InitNews |
+| `AH_KNOWLEDGE_SVC` | `*service.KnowledgeService` | InitKnowledgeService（config 开启且 DB 可用时） |
 | `AH_NOTIFY_MGR` | `*notify.Manager` | InitNotify |
 | `AH_AGENT_SVC` | `*agent.Service` | InitAgentService |
 | `AH_TECH_SVC` | `*service.TechAnalysisService` | InitTechAnalysisService |
@@ -671,7 +683,7 @@ core.Scheduler 包装 robfig/cron v3
 ## 7. API 设计
 
 > 实际路由见 `server/router/router.go`。下方表与代码 1:1 对齐，加新路由只改一个文件。
-> **v2.1 同步**：G14-G18.x 阶段新增 ~30 个端点（scheduler CRUD / forecast / chip / top-list / zt-pool / depth / large-order / cancel-signal / orderbook-imbalance / spread-signal / book-lock / depth-aggregate / ai-pick / news / paper-trade / auth），从 v2.0 的 ~15 端点扩展到 62 端点（不含 WS）。
+> **G23.0 同步**：新增 5 个 JWT 保护的 owner-scoped 知识库端点；私有文档 API 不暴露给匿名请求。
 
 ### 7.1 系统 / 诊断 / 调度
 
@@ -783,7 +795,19 @@ core.Scheduler 包装 robfig/cron v3
 | POST | `/api/v1/auth/signup` | 注册（开发期，无邀请码） |
 | POST | `/api/v1/auth/login` | 登录（返回 access + refresh JWT） |
 
-### 7.10 WebSocket
+### 7.10 私有研究知识库（G23.0，JWT 必须）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/v1/knowledge/documents` | multipart 上传 `.txt` / `.md` / `.markdown`，保存标题、来源和 provenance |
+| GET | `/api/v1/knowledge/documents` | 当前用户文档分页列表 |
+| GET | `/api/v1/knowledge/documents/:id` | 当前用户文档详情与有序 chunks |
+| DELETE | `/api/v1/knowledge/documents/:id` | 当前用户删除文档及 chunks |
+| GET | `/api/v1/knowledge/search?q=...&limit=...&as_of=...` | 当前用户 evidence-first lexical search，可选 RFC3339 AsOf 截面 |
+
+上传内容受配置的大小与 rune 上限约束；搜索结果带 document / chunk ID、标题、来源、locator、时间和 score，后续 Agent 必须把这些 evidence 作为回答的可追溯依据。
+
+### 7.11 WebSocket
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -804,7 +828,7 @@ status UPDATE 后）/ `success`（transaction commit 后）/ `failed`（markAsyn
 `service.JobPublisher` 是接口层（nil-safe），bus-backed 实现 `*BusJobPublisher` 由
 `main.go` 注入到 `BacktestService`。
 
-**65 端点 v2.2 完整覆盖**：7.1 调度 9 + 7.2 行情 10 + 7.3 AI 12 + 7.4 技术 4 + 7.5 筹码/榜单 8 + 7.6 盘口 8 + 7.7 模拟 3 + 7.8 回测 5 + 7.9 鉴权 2 + 7.10 WS 4 = 65（不重复计算 `/ai-pick/generate` GET mirror）。**v2.0 时 15 端点 → v2.1 63 端点 → v2.2 65 端点**（+2 G22.7 WS 端点）。
+**70 端点 v2.3 计数**：原 v2.2 的 65 + G23.0 知识库 5 = 70（不重复计算 `/ai-pick/generate` GET mirror）。
 
 ---
 
@@ -876,16 +900,21 @@ status UPDATE 后）/ `success`（transaction commit 后）/ `failed`（markAsyn
 | **G22.7** | WS task progress（`/ws/job` 端点 + 独立 `JobHub` 复用同 bus 的 `ws.job` 通道 + `BacktestService` 4-checkpoint emit + 前端 `useJobProgress` composable + progress bar UI） | `c1b5f03` + `3dcb2c8` |
 | **G22.8** | housekeep config 收尾（`PankouConfig` +9 字段全 config-driven，viper decimal hook，0-or-explicit 一致） | `14e292a` |
 | **G22.9** | legacy worktree 清理（19 个老 / 已合并 worktree 一次性 archive + AGENTS.md §1 重写） | `4cdd678` |
+| **G23.0** 🟡 | 金融研究知识基础：owner-scoped 私有文档、稳定分块、provenance evidence、词法检索与 JWT API | `62a2245` → `a0695d5` |
 
 > 详细 commit hash 列表参见 `git log --oneline main` + `docs/PHASES.md` 每个 phase 行的"关键 commit"列。
 
-### 9.2 下一阶段方向（G22.10+ · **待 owner 拍板**）
+### 9.2 下一阶段方向（G23.1+ · **待 owner 拍板**）
 
-> G22.1 / G22.5 / G22.6 / G22.7 / G22.8 / G22.9 全部完成（见 §9.1）。下面只列 G22.10+ 候选方向。
+> G23.0 已完成知识底座（当前 branch，见 §9.1）。下面列市场事实、主动雷达和研究 Agent 的后续候选方向。
 > 不预设路线，由 owner 根据实际使用情况定先后。
 
 | 候选 | 前置依赖 | 预期收益 | 风险 |
 | --- | --- | --- | --- |
+| **G23.1 — market facts + evidence** | G23.0 evidence contract + existing market/news services | 将行情、财务、新闻统一成带 as-of / source / freshness 的事实卡片 | 上游口径差异、时间截面与数据新鲜度治理 |
+| **G23.2 — market radar / brief** | G23.1 facts + scheduler | 盘前 / 盘后扫描异动、公告和 watchlist 变化，生成可回溯简报 | 噪声控制、重复提醒、行情源限频 |
+| **G23.3 — research agent** | G23.1 facts + G23.2 radar + G23.0 personal KB | 对话式研究、自动引用证据、区分事实与推断 | LLM 幻觉、引用完整性、成本与延迟 |
+| **G23.4 — semantic retrieval + evaluation** | G23.0 lexical baseline + research traces | embedding / rerank、离线检索评测和回答质量回归 | 引入向量基础设施、评测集维护 |
 | **G22.2 — depth profile 涨跌幅 / 板块归类视图** | G18.x.a volume profile 已具备 | 按板块归类深度走势，发现板块整体异动 | 行业分类准确度依赖 stock.industry_code |
 | **G22.3 — Agent 平台化**（多策略调度 + 用户自建） | G10 agent_conversations 已具备 | 让 owner 自定义 6 个策略之外的对话模板 | 策略沙箱 + 审核流程 |
 | **G22.4 — paper-trade 实盘对照**（拉券商 API 真实成交） | ⚠️ 监管 + 合规复杂 | 模拟 → 实盘闭环 | **建议显式不做**（G13.9 同源）|
@@ -932,6 +961,8 @@ status UPDATE 后）/ `success`（transaction commit 后）/ `failed`（markAsyn
 | 静态资源 frontend 跨 worktree node_modules | monorepo + git worktree 切分支时，frontend/node_modules 不会自动带过来；fastest 复用主仓：`rm -f node_modules && ln -s ../../../frontend/node_modules node_modules`（绝对路径，不是相对）；详见 [`docs/GOTCHAS.md`](./GOTCHAS.md#frontend-node_modules-symlink-陷阱) |
 | 派 5 个 worktree 跨 minute boundary flake test | G18.x.a Aggregate 内部用 `time.Now()` 算 partial-bucket 边界，test fixture 用 `time.Date(...)` 跟 service 差几年 SQL 永远 miss；解法是 service 加 `aggregateWithNow` private variant 给 test pin time，public `Aggregate` 走 `time.Now()`；详见 GOTCHAS.md |
 | G22.7 WS late-subscribe 丢早期事件 | 用户开 WS 时 worker 已 emit `running`，收不到 pending/running 早期事件；兜底走 HTTP `GET /backtest/runs/:id`；G22.11 WS snapshot-on-subscribe 是现成解（hub 加 snapshot provider 闭包，复杂度 O(1)）|
+| 私有研究资料越权或失去来源 | G23.0 所有文档 / chunk 查询都带 owner_id；搜索返回 evidence locator / hash；后续 Agent 不得把无来源的 LLM 文本当成事实 |
+| 知识库检索初期召回不足 | G23.0 先使用可解释 lexical baseline；保留 chunk provenance 和 Searcher 接口，G23.4 再引入 embedding / rerank 与评测集 |
 
 ### 待确认 / 已决策
 
@@ -941,7 +972,7 @@ status UPDATE 后）/ `success`（transaction commit 后）/ `failed`（markAsyn
 4. ✅ **数据源主选**：`akshare` 主 + `tushare` 备；**per-fill 数据源（东财资金明细）已接入**（G22.1）
 5. ✅ **LLM**：OpenAI-compatible 协议（Mock + 真实 provider 都走同一抽象）
 6. ✅ **UI 库**：`Element Plus`
-7. ✅ **G13-G22.1.d 全部完成**（230+ commit，36 张表，65 端点）
+7. ✅ **G13-G22.1.d 全部完成**（230+ commit）；🟡 **G23.0 知识底座已在 branch 完成**（38 张表，70 端点）
 8. ✅ **G22.6 限流策略**：per-IP token bucket（按 IP）+ 0-or-explicit 开关（operator 全局 enable / disable）；按 user / 按接口分级留 G22.14 跟进
 9. ✅ **WebSocket 鉴权**：G22.7 `/ws/job` 不带鉴权（个人单兵工具，无 multi-tenant；与 `/ws/market` 一致）；future 加 user auth 走 Bearer token in query
 10. ✅ **per-fill 数据源端点 + 反爬策略**：东财 `push2his kline/get klt=1`（公开端点无需 token），threshold 50 万 + tier 5m/1m/500k/200k 分类；realtime per-tick 留 G22.10

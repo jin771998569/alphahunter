@@ -1079,6 +1079,17 @@ prompt 集成（`5892bbd`）。
 
 ---
 
+## G23.0 — 金融研究知识基础（🟡 branch `g23-knowledge-foundation`）
+
+| 项 | 内容 |
+| --- | --- |
+| 动机 | 为后续市场事实、事件雷达和研究 Agent 提供可追溯的证据底座；先支持个人 A 股研究资料，不直接接入交易执行。 |
+| 设计 | 私有 Markdown / TXT 文档归一化后按稳定 UTF-8 rune 区间分块，保存文档哈希、chunk 顺序、标题、偏移和 locator；搜索结果返回 owner-scoped evidence，而不是裸模型结论。 |
+| 交付 | `knowledge_documents` + `knowledge_chunks` 两张表；知识服务配置、去重、分块、词法检索、AsOf 截面；JWT 认证上传 / 列表 / 详情 / 删除 / 搜索 API。 |
+| 关键文件 | `server/knowledge/`、`server/model/knowledge_*.go`、`server/service/knowledge_service.go`、`server/api/v1/knowledge.go`、`server/initialize/knowledge_manager.go` |
+| 关键 commit | `62a2245` → `2a6ff8d` → `562f952` → `868a3d2` → `a0695d5` |
+| 已知边界 | 当前为 owner-scoped lexical retrieval；市场行情事实、引用规范化、向量 / rerank、主动雷达和 LLM 研究编排留给后续 G23.x 变更。原文不写入日志，API 只在文档详情接口按权限返回。 |
+
 ## 维护说明
 
 ---

@@ -21,17 +21,17 @@ type SearchQuery struct {
 }
 
 type Evidence struct {
-	DocumentID  uint64
-	ChunkID     uint64
-	OwnerID     int64
-	Title       string
-	SourceKind  string
-	SourceURL   string
-	Content     string
-	Locator     string
-	PublishedAt time.Time
-	IngestedAt  time.Time
-	Score       float64
+	DocumentID  uint64    `json:"document_id"`
+	ChunkID     uint64    `json:"chunk_id"`
+	OwnerID     int64     `json:"owner_id"`
+	Title       string    `json:"title"`
+	SourceKind  string    `json:"source_kind"`
+	SourceURL   string    `json:"source_url,omitempty"`
+	Content     string    `json:"content"`
+	Locator     string    `json:"locator"`
+	PublishedAt time.Time `json:"published_at"`
+	IngestedAt  time.Time `json:"ingested_at"`
+	Score       float64   `json:"score"`
 }
 
 type Searcher interface {
