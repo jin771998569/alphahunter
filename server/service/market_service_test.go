@@ -272,6 +272,51 @@ func TestListStocks_FilterIsActive(t *testing.T) {
 	}
 }
 
+func TestListStocks_KeywordSearch(t *testing.T) {
+	db := newTestDB(t)
+	seedStocks(t, db,
+		model.Stock{TSCode: "600000.SH", Symbol: "600000", Name: "浦发银行", Market: "SH", IsActive: 1},
+		model.Stock{TSCode: "000001.SZ", Symbol: "000001", Name: "平安银行", Market: "SZ", IsActive: 1},
+		model.Stock{TSCode: "300750.SZ", Symbol: "300750", Name: "宁德时代", Market: "SZ", IsActive: 1},
+	)
+	mgr := source.NewManager(newMockSource("mock"), nil, nil)
+	svc := newSvc(t, db, mgr)
+
+	cases := []struct {
+		name  string
+		kw    string
+		want  string
+		wantN int
+	}{
+		{"by ts_code prefix", "600000", "600000.SH", 1},
+		{"by symbol suffix", "300750", "300750.SZ", 1},
+		{"by chinese name", "平安", "000001.SZ", 1},
+		{"by market suffix", ".SZ", "", 2},
+		{"no hit", "999999", "", 0},
+	}
+	for _, tc := range cases {
+		got, err := svc.ListStocks(context.Background(), service.ListStocksFilter{Keyword: tc.kw})
+		if err != nil {
+			t.Fatalf("ListStocks(keyword=%s): %v", tc.kw, err)
+		}
+		if got.Total != tc.wantN {
+			t.Errorf("%s: expected total=%d, got %d", tc.name, tc.wantN, got.Total)
+		}
+		if tc.want != "" && got.Items[0].TSCode != tc.want {
+			t.Errorf("%s: expected first=%s, got %s", tc.name, tc.want, got.Items[0].TSCode)
+		}
+	}
+
+	// blank keyword behaves as no filter
+	got, err := svc.ListStocks(context.Background(), service.ListStocksFilter{Keyword: "  "})
+	if err != nil {
+		t.Fatalf("ListStocks(blank keyword): %v", err)
+	}
+	if got.Total != 3 {
+		t.Errorf("blank keyword: expected total=3, got %d", got.Total)
+	}
+}
+
 func TestListStocks_BadMarket(t *testing.T) {
 	db := newTestDB(t)
 	mgr := source.NewManager(newMockSource("mock"), nil, nil)

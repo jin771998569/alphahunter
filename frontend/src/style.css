@@ -39,6 +39,9 @@ select:focus-visible {
 }
 
 .page-shell {
+  /* 无全局 border-box reset：不加这条时 width:100% + 左右 gutter
+     会在 .main（overflow-x:hidden）里右缘被裁 ~35px（G25.1） */
+  box-sizing: border-box;
   width: min(100%, var(--content-max-width));
   margin: 0 auto;
   padding: var(--space-6) var(--content-gutter);

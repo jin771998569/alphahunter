@@ -82,6 +82,7 @@ type IndustryListResponse struct {
 //
 //	market    — exact market code (SH / SZ / BJ); invalid value → 400
 //	is_active — 0 or 1; any other value → 400
+//	keyword   — fuzzy match on ts_code / symbol / name
 //	limit     — page size, 1..500, default 50
 //	offset    — page start, >= 0, default 0
 func ListStocksHandler(c *gin.Context) {
@@ -97,9 +98,10 @@ func ListStocksHandler(c *gin.Context) {
 	}
 
 	filter := service.ListStocksFilter{
-		Market: c.Query("market"),
-		Limit:  limit,
-		Offset: offset,
+		Market:  c.Query("market"),
+		Keyword: c.Query("keyword"),
+		Limit:   limit,
+		Offset:  offset,
 	}
 	if v := c.Query("is_active"); v != "" {
 		n, err := strconv.Atoi(v)

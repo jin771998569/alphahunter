@@ -60,6 +60,7 @@ type StockDetail struct {
 type ListStocksFilter struct {
 	Market   string // exact match on stock.market; "" = no filter
 	IsActive *int   // nil = no filter; otherwise exact match on is_active
+	Keyword  string // fuzzy match on ts_code / symbol / name; "" = no filter
 	Limit    int    // page size; 1 <= limit <= 500
 	Offset   int    // page start; >= 0
 }
@@ -166,6 +167,10 @@ func (s *MarketService) ListStocks(ctx context.Context, f ListStocksFilter) (Lis
 	}
 	if f.IsActive != nil {
 		q = q.Where("is_active = ?", *f.IsActive)
+	}
+	if kw := strings.TrimSpace(f.Keyword); kw != "" {
+		like := "%" + kw + "%"
+		q = q.Where("ts_code LIKE ? OR symbol LIKE ? OR name LIKE ?", like, like, like)
 	}
 
 	var total int64
