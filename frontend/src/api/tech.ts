@@ -1,4 +1,4 @@
-import { get } from './http'
+import { get, post } from './http'
 
 // SignalSummary mirrors service.SignalSummary on the backend.
 // One entry covers both indicator signals and chart patterns —
@@ -36,14 +36,16 @@ export interface IndicatorTail {
 }
 
 // TechAnalysisResult mirrors service.TechAnalysisResult.
+// signals / patterns are omitempty on the wire — absent when empty,
+// so every consumer must null-guard (G25.1).
 export interface TechAnalysisResult {
   ts_code: string
   trade_date: string
   last_close?: number
   composite_score: number
   recommendation: 'buy' | 'hold' | 'sell'
-  signals: SignalSummary[]
-  patterns: SignalSummary[]
+  signals?: SignalSummary[]
+  patterns?: SignalSummary[]
   indicator_tail?: IndicatorTail
 }
 
@@ -63,13 +65,7 @@ export function batchTechAnalysis(
   tsCodes: string[],
   days = 60,
 ): Promise<BatchTechResponse> {
-  return get<BatchTechResponse>('/v1/analysis/batch', {
-    // NOTE: backend expects POST; http helper currently only exposes
-    // get/post. POSTing the JSON body via raw fetch here keeps the
-    // helper API stable for the read path.
-    method: 'POST',
-    data: { ts_codes: tsCodes, days },
-  } as any)
+  return post<BatchTechResponse>('/v1/analysis/batch', { ts_codes: tsCodes, days })
 }
 
 /** Human-readable label for a recommendation value. */
@@ -126,5 +122,17 @@ export function directionTagType(dir: string): 'success' | 'danger' | 'info' {
       return 'danger'
     default:
       return 'info'
+  }
+}
+
+/** Human-readable label for a signal direction value. */
+export function directionLabel(dir: string): string {
+  switch (dir) {
+    case 'bullish':
+      return '看多'
+    case 'bearish':
+      return '看空'
+    default:
+      return '中性'
   }
 }

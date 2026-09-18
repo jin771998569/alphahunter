@@ -3302,3 +3302,46 @@ helper 断言敏感路由全部注册在 authed 组内。
 
 **绕开**：新 handler 要读 `CtxUserID`，路由注册必须走 `authed := apiV1.Group("", middleware.Auth(...))`；review 时看到
 `"no-user"` 401 先查挂载，不是查前端有没有带 token。
+
+## G25.1 `omitempty` 的 JSON 数组字段 — 前端直接 `.length` 会炸
+
+**陷阱**：Go 结构体 `[]SignalSummary` 配 `json:"patterns,omitempty"` 时，
+**空切片不序列化**，wire 上整个字段缺失。TS interface 若声明成
+`patterns: SignalSummary[]`（非可选），前端 `data.patterns.length` 编译期
+不报错、运行时 `undefined.length` 直接 TypeError。
+
+**触发条件**：`service.TechAnalysisResult.Signals / Patterns` 都是
+omitempty。某只股票恰好没有任何形态（或信号）时，含该字段的渲染路径
+全部命中。g25.1 在 /tech 自选股速览表踩过：单只 `patterns` 缺失 →
+`loadWatchlist` 整个 map 回调抛错 → 页面静默显示空态。
+
+**影响范围**：所有消费 TechAnalysisResult（及未来任何 omitempty 数组）
+的视图。老版 /tech 顶栏 `data.patterns.length` 是同一颗雷。
+
+**修法**：前端 interface 声明成可选（`patterns?:`），消费处一律
+`data.patterns?.length ?? 0` / `(data.patterns ?? [])`。
+
+**绕开**：新写 DTO 时先看 wire 实际长什么样再定 TS 类型；拿不准就
+`curl` 一把真实响应（多找几只数据少的股票——空值组合最容易在冷门票上
+出现）。调试同类"静默空态"先临时把 catch 里的吞错改成 dump 到 DOM，
+别猜。
+
+## G25.1 同源 POST 会带 Origin header — dev 换端口撞后端 CORS 白名单 403
+
+**陷阱**：vite dev server 换端口（3001/3002…）后，浏览器发的**同源
+POST**（`Content-Type: application/json`）会带 `Origin:
+http://localhost:300N`；vite 代理原样转发（`changeOrigin` 只改 Host 不改
+Origin），gin-contrib/cors 发现 Origin 不在 `cors_origins` 白名单 → 直接
+403。同源 GET 不带 Origin，所以表现为"列表能加载、提交必 403"的迷惑
+组合（config.yaml G7.8 注释的同族坑）。
+
+**触发条件**：多 worktree 并行开发 / 3000 被占被迫换端口 / 起第二个
+后端实例联调时。
+
+**修法**（G25.1）：vite 代理统一剥掉 Origin header——
+`vite.config.ts` 的 `/api` proxy 加 `configure: (p) => p.on('proxyReq',
+(req) => req.removeHeader('origin'))`。任何 dev 端口都不再受白名单
+约束。
+
+**绕开**：dev 联调出现"只有 POST 403"先查这条，再查后端 CORS 配置；
+不要往 cors_origins 里无限追加端口。

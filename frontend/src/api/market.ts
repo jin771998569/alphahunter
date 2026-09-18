@@ -156,6 +156,8 @@ export interface StockListResp {
 export async function fetchStocks(params?: {
   market?: string
   is_active?: number
+  /** 模糊匹配 ts_code / symbol / name，供远端搜索框用 */
+  keyword?: string
   limit?: number
   offset?: number
 }): Promise<StockListResp> {
