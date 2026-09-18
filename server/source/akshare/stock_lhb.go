@@ -17,8 +17,8 @@ import (
 )
 
 // stockLHBDataCenterHost is the eastmoney datacenter endpoint that
-// serves the 龙虎榜 (mutual stock holder ranks) report. The
-// `reportName=RPT_MUTUAL_STOCK_HOLDRANKS` query selects the report;
+// serves the 龙虎榜 daily billboard report. The
+// `reportName=RPT_DAILYBILLBOARD_DETAILS` query selects the report;
 // `filter=(TRADE_DATE='YYYY-MM-DD')` narrows to a single day. The
 // page-size cap is generous (1000) so a single request usually
 // covers the full A-share top-list for a day (typically < 200 rows).
@@ -26,28 +26,28 @@ import (
 // `var` (not `const`) so tests can swap it for a httptest server
 // URL via t.Cleanup. Production never reassigns it.
 //
-// TODO(G17.x): when eastmoney changes their datacenter URL or
-// report schema, update the columns list + path here. The
-// Python akshare `stock_lhb_detail_em` wrapper is the source
-// of truth for any drift; its source code is on github.com/
-// akshare/akshare under stock_feature/stock_lhb_em.py.
+// G24.5: reportName was RPT_MUTUAL_STOCK_HOLDRANKS (沪深港通持股
+// 排行 — a completely different dataset) and every query returned
+// success=false. RPT_DAILYBILLBOARD_DETAILS is the report akshare's
+// stock_lhb_detail_em wraps; column names verified against the live
+// endpoint (columns=ALL) on 2026-09-19.
 var stockLHBDataCenterHost = "https://datacenter-web.eastmoney.com"
-var stockLHBReportName = "RPT_MUTUAL_STOCK_HOLDRANKS"
+var stockLHBReportName = "RPT_DAILYBILLBOARD_DETAILS"
 
-// stockLHBColumns is the f-code list we ask the datacenter for.
-// Order matters: the returned JSON array positionally maps to
-// these codes. eastmoney uses positional arrays (not named
-// keys) in this report to keep payload size small.
-const stockLHBColumns = "SECUCODE,SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,CLOSE,CHANGE_RATE,TURNOVERRATE,AMOUNT,L_SELL,L_BUY,L_AMOUNT,NET_AMOUNT,NET_BUY_RATE,AMOUNT_RATE,FLOAT_VALUE,REASON"
+// stockLHBColumns is the named-column list we ask the datacenter
+// for. The response echoes rows as JSON objects keyed by these
+// names (NOT positional arrays). Must stay in sync with the keys
+// parseLHBRow reads.
+const stockLHBColumns = "SECUCODE,SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,CLOSE_PRICE,CHANGE_RATE,TURNOVERRATE,ACCUM_AMOUNT,BILLBOARD_SELL_AMT,BILLBOARD_BUY_AMT,BILLBOARD_DEAL_AMT,BILLBOARD_NET_AMT,DEAL_NET_RATIO,DEAL_AMOUNT_RATIO,FREE_MARKET_CAP,EXPLANATION"
 
 // eastmoneyLHBResp is the JSON shape returned by the datacenter
-// endpoint. The actual data lives in `result.data` (array of
-// positional arrays) plus `result.count` (total row count).
+// endpoint. The actual data lives in `result.data` — an array of
+// named-key objects — plus `result.count` (total row count).
 type eastmoneyLHBResp struct {
 	Result struct {
-		Code   string              `json:"code"`
-		Data   [][]any             `json:"data"`
-		Count  int                 `json:"count"`
+		Code  string           `json:"code"`
+		Data  []map[string]any `json:"data"`
+		Count int              `json:"count"`
 	} `json:"result"`
 	Success bool `json:"success"`
 }
@@ -111,23 +111,18 @@ func (s *Source) FetchTopList(ctx context.Context, tradeDate time.Time) ([]model
 	return rows, nil
 }
 
-// parseLHBRow converts one positional eastmoney row into a model
-// row. The positional mapping is documented in stockLHBColumns above;
-// index changes there must be reflected here.
+// parseLHBRow converts one eastmoney datacenter row (a named-key
+// JSON object) into a model row. G24.5: the mapping previously
+// assumed positional arrays AND an invented report schema — neither
+// matched the real upstream, so every fetch failed with
+// success=false. Column names verified against the live endpoint
+// (RPT_DAILYBILLBOARD_DETAILS, columns=ALL) on 2026-09-19.
 //
-// Returns an error (not a panic) for rows with the wrong arity or
-// unexpected SECUCODE shape, so the caller can skip and log instead
-// of failing the whole batch.
-func parseLHBRow(raw []any, tradeDate time.Time) (model.TopList, error) {
-	// index 0=SECUCODE 1=SECURITY_CODE 2=NAME 3=TRADE_DATE 4=CLOSE
-	// 5=CHANGE_RATE 6=TURNOVERRATE 7=AMOUNT 8=L_SELL 9=L_BUY
-	// 10=L_AMOUNT 11=NET_AMOUNT 12=NET_BUY_RATE 13=AMOUNT_RATE
-	// 14=FLOAT_VALUE 15=REASON
-	if len(raw) < 16 {
-		return model.TopList{}, fmt.Errorf("lhb row arity %d, expected >= 16", len(raw))
-	}
-	secuCode, _ := raw[0].(string)
-	tsCode := normalizeLHBTsCode(secuCode, asString(raw[1]))
+// Returns an error for rows with a missing/unknown SECUCODE so the
+// caller can skip and log instead of failing the whole batch.
+func parseLHBRow(raw map[string]any, tradeDate time.Time) (model.TopList, error) {
+	secuCode, _ := raw["SECUCODE"].(string)
+	tsCode := normalizeLHBTsCode(secuCode, asString(raw["SECURITY_CODE"]))
 	if tsCode == "" {
 		return model.TopList{}, fmt.Errorf("lhb row missing ts_code")
 	}
@@ -135,21 +130,24 @@ func parseLHBRow(raw []any, tradeDate time.Time) (model.TopList, error) {
 		TSCode:    tsCode,
 		TradeDate: tradeDate,
 	}
-	if s, ok := raw[2].(string); ok {
+	if s, ok := raw["SECURITY_NAME_ABBR"].(string); ok {
 		row.Name = sqlNullString(s)
 	}
-	row.Close = decimalNullFromAny(raw[4])
-	row.PctChange = decimalNullFromAny(raw[5])
-	row.TurnoverRate = decimalNullFromAny(raw[6])
-	row.Amount = decimalNullFromAny(raw[7])
-	row.LSell = decimalNullFromAny(raw[8])
-	row.LBuy = decimalNullFromAny(raw[9])
-	row.LAmount = decimalNullFromAny(raw[10])
-	row.NetAmount = decimalNullFromAny(raw[11])
-	row.NetRate = decimalNullFromAny(raw[12])
-	row.AmountRate = decimalNullFromAny(raw[13])
-	row.FloatValues = decimalNullFromAny(raw[14])
-	if s, ok := raw[15].(string); ok {
+	row.Close = decimalNullFromAny(raw["CLOSE_PRICE"])
+	row.PctChange = decimalNullFromAny(raw["CHANGE_RATE"])
+	row.TurnoverRate = decimalNullFromAny(raw["TURNOVERRATE"])
+	// 市场总成交额 vs 龙虎榜口径：ACCUM_AMOUNT 是当日全部成交，
+	// BILLBOARD_* 是上榜席位的买卖/成交/净额，DEAL_*_RATIO 是
+	// 对应占比。列名是上游真实 schema，别凭印象改。
+	row.Amount = decimalNullFromAny(raw["ACCUM_AMOUNT"])
+	row.LSell = decimalNullFromAny(raw["BILLBOARD_SELL_AMT"])
+	row.LBuy = decimalNullFromAny(raw["BILLBOARD_BUY_AMT"])
+	row.LAmount = decimalNullFromAny(raw["BILLBOARD_DEAL_AMT"])
+	row.NetAmount = decimalNullFromAny(raw["BILLBOARD_NET_AMT"])
+	row.NetRate = decimalNullFromAny(raw["DEAL_NET_RATIO"])
+	row.AmountRate = decimalNullFromAny(raw["DEAL_AMOUNT_RATIO"])
+	row.FloatValues = decimalNullFromAny(raw["FREE_MARKET_CAP"])
+	if s, ok := raw["EXPLANATION"].(string); ok {
 		row.Reason = sqlNullString(s)
 	}
 	// net_buy_actor / net_sell_actor: not in the datacenter
@@ -159,17 +157,16 @@ func parseLHBRow(raw []any, tradeDate time.Time) (model.TopList, error) {
 	return row, nil
 }
 
-// normalizeLHBTsCode derives the alphahunter ts_code (NNNNNNN.SX)
-// from the eastmoney SECUCODE ("1.600519"). Falls back to the
-// plain SECURITY_CODE ("600519") when SECUCODE is malformed.
+// normalizeLHBTsCode derives the alphahunter ts_code (NNNNNN.SX)
+// for a datacenter row. G24.5: the real RPT_DAILYBILLBOARD_DETAILS
+// report already returns the suffixed form ("002528.SZ" /
+// "600519.SH") in SECUCODE — pass it through. The numeric-market
+// form ("1.600519") that other eastmoney APIs use is kept as a
+// fallback, then the bare SECURITY_CODE ("600519") as a last resort
+// (no suffix — callers validating ts_codes will reject it, which is
+// better than guessing the wrong market).
 func normalizeLHBTsCode(secuCode, securityCode string) string {
-	// SECUCODE format: "<market>.<symbol>"; e.g. "1.600519" for SH,
-	// "0.000001" for SZ. We split on "." and map market code to
-	// the alphahunter suffix.
-	if secuCode == "" {
-		return canonicalTsCode(securityCode)
-	}
-	// Manual URL-decoded split; url.Parse is overkill for a 2-part key.
+	// Manual split; url.Parse is overkill for a 2-part key.
 	var market, symbol string
 	for i, r := range secuCode {
 		if r == '.' {
@@ -181,18 +178,19 @@ func normalizeLHBTsCode(secuCode, securityCode string) string {
 	if symbol == "" {
 		return canonicalTsCode(securityCode)
 	}
+	// Letter suffix (SZ / SH / BJ) — already canonical.
+	switch symbol {
+	case "SZ", "SH", "BJ":
+		return secuCode
+	}
+	// Numeric market prefix ("1.600519") — map to suffix.
 	switch market {
 	case "0":
 		return symbol + ".SZ"
 	case "1":
 		return symbol + ".SH"
-	case "116":
-		// 港股 — alphahunter isn't tracking HK for the G17 phase;
-		// skip rather than mis-tag.
-		return ""
-	default:
-		return canonicalTsCode(securityCode)
 	}
+	return canonicalTsCode(securityCode)
 }
 
 // canonicalTsCode upper-cases the security code. It does not

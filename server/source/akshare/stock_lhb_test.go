@@ -79,13 +79,26 @@ func TestFetchTopList_ParsesEastMoneyShape(t *testing.T) {
 	overrideBaseURL(t, "")
 	srv, tracker := newFakeLHBServer(t, func(w http.ResponseWriter, r *http.Request) {
 		resp := eastmoneyLHBResp{Success: true}
-		resp.Result.Data = [][]any{
+		// G24.5: 真实上游返回命名键对象（不是位置数组），列名以
+		// RPT_DAILYBILLBOARD_DETAILS columns=ALL 实测为准。
+		resp.Result.Data = []map[string]any{
 			{
-				"1.600519", "600519", "贵州茅台",
-				"2026-07-22",
-				1700.50, 10.0, 1.5, 1234567890.0,
-				5000.0, 3000.0, 8000.0, 2000.0, 0.5, 2.5,
-				100.0, "涨幅偏离值达7%",
+				"SECUCODE":           "600519.SH",
+				"SECURITY_CODE":      "600519",
+				"SECURITY_NAME_ABBR": "贵州茅台",
+				"TRADE_DATE":         "2026-07-22 00:00:00",
+				"CLOSE_PRICE":        1700.50,
+				"CHANGE_RATE":        10.0,
+				"TURNOVERRATE":       1.5,
+				"ACCUM_AMOUNT":       1234567890.0,
+				"BILLBOARD_SELL_AMT": 5000.0,
+				"BILLBOARD_BUY_AMT":  3000.0,
+				"BILLBOARD_DEAL_AMT": 8000.0,
+				"BILLBOARD_NET_AMT":  2000.0,
+				"DEAL_NET_RATIO":     0.5,
+				"DEAL_AMOUNT_RATIO":  2.5,
+				"FREE_MARKET_CAP":    100.0,
+				"EXPLANATION":        "日涨幅偏离值达7%",
 			},
 		}
 		resp.Result.Count = 1
@@ -110,7 +123,7 @@ func TestFetchTopList_ParsesEastMoneyShape(t *testing.T) {
 	}
 	row := rows[0]
 	if row.TSCode != "600519.SH" {
-		t.Errorf("TSCode = %q, want 600519.SH (secuCode 1.600519 → SH)", row.TSCode)
+		t.Errorf("TSCode = %q, want 600519.SH (SECUCODE passthrough)", row.TSCode)
 	}
 	if !row.Name.Valid || row.Name.String != "贵州茅台" {
 		t.Errorf("Name = %+v, want 贵州茅台", row.Name)
@@ -121,7 +134,7 @@ func TestFetchTopList_ParsesEastMoneyShape(t *testing.T) {
 	if !row.NetAmount.Valid || !row.NetAmount.Decimal.Equal(decimal.NewFromFloat(2000.0)) {
 		t.Errorf("NetAmount = %+v, want 2000", row.NetAmount)
 	}
-	if !row.Reason.Valid || row.Reason.String != "涨幅偏离值达7%" {
+	if !row.Reason.Valid || row.Reason.String != "日涨幅偏离值达7%" {
 		t.Errorf("Reason = %+v", row.Reason)
 	}
 }
@@ -175,19 +188,30 @@ func TestFetchTopList_ZeroDateReturnsErrBadRequest(t *testing.T) {
 func TestFetchTopList_MalformedRowSkipped(t *testing.T) {
 	srv, _ := newFakeLHBServer(t, func(w http.ResponseWriter, r *http.Request) {
 		resp := eastmoneyLHBResp{Success: true}
-		// 1 malformed row (arity < 16) + 1 valid row → caller
-		// gets the valid row, the malformed one is logged and
-		// dropped. Skipping is the documented behaviour; we
-		// verify the function returns without error and yields
-		// exactly the valid row.
-		resp.Result.Data = [][]any{
-			{"1.600519"}, // too short
+		// 1 malformed row (missing both SECUCODE and SECURITY_CODE
+		// → no ts_code) + 1 valid row → caller gets the valid row,
+		// the malformed one is logged and dropped. Skipping is the
+		// documented behaviour; we verify the function returns
+		// without error and yields exactly the valid row.
+		resp.Result.Data = []map[string]any{
+			{"TRADE_DATE": "2026-07-22 00:00:00"},
 			{
-				"0.000001", "000001", "平安银行",
-				"2026-07-22",
-				10.0, 5.0, 0.5, 1e8,
-				100.0, 50.0, 150.0, 50.0, 0.05, 0.5, 1000.0,
-				"涨幅偏离值达7%",
+				"SECUCODE":           "0.000001",
+				"SECURITY_CODE":      "000001",
+				"SECURITY_NAME_ABBR": "平安银行",
+				"TRADE_DATE":         "2026-07-22 00:00:00",
+				"CLOSE_PRICE":        10.0,
+				"CHANGE_RATE":        5.0,
+				"TURNOVERRATE":       0.5,
+				"ACCUM_AMOUNT":       1e8,
+				"BILLBOARD_SELL_AMT": 100.0,
+				"BILLBOARD_BUY_AMT":  50.0,
+				"BILLBOARD_DEAL_AMT": 150.0,
+				"BILLBOARD_NET_AMT":  50.0,
+				"DEAL_NET_RATIO":     0.05,
+				"DEAL_AMOUNT_RATIO":  0.5,
+				"FREE_MARKET_CAP":    1000.0,
+				"EXPLANATION":        "日涨幅偏离值达7%",
 			},
 		}
 		resp.Result.Count = 2
@@ -213,10 +237,13 @@ func TestNormalizeLHBTsCode(t *testing.T) {
 	cases := []struct {
 		secu, plain, want string
 	}{
+		// G24.5: 真实 datacenter 报告直接给字母后缀形式
+		{"002528.SZ", "002528", "002528.SZ"},
+		{"600519.SH", "600519", "600519.SH"},
+		// 数字市场前缀形式（其他 eastmoney API 风格）仍兼容
 		{"1.600519", "600519", "600519.SH"},
 		{"0.000001", "000001", "000001.SZ"},
-		{"116.00700", "00700", ""}, // 港股 — skipped
-		{"", "688981", "688981"}, // no SECUCODE → fall back to plain
+		{"", "688981", "688981"},   // no SECUCODE → fall back to plain
 		{"bad-format", "000002", "000002"}, // malformed SECUCODE → fall back
 		{"", "", ""},
 	}

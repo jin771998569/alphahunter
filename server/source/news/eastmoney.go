@@ -104,7 +104,7 @@ func (p *EastMoneyProvider) Fetch(ctx context.Context, tsCode string, since time
 			Title:   r.Title,
 			URL:     r.URL,
 			Source:  p.cfg.Name,
-			PubTime: r.PubTime,
+			PubTime: parsePubTime(r.Date),
 			Summary: r.Content,
 		})
 	}
@@ -114,10 +114,29 @@ func (p *EastMoneyProvider) Fetch(ctx context.Context, tsCode string, since time
 // ---- internal: HTTP + JSONP strip ----
 
 type rawNewsItem struct {
-	Title   string    `json:"title"`
-	URL     string    `json:"url"`
-	Content string    `json:"content"`
-	PubTime time.Time `json:"showTime"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Content string `json:"content"`
+	// G24.5: 真实字段名是 date（"2026-09-17 16:34:35"，北京时间，
+	// 非 RFC3339），此前写的 showTime 从不存在 → PubTime 恒为零值
+	// → since 过滤把所有文章丢光，news_sync 永远 success/0 行。
+	Date string `json:"date"`
+}
+
+// parsePubTime parses the eastmoney date string. Zero time on
+// malformed input — callers apply the since-filter afterwards, so a
+// zero would be dropped; that's acceptable for garbage rows.
+func parsePubTime(date string) time.Time {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil || shanghai == nil {
+		shanghai = time.Local
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
+		if t, perr := time.ParseInLocation(layout, date, shanghai); perr == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 type rawSearchResponse struct {
@@ -187,7 +206,7 @@ func (p *EastMoneyProvider) search(ctx context.Context, tsCode string, since tim
 	// Apply since-filter client-side.
 	out := make([]rawNewsItem, 0, len(parsed.Result.CMS))
 	for _, n := range parsed.Result.CMS {
-		if !since.IsZero() && n.PubTime.Before(since) {
+		if !since.IsZero() && parsePubTime(n.Date).Before(since) {
 			continue
 		}
 		out = append(out, n)

@@ -33,7 +33,10 @@ var stockZtPoolHost = "https://push2his.eastmoney.com"
 // given day, so a single request (pz=500) is sufficient.
 const stockZtPoolPath = "/api/qt/clist/get?pn=1&pz=500&fid=f3&po=1&np=1&fltt=2&invt=2" +
 	"&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23" +
-	"&fields=f12,f14,f3,f2,f5,f6,f20"
+	// G24.5: f8 = 换手率。此前误用 f20（流通市值，单位元，几百亿
+	// 量级）填 turnover_rate decimal(8,4)，写入必炸 Error 1264
+	// Out of range——涨停池表因此一行都没落过库。
+	"&fields=f12,f14,f3,f2,f5,f6,f8"
 
 // eastmoneyZtPoolResp is the JSON shape returned by the clist
 // endpoint. The same shape is used by other eastmoney clist
@@ -122,7 +125,7 @@ func (s *Source) FetchZtPool(ctx context.Context, tradeDate time.Time) ([]model.
 //	f3  → pct_change
 //	f5  → volume     (not stored on the ZtPool model — ignored)
 //	f6  → amount
-//	f20 → turnover_rate
+//	f8  → turnover_rate (换手率 %；f20 是流通市值，不是换手率)
 //
 // The volume column is omitted from ZtPool (we use amount as the
 // 成交额 surrogate). If a future phase wants volume too, add
@@ -151,7 +154,9 @@ func parseZtRow(raw map[string]any, tradeDate time.Time) (model.ZtPool, error) {
 	row.Price = decimalNullFromAny(raw["f2"])
 	row.PctChange = decimalNullFromAny(raw["f3"])
 	row.Amount = decimalNullFromAny(raw["f6"])
-	row.TurnoverRate = decimalNullFromAny(raw["f20"])
+	// G24.5: f8 = 换手率（%）。f20 是流通市值（元），此前误映射导致
+	// decimal(8,4) 越界，整张表写不进去。
+	row.TurnoverRate = decimalNullFromAny(raw["f8"])
 	// zt_days / first_zt_time / last_zt_time / zt_reason /
 	// limit_amount / limit_count require a separate detail
 	// endpoint (G17.x). Default to 1 for zt_days so the row
