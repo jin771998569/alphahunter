@@ -117,7 +117,11 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/stocks/:code/kline", v1.GetKlineHandler)
 		apiV1.GET("/stocks/:code/quote", v1.GetQuoteHandler)
 		apiV1.GET("/indices", v1.ListIndicesHandler)
-		apiV1.GET("/industries", v1.ListIndustriesHandler)
+		// G24.4: swap in the level-filter handler. The G5
+		// ListIndustriesWithLevelHandler sat unused while /industries
+		// kept serving the G4 no-filter version, so ?level= was silently
+		// ignored and every row came back regardless.
+		apiV1.GET("/industries", v1.ListIndustriesWithLevelHandler)
 		apiV1.GET("/ws/market", wsMarketHandler)
 		apiV1.GET("/ws/stats", wsStatsHandler)
 		// G22.7: /ws/job + diagnostics. Registered even when the
