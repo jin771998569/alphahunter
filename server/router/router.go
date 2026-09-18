@@ -238,22 +238,6 @@ func InitRouter() *gin.Engine {
 		apiV1.GET("/news/code/:tsCode", v1.GetNewsByCodeHandler)
 		apiV1.GET("/news/code/:tsCode/latest", v1.GetNewsLatestByCodeHandler)
 
-		// Paper-trade analytics (Phase G20.3a) — read-only
-		// dashboard data over the G7 portfolio / position /
-		// position_transaction tables filtered to is_paper=1.
-		// Backing service: service.PaperTradeService. No
-		// write paths; the G20.2 cron auto-trades and the
-		// G20.0 service auto-seeds the paper portfolio.
-		//   /paper-trade/summary        → snapshot
-		//   /paper-trade/win-rate?days= → directional-correct count
-		//   /paper-trade/equity-curve?days= → daily value + 沪深300
-		if global.AH_PAPER_TRADE_SVC != nil {
-			paperH := v1.NewPaperTradeHandler(global.AH_PAPER_TRADE_SVC)
-			apiV1.GET("/paper-trade/summary", paperH.GetPaperTradeSummary)
-			apiV1.GET("/paper-trade/win-rate", paperH.GetPaperTradeWinRate)
-			apiV1.GET("/paper-trade/equity-curve", paperH.GetPaperTradeEquityCurve)
-		}
-
 		// Auth (Phase G7.1). Public routes (signup / login) live
 		// outside the auth group; /me requires Auth middleware.
 		// Registered before the auth-required group so the order is
@@ -316,6 +300,25 @@ func InitRouter() *gin.Engine {
 				// G7.7：portfolio snapshot（daily value roll-up + 收益率曲线）
 				authed.GET("/portfolios/:id/snapshots", snapH.GetSnapshots)
 				authed.POST("/portfolios/:id/snapshots", snapH.PostSnapshot)
+			}
+			// Paper-trade analytics (Phase G20.3a) — read-only
+			// dashboard data over the G7 portfolio / position /
+			// position_transaction tables filtered to is_paper=1.
+			// Backing service: service.PaperTradeService. No write
+			// paths; the G20.2 cron auto-trades and the G20.0
+			// service auto-seeds the paper portfolio.
+			//   /paper-trade/summary        → snapshot
+			//   /paper-trade/win-rate?days= → directional-correct count
+			//   /paper-trade/equity-curve?days= → daily value + 沪深300
+			// G24.2: must stay inside the authed group — the handlers
+			// read middleware.CtxUserID and 401 when it's unset, so
+			// mounting them on apiV1 (no Auth) 401'd every request,
+			// valid Bearer token included.
+			if global.AH_PAPER_TRADE_SVC != nil {
+				paperH := v1.NewPaperTradeHandler(global.AH_PAPER_TRADE_SVC)
+				authed.GET("/paper-trade/summary", paperH.GetPaperTradeSummary)
+				authed.GET("/paper-trade/win-rate", paperH.GetPaperTradeWinRate)
+				authed.GET("/paper-trade/equity-curve", paperH.GetPaperTradeEquityCurve)
 			}
 		}
 	}
