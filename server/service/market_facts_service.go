@@ -97,28 +97,7 @@ func (s *MarketFactsService) GetFactHistory(ctx context.Context, query facts.Fac
 }
 
 func (s *MarketFactsService) GetFacts(ctx context.Context, query facts.FactQuery) ([]facts.Fact, error) {
-	db := s.db.WithContext(ctx).Model(&model.MarketFact{})
-	if query.SubjectID != "" {
-		db = db.Where("subject_id = ?", query.SubjectID)
-	}
-	if len(query.SubjectIDs) > 0 {
-		db = db.Where("subject_id IN ?", query.SubjectIDs)
-	}
-	if query.Metric != "" {
-		db = db.Where("metric = ?", query.Metric)
-	}
-	if len(query.Metrics) > 0 {
-		db = db.Where("metric IN ?", query.Metrics)
-	}
-	if !query.Start.IsZero() {
-		db = db.Where("observed_at >= ?", query.Start)
-	}
-	if !query.End.IsZero() {
-		db = db.Where("observed_at <= ?", query.End)
-	}
-	if !query.AsOf.IsZero() {
-		db = db.Where("observed_at <= ?", query.AsOf)
-	}
+	db := s.applyFactQuery(s.db.WithContext(ctx).Model(&model.MarketFact{}), query)
 	var rows []model.MarketFact
 	if err := db.Order("observed_at DESC").Order(sourcePriorityOrder()).Order("id DESC").Limit(s.cfg.MaxQueryResults).Find(&rows).Error; err != nil {
 		return nil, Wrap("MarketFactsService:get-facts", err)
@@ -128,6 +107,47 @@ func (s *MarketFactsService) GetFacts(ctx context.Context, query facts.FactQuery
 		result = append(result, factFromModel(row))
 	}
 	return result, nil
+}
+
+// GetConflicts returns source records for facts matching the query. Keeping
+// these alternatives readable is important when providers disagree.
+func (s *MarketFactsService) GetConflicts(ctx context.Context, query facts.FactQuery) ([]model.MarketFactSource, error) {
+	db := s.db.WithContext(ctx).Model(&model.MarketFactSource{}).
+		Joins("JOIN market_facts ON market_facts.id = market_fact_sources.fact_id")
+	db = s.applyFactQuery(db, query)
+	var rows []model.MarketFactSource
+	if err := db.Order("market_fact_sources.fetched_at DESC, market_fact_sources.id DESC").Limit(s.cfg.MaxQueryResults).Find(&rows).Error; err != nil {
+		return nil, Wrap("MarketFactsService:get-conflicts", err)
+	}
+	return rows, nil
+}
+
+func (s *MarketFactsService) applyFactQuery(db *gorm.DB, query facts.FactQuery) *gorm.DB {
+	if query.SubjectType != "" {
+		db = db.Where("market_facts.subject_type = ?", query.SubjectType)
+	}
+	if query.SubjectID != "" {
+		db = db.Where("market_facts.subject_id = ?", query.SubjectID)
+	}
+	if len(query.SubjectIDs) > 0 {
+		db = db.Where("market_facts.subject_id IN ?", query.SubjectIDs)
+	}
+	if query.Metric != "" {
+		db = db.Where("market_facts.metric = ?", query.Metric)
+	}
+	if len(query.Metrics) > 0 {
+		db = db.Where("market_facts.metric IN ?", query.Metrics)
+	}
+	if !query.Start.IsZero() {
+		db = db.Where("market_facts.observed_at >= ?", query.Start)
+	}
+	if !query.End.IsZero() {
+		db = db.Where("market_facts.observed_at <= ?", query.End)
+	}
+	if !query.AsOf.IsZero() {
+		db = db.Where("market_facts.observed_at <= ?", query.AsOf)
+	}
+	return db
 }
 
 func sourcePriorityOrder() string {

@@ -222,6 +222,10 @@ var (
 	// when knowledge.enabled=false or the database is unavailable.
 	AH_KNOWLEDGE_SVC *service.KnowledgeService
 
+	// AH_MARKET_FACTS_SVC is the provenance-aware, read-only market facts
+	// service (Phase G23.1). nil when facts are disabled or DB is unavailable.
+	AH_MARKET_FACTS_SVC *service.MarketFactsService
+
 	// AH_AUTO_TRADE_SVC is the G20.1 paper-trade orchestrator
 	// that turns ai_pick signals into position_transaction rows
 	// in a per-user "AI 模拟盘" portfolio. Depends on db +

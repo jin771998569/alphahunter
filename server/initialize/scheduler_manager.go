@@ -51,12 +51,13 @@ func InitSchedulerConfigService(
 	}
 
 	deps := jobs.DispatchDeps{
-		Mgr:         mgr,
-		DB:          db,
-		AnalysisSvc: analysisSvc,
-		NotifyMgr:   notifyMgr,
-		ForecastSvc: forecastSvc,
-		ChipSvc:     chipSvc,
+		Mgr:            mgr,
+		DB:             db,
+		AnalysisSvc:    analysisSvc,
+		NotifyMgr:      notifyMgr,
+		ForecastSvc:    forecastSvc,
+		MarketFactsSvc: global.AH_MARKET_FACTS_SVC,
+		ChipSvc:        chipSvc,
 		// G22.8: same PollerTimeouts wiring as
 		// initialize/scheduler.go — the admin UI's
 		// re-registration path needs the operator

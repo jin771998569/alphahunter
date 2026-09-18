@@ -140,3 +140,24 @@ func TestMarketFacts_ResultLimitAndHistoryOrdering(t *testing.T) {
 		t.Fatalf("history is not newest first: %+v", rows)
 	}
 }
+
+func TestMarketFacts_GetConflictsReturnsAllSourceRecords(t *testing.T) {
+	svc := newMarketFactsTestService(t)
+	ctx := context.Background()
+	at := time.Date(2026, 9, 18, 10, 0, 0, 0, time.UTC)
+	for _, source := range []facts.SourceKind{facts.SourceQuote, facts.SourceKline} {
+		fact := marketFactAt("600519.SH", "close", at)
+		fact.Source = source
+		fact.SourceRecordID = string(source) + "-1"
+		if _, err := svc.Upsert(ctx, fact); err != nil {
+			t.Fatalf("upsert %s: %v", source, err)
+		}
+	}
+	rows, err := svc.GetConflicts(ctx, facts.FactQuery{SubjectID: "600519.SH", Metric: "close", AsOf: at})
+	if err != nil {
+		t.Fatalf("get conflicts: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("conflict source count = %d, want 2", len(rows))
+	}
+}

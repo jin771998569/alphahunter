@@ -62,13 +62,14 @@ type Fact struct {
 }
 
 type FactQuery struct {
-	SubjectID  string
-	SubjectIDs []string
-	Metric     string
-	Metrics    []string
-	Start      time.Time
-	End        time.Time
-	AsOf       time.Time
+	SubjectType SubjectType
+	SubjectID   string
+	SubjectIDs  []string
+	Metric      string
+	Metrics     []string
+	Start       time.Time
+	End         time.Time
+	AsOf        time.Time
 }
 
 type FactQueryer interface {
