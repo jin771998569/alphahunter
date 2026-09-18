@@ -21,12 +21,13 @@ type JobFunc func()
 // need. Built once at boot in initialize/scheduler_manager.go and
 // reused by every ResolveJobFunc call.
 type DispatchDeps struct {
-	Mgr         *source.Manager
-	DB          *gorm.DB
-	AnalysisSvc *service.AnalysisService
-	NotifyMgr   *notify.Manager
-	ForecastSvc *service.ForecastService
-	ChipSvc     *service.ChipService
+	Mgr            *source.Manager
+	DB             *gorm.DB
+	AnalysisSvc    *service.AnalysisService
+	NotifyMgr      *notify.Manager
+	ForecastSvc    *service.ForecastService
+	ChipSvc        *service.ChipService
+	MarketFactsSvc *service.MarketFactsService
 	// PollerTimeouts (G22.8) is the per-job-config
 	// timeout block built from pankou_config in
 	// config.yaml. 0 = use the G18.5 hardcoded default
@@ -49,6 +50,7 @@ var knownJobNames = map[string]struct{}{
 	"index_list_sync":        {},
 	"industry_sync":          {},
 	"financial_sync":         {},
+	"market_facts_sync":      {},
 	"daily_analysis":         {},
 	"forecast_batch":         {},
 	"snapshot_daily":         {},
@@ -154,6 +156,14 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 				RequestInterval:    cfg.RequestInterval,
 				CredentialsPresent: strings.TrimSpace(global.AH_CONFIG.DataSource.TushareToken) != "",
 			}), lock, lockTTL), true
+
+	case "market_facts_sync":
+		if deps.MarketFactsSvc == nil {
+			global.AH_LOG.Warn("market_facts_sync: marketFactsSvc nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			MarketFactsSync(deps.DB, deps.MarketFactsSvc, global.AH_LOG), lock, lockTTL), true
 
 	case "daily_analysis":
 		if deps.AnalysisSvc == nil {

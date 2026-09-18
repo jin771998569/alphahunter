@@ -154,6 +154,12 @@ scheduler:
       # 财报披露月份每日 01:00 增量补齐（年报/Q1/半年报/Q3）
       spec: "0 0 1 * 1-4,7-8,10 *"
       enabled: true
+    # ---- 结构化事实层（G23.1）----
+    # 只读取已经落库的行情 / 财务 / 新闻，重建带来源的事实索引。
+    # 默认关闭，先人工验证数据量和 freshness 再启用。
+    - name: "market_facts_sync"
+      spec: "0 30 18 * * 1-5"
+      enabled: false
     # ---- AI 分析（G10.3）----
     - name: "daily_analysis"
       # 工作日 18:00 — 盘后跑当日决策仪表盘并推送
