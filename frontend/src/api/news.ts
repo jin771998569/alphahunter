@@ -31,6 +31,8 @@ export interface NewsRow {
 
 export interface NewsByDateResp {
   date: string
+  /** G24.9: 窗口天数（date 为窗口末日，含当天），后端 clamp [1,30] */
+  days: number
   count: number
   items: NewsRow[]
 }
@@ -50,12 +52,15 @@ export interface NewsLatestByCodeResp {
 }
 
 /**
- * Fetch every news / 公告 article published on a date.
- * date defaults to today (server's UTC date). 404 → null.
+ * Fetch news / 公告 in the `days`-day window ENDING on `date`
+ * (inclusive). date defaults to today (server's UTC date); days
+ * defaults to 1（仅当天），clamped server-side to [1, 30].
+ * 404 → null.
  */
-export async function fetchNewsByDate(date?: string): Promise<NewsByDateResp | null> {
+export async function fetchNewsByDate(date?: string, days?: number): Promise<NewsByDateResp | null> {
   const params: Record<string, string> = {}
   if (date) params.date = date
+  if (days != null) params.days = String(days)
   try {
     const resp = await http.get<NewsByDateResp>('/v1/news', { params })
     return resp.data

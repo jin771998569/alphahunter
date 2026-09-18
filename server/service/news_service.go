@@ -154,9 +154,10 @@ func (s *NewsService) GetByCode(ctx context.Context, tsCode string, days int) ([
 	return rows, nil
 }
 
-// GetByDate returns all news published on asOf, newest first.
-// Used by the G21.3 NewsView dashboard "today's news
-// across watchlist" view.
+// GetByDate returns news published in the `days`-day window ENDING
+// on asOf (inclusive), newest first. days=1 → 单日行为（等同旧的
+// "当天"语义）。Used by the G21.3 NewsView dashboard; G24.9 起
+// 前端默认拉 7 天窗口。
 //
 // Like GetByCode, uses a date-string range query for
 // MySQL + SQLite compatibility (see GetByCode for the
@@ -164,11 +165,18 @@ func (s *NewsService) GetByCode(ctx context.Context, tsCode string, days int) ([
 // matches the G19.1 AIPickService pattern: callers can
 // pass a wall-clock asOf and the service strips the
 // time-of-day for the date-range compare.
-func (s *NewsService) GetByDate(ctx context.Context, asOf time.Time) ([]model.News, error) {
+func (s *NewsService) GetByDate(ctx context.Context, asOf time.Time, days int) ([]model.News, error) {
 	if asOf.IsZero() {
 		return nil, ErrBadRequest
 	}
-	startOfDay := asOf.Format("2006-01-02")
+	if days < 1 {
+		days = 1
+	}
+	if days > 30 {
+		days = 30
+	}
+	// 窗口 = [asOf-(days-1), asOf+1)，字符串比较规避时区参与
+	startOfDay := asOf.AddDate(0, 0, -(days - 1)).Format("2006-01-02")
 	endOfDay := asOf.AddDate(0, 0, 1).Format("2006-01-02")
 	var rows []model.News
 	if err := s.db.WithContext(ctx).

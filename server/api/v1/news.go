@@ -12,10 +12,11 @@ import (
 )
 
 // GetNewsByDateHandler serves
-// GET /v1/news?date=YYYY-MM-DD. Returns all news published
-// on the date, newest first. date defaults to today
-// (server's UTC date). 404 → no news for the date (UI
-// renders "no news yet" empty state).
+// GET /v1/news?date=YYYY-MM-DD&days=N. Returns news in the
+// N-day window ENDING on the date (inclusive), newest first.
+// date defaults to today (server's UTC date); days defaults
+// to 1（旧的单日语义），clamped to [1, 30] — G24.9 前端默认 7。
+// 404 → no news for the window (UI renders "no news yet").
 func GetNewsByDateHandler(c *gin.Context) {
 	svc := mustNewsSvc(c)
 	if svc == nil {
@@ -26,17 +27,30 @@ func GetNewsByDateHandler(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	rows, err := svc.GetByDate(c.Request.Context(), asOf)
+	days, err := parseOptionalInt(c, "days", 1)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	// clamp 在 handler 做（service 内也有兜底），响应回显的值才真实
+	if days < 1 {
+		days = 1
+	}
+	if days > 30 {
+		days = 30
+	}
+	rows, err := svc.GetByDate(c.Request.Context(), asOf, days)
 	if err != nil {
 		writeNewsError(c, err)
 		return
 	}
 	if len(rows) == 0 {
-		writeError(c, http.StatusNotFound, errors.New("no news rows for date"))
+		writeError(c, http.StatusNotFound, errors.New("no news rows for the window"))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"date":  asOf.Format("2006-01-02"),
+		"days":  days,
 		"count": len(rows),
 		"items": rows,
 	})
