@@ -14,6 +14,7 @@
 // coherent system.
 
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import dayjs from 'dayjs'
 
 import { fetchNewsByDate, type NewsRow } from '@/api/news'
@@ -21,7 +22,9 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import SignalTag from '@/components/ui/SignalTag.vue'
 
 const today = dayjs().format('YYYY-MM-DD')
-const date = ref<string>(today)
+// G24.7: 支持 /news?date= 深链（此前被忽略，页面永远查今天）
+const route = useRoute()
+const date = ref<string>((route.query.date as string) || today)
 
 const loading = ref(false)
 const error = ref<string | null>(null)

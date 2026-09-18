@@ -110,6 +110,20 @@ function fmtMoney(v: unknown, digits = 2): string {
   return n.toFixed(0)
 }
 
+/**
+ * G24.7: 后端 sql.NullString 字段（name / reason 等）的 wire 格式
+ * 是 {"String","Valid"} 对象或 null，直接上屏会显示 [object Object]
+ * / 原始 JSON。统一在此取字符串。
+ */
+function nullStr(v: unknown): string {
+  if (v == null) return ''
+  if (typeof v === 'object') {
+    const o = v as { String?: string; Valid?: boolean }
+    return o.Valid ? (o.String ?? '') : ''
+  }
+  return String(v)
+}
+
 function fmtPct(v: unknown, digits = 2): string {
   const n = toNum(v)
   if (n == null) return '—'
@@ -228,11 +242,14 @@ function shortCode(code: string): string {
           </el-table-column>
 
           <el-table-column
-            prop="name"
             label="名称"
             min-width="100"
             show-overflow-tooltip
-          />
+          >
+            <template #default="{ row }">
+              {{ nullStr(row.name) || '—' }}
+            </template>
+          </el-table-column>
 
           <el-table-column
             prop="close"
@@ -316,18 +333,17 @@ function shortCode(code: string): string {
           </el-table-column>
 
           <el-table-column
-            prop="reason"
             label="上榜原因"
             min-width="160"
             show-overflow-tooltip
           >
             <template #default="{ row }">
               <el-tag
-                v-if="row.reason"
+                v-if="nullStr(row.reason)"
                 size="small"
                 effect="plain"
               >
-                {{ row.reason }}
+                {{ nullStr(row.reason) }}
               </el-tag>
               <span
                 v-else
