@@ -54,6 +54,8 @@ func MigrateAll(db *gorm.DB) error {
 		// natural key is (ts_code, source, title) — re-fetches of
 		// the same article are deduped at the unique index.
 		&News{},
+		// Knowledge foundation (G23.0)
+		&KnowledgeDocument{}, &KnowledgeChunk{},
 		// User domain (G7)
 		&User{}, &Watchlist{},
 		&Portfolio{}, &Position{}, &PositionTransaction{},

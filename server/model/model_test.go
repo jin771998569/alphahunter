@@ -76,6 +76,8 @@ func TestModelSmoke(t *testing.T) {
 		{"depth_snapshot", &model.DepthSnapshot{}},
 		{"large_order", &model.LargeOrder{}},
 		{"cancel_signal", &model.CancelSignal{}},
+		{"knowledge_documents", &model.KnowledgeDocument{}},
+		{"knowledge_chunks", &model.KnowledgeChunk{}},
 	}
 
 	for _, c := range cases {
