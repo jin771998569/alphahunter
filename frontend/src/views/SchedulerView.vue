@@ -106,11 +106,14 @@ onUnmounted(() => {
 
 // --- helpers ---
 
-function fmtTime(ts?: string) {
-  if (!ts) return '—'
+function fmtTime(ts?: string, fallback = '—') {
+  if (!ts) return fallback
   // Backend returns RFC3339 — Date.parse handles it natively.
   const d = new Date(ts)
   if (Number.isNaN(d.getTime())) return ts
+  // G24.4: Go 零值时间（0001-01-01）代表"从未运行/未排期"，直接
+  // toLocaleString 会渲染成 "1/1/1 08:05:43" 这类怪串。
+  if (d.getFullYear() < 2000) return fallback
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
@@ -376,7 +379,7 @@ async function confirmDelete(row: SchedulerJobDTO) {
           width="170"
         >
           <template #default="{ row: r }">
-            <span class="dim">{{ fmtTime((r as SchedulerJobDTO).prev_run) }}</span>
+            <span class="dim">{{ fmtTime((r as SchedulerJobDTO).prev_run, '从未') }}</span>
           </template>
         </el-table-column>
         <el-table-column
