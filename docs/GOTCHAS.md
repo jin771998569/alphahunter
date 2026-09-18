@@ -3187,3 +3187,51 @@ lastErr = err
 ```
 
 **参考**：alphahunter G22.11.a `server/source/manager.go:trySources` 三态 attempt outcome 模型 + `attemptSource[T any]()` helper + 4 个 test case（`TestManager_CapabilitySkipDoesNotPolluteLastErr` / `TestManager_AllCapabilitySkippedReturnsNoImplError` / `TestManager_PerFillColdPollExhaustedPointsAtRealFailure` / `TestManager_NotImplementedLogsDebugNotWarn`）；G22.5.a `core/metrics/source.go` 5 status label + 12 method bounded cardinality 不变。
+
+## G24.x MySQL 拒绝 LIMIT 嵌在 IN 子查询里（ER 1235）—— 先 Pluck 再 IN
+
+**陷阱**：写"最近 N 天"查询时下意识把去重日期塞进 LIMIT 子查询：
+
+```go
+// ❌ sqlite 上 work，MySQL 上 ER 1235
+db.Table("top_list AS t").
+    Where("t.trade_date IN (?)", db.Table("top_list").
+        Select("DISTINCT trade_date").
+        Where("ts_code = ?", tsCode).
+        Order("trade_date desc").
+        Limit(days)).
+```
+
+本地测试（sqlite in-memory）全绿，生产 / mysql8_dev（MySQL）报：
+
+```
+Error 1235 (42000): This version of MySQL doesn't yet support
+'LIMIT & IN/ALL/ANY/SOME subquery'
+```
+
+又是"测试不能 catch 真实 bug"型 gotcha——API 一上 MySQL 就 500。
+
+**根因**：MySQL 全版本（含 8.0）在 parser 层硬性禁止 IN/ALL/ANY/SOME 子查询带 LIMIT，不是版本新旧问题。**不带 LIMIT** 的 IN 子查询完全合法（如 `paper_trade_service` 的 confidence 过滤），所以只有部分调用点炸，更容易漏。
+
+**alphahunter 的实际选择**（zt_pool `cc89478` → top_list `7e48cf8` → chip+large_order `f52de1e`）：把"最近 N 个 distinct 日期"先 Pluck 成 `[]time.Time`，再用 `IN ?` 展开切片：
+
+```go
+var recentDates []time.Time
+db.Table("top_list").
+    Select("DISTINCT trade_date").
+    Where("ts_code = ?", tsCode).
+    Order("trade_date desc").
+    Limit(days).
+    Pluck("trade_date", &recentDates)
+// 空结果提前 return 空 slice，然后：
+db.Table("top_list AS t").Where("t.trade_date IN ?", recentDates)...
+```
+
+两条查询都扫 real column，跨 backend 一致；trade_date / trade_time 均 time.Time，Pluck 类型安全。
+
+**回归防护**：每个 service 一个 DryRun 测试（`Test*_DoesNotUseLimitedInSubquery`），断言生成的 SQL 不出现 `IN (SELECT`——一旦有人改回子查询写法，dry-run 日志立刻命中断言。
+
+**绕开**：
+
+- 写 `IN (subquery)` 前先看子查询链上有没有 `Limit(`——有就必须拆成两条查询
+- MySQL 官方 workaround 是再包一层派生表 `IN (SELECT * FROM (SELECT ... LIMIT n) AS x)`，多一层嵌套可读性差，alphahunter 没采用
