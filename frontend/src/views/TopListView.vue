@@ -19,7 +19,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { fetchTopListByDate, toNum, type TopListRow } from '@/api/top_list'
+import { fetchTopListByDate, fetchTopListWeekly, toNum, type TopListRow, type TopListWeeklyItem } from '@/api/top_list'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import MetricCard from '@/components/ui/MetricCard.vue'
 
@@ -40,19 +40,30 @@ const rows = ref<TopListRow[]>([])
 const loading = ref(false)
 const errorMsg = ref<string | null>(null)
 const notFound = ref(false)
+// G25.2: 请求日期无数据（周末/节假日）时后端回退到最近交易日，
+// actualDate 是真正有数据的日期，面板标题以它为准。
+const actualDate = ref<string>('')
+const fallbackHit = ref(false)
+
+// G25.2: 单日 / 周汇总 两个视图
+const view = ref<'daily' | 'weekly'>('daily')
 
 async function load() {
   if (!tradeDate.value) return
   loading.value = true
   errorMsg.value = null
   notFound.value = false
+  fallbackHit.value = false
   try {
-    const resp = await fetchTopListByDate(tradeDate.value)
+    const resp = await fetchTopListByDate(tradeDate.value, true)
     if (resp == null) {
       notFound.value = true
       rows.value = []
+      actualDate.value = ''
     } else {
       rows.value = resp.items
+      actualDate.value = resp.trade_date
+      fallbackHit.value = resp.fallback === true
     }
     // Sync the URL so the back button + shareable links work.
     if (route.query.date !== tradeDate.value) {
@@ -68,6 +79,78 @@ async function load() {
 
 watch(tradeDate, load)
 onMounted(load)
+
+// ---------------- G25.2: 周汇总视图 ----------------
+
+const weekDate = ref<string>(todayISO())
+const weeklyItems = ref<TopListWeeklyItem[]>([])
+const weeklyLoading = ref(false)
+const weeklyError = ref<string | null>(null)
+const weeklyNotFound = ref(false)
+const weekStart = ref<string>('')
+const weekEnd = ref<string>('')
+const weekTradeDays = ref(0)
+const weekTotalNet = ref<number | null>(null)
+
+async function loadWeekly() {
+  if (!weekDate.value) return
+  weeklyLoading.value = true
+  weeklyError.value = null
+  weeklyNotFound.value = false
+  try {
+    const resp = await fetchTopListWeekly(weekDate.value)
+    if (resp == null) {
+      weeklyNotFound.value = true
+      weeklyItems.value = []
+      weekStart.value = ''
+      weekEnd.value = ''
+      weekTotalNet.value = null
+    } else {
+      weeklyItems.value = resp.items ?? []
+      weekStart.value = resp.week_start
+      weekEnd.value = resp.week_end
+      weekTradeDays.value = resp.trade_days
+      weekTotalNet.value = toNum(resp.total_net)
+    }
+  } catch (e) {
+    weeklyError.value = (e as Error).message
+    weeklyItems.value = []
+  } finally {
+    weeklyLoading.value = false
+  }
+}
+
+function shiftWeek(deltaDays: number) {
+  const d = new Date(weekDate.value)
+  if (Number.isNaN(d.getTime())) return
+  d.setDate(d.getDate() + deltaDays)
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  weekDate.value = `${yyyy}-${mm}-${dd}`
+}
+
+function setView(v: 'daily' | 'weekly') {
+  if (view.value === v) return
+  view.value = v
+  if (v === 'weekly') void loadWeekly()
+}
+
+watch(weekDate, () => {
+  if (view.value === 'weekly') void loadWeekly()
+})
+
+/** G24.7 同款：sql.NullString wire 对象 → 字符串 */
+function nullStr(v: unknown): string {
+  if (v == null) return ''
+  if (typeof v === 'object') {
+    const o = v as { String?: string; Valid?: boolean }
+    return o.Valid ? (o.String ?? '') : ''
+  }
+  return String(v)
+}
+
+const sortedWeekly = computed(() => weeklyItems.value.slice())
 
 /**
  * Sort rows within a date by absolute net amount descending so
@@ -115,14 +198,6 @@ function fmtMoney(v: unknown, digits = 2): string {
  * 是 {"String","Valid"} 对象或 null，直接上屏会显示 [object Object]
  * / 原始 JSON。统一在此取字符串。
  */
-function nullStr(v: unknown): string {
-  if (v == null) return ''
-  if (typeof v === 'object') {
-    const o = v as { String?: string; Valid?: boolean }
-    return o.Valid ? (o.String ?? '') : ''
-  }
-  return String(v)
-}
 
 function fmtPct(v: unknown, digits = 2): string {
   const n = toNum(v)
@@ -150,22 +225,57 @@ function shortCode(code: string): string {
       summary="每日上榜席位明细 · 东方财富数据中心"
     >
       <template #actions>
+        <div class="view-toggle">
+          <button
+            type="button"
+            class="view-btn"
+            :class="{ active: view === 'daily' }"
+            @click="setView('daily')"
+          >
+            单日
+          </button>
+          <button
+            type="button"
+            class="view-btn"
+            :class="{ active: view === 'weekly' }"
+            @click="setView('weekly')"
+          >
+            周汇总
+          </button>
+        </div>
         <el-date-picker
+          v-if="view === 'daily'"
           v-model="tradeDate"
           type="date"
           placeholder="选择日期"
           value-format="YYYY-MM-DD"
           size="default"
         />
+        <el-date-picker
+          v-else
+          v-model="weekDate"
+          type="date"
+          placeholder="选择周内任意日期"
+          value-format="YYYY-MM-DD"
+          size="default"
+        />
         <el-button
           type="primary"
           :loading="loading"
-          @click="load"
+          @click="view === 'daily' ? load() : loadWeekly()"
         >
           查询
         </el-button>
       </template>
     </PageHeader>
+
+    <template v-if="view === 'daily'">
+    <section
+      v-if="fallbackHit"
+      class="fallback-hint"
+    >
+      {{ tradeDate }} 无数据（周末/节假日），已显示最近交易日 {{ actualDate }} 的龙虎榜
+    </section>
 
     <section class="summary summary-strip">
       <MetricCard
@@ -191,7 +301,7 @@ function shortCode(code: string): string {
     <section class="panel">
       <div class="panel-head">
         <h2 class="panel-title">
-          {{ tradeDate }} 上榜明细
+          {{ actualDate || tradeDate }} 上榜明细
         </h2>
         <span class="muted">{{ sortedRows.length }} 行 · {{ distinctStocks }} 只股</span>
       </div>
@@ -354,6 +464,209 @@ function shortCode(code: string): string {
         </el-table>
       </div>
     </section>
+    </template>
+
+    <!-- G25.2: 周汇总视图 -->
+    <template v-else>
+      <section class="summary summary-strip">
+        <MetricCard
+          label="上榜家数"
+          :value="String(weeklyItems.length)"
+          :detail="weekStart ? `${weekStart} ~ ${weekEnd}` : '本周'"
+        />
+        <MetricCard
+          label="上榜交易日"
+          :value="String(weekTradeDays)"
+          detail="天"
+        />
+        <MetricCard
+          label="龙虎榜净额合计"
+          :value="weekTotalNet == null ? '—' : fmtMoney(weekTotalNet * 1e8)"
+          detail="席位净额"
+          :direction="dirClass((weekTotalNet ?? 0) * 1e8)"
+        />
+      </section>
+
+      <div
+        v-if="weeklyError"
+        class="err-banner"
+      >
+        加载失败：{{ weeklyError }}
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            <el-button
+              size="small"
+              text
+              @click="shiftWeek(-7)"
+            >
+              ‹ 上一周
+            </el-button>
+            {{ weekStart || weekDate }} ~ {{ weekEnd || '' }}
+            <el-button
+              size="small"
+              text
+              :disabled="weekDate >= todayISO()"
+              @click="shiftWeek(7)"
+            >
+              下一周 ›
+            </el-button>
+          </h2>
+          <span class="muted">{{ weeklyItems.length }} 只股 · 按龙虎榜净额排序</span>
+        </div>
+
+        <div
+          v-if="weeklyLoading"
+          class="empty"
+        >
+          加载中…
+        </div>
+        <div
+          v-else-if="weeklyNotFound"
+          class="empty"
+        >
+          该周暂无龙虎榜数据
+        </div>
+        <div
+          v-else-if="!sortedWeekly.length"
+          class="empty"
+        >
+          暂无数据
+        </div>
+        <div
+          v-else
+          class="table-host"
+        >
+          <el-table
+            :data="sortedWeekly"
+            stripe
+            size="small"
+          >
+            <el-table-column
+              label="代码"
+              width="120"
+            >
+              <template #default="{ row }">
+                <router-link
+                  :to="`/stocks/${row.TSCode}`"
+                  class="code-link"
+                >
+                  {{ shortCode(row.TSCode) }}
+                  <span class="market-suffix">{{ (row.TSCode || '').split('.')[1] || '' }}</span>
+                </router-link>
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              label="名称"
+              min-width="100"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
+                {{ nullStr(row.Name) || '—' }}
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              prop="BoardDays"
+              label="上榜天数"
+              width="96"
+              align="right"
+              sortable
+            />
+
+            <el-table-column
+              label="龙虎榜净额"
+              width="120"
+              align="right"
+            >
+              <template #default="{ row }">
+                <span
+                  class="mono"
+                  :class="dirClass(row.TotalNet)"
+                >{{ fmtMoney(row.TotalNet) }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              label="买入合计"
+              width="110"
+              align="right"
+            >
+              <template #default="{ row }">
+                <span class="mono up">{{ fmtMoney(row.TotalBuy) }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              label="卖出合计"
+              width="110"
+              align="right"
+            >
+              <template #default="{ row }">
+                <span class="mono down">{{ fmtMoney(row.TotalSell) }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              label="最近收盘"
+              width="96"
+              align="right"
+            >
+              <template #default="{ row }">
+                <span class="mono">{{ fmtMoney(row.LastClose, 2) }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              label="最近涨跌幅"
+              width="104"
+              align="right"
+            >
+              <template #default="{ row }">
+                <span
+                  class="pct-chip"
+                  :class="dirClass(row.LastPctChange)"
+                >{{ fmtPct(row.LastPctChange) }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              label="最近上榜日"
+              width="112"
+            >
+              <template #default="{ row }">
+                <span class="mono">{{ (row.LastTradeDate || '').slice(0, 10) }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column
+              label="上榜原因"
+              min-width="200"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
+                <el-tag
+                  v-for="r in row.Reasons"
+                  :key="r"
+                  size="small"
+                  effect="plain"
+                  class="reason-tag"
+                >
+                  {{ r }}
+                </el-tag>
+                <span
+                  v-if="!row.Reasons?.length"
+                  class="muted"
+                >—</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </section>
+    </template>
   </div>
 </template>
 
@@ -364,6 +677,43 @@ function shortCode(code: string): string {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+
+/* G25.2: 单日 / 周汇总 视图切换 */
+.view-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.view-btn {
+  padding: 4px 12px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border: none;
+  cursor: pointer;
+  font-size: var(--font-sm);
+}
+.view-btn + .view-btn {
+  border-left: 1px solid var(--border-secondary);
+}
+.view-btn.active {
+  background: var(--brand-teal-soft, var(--brand-soft));
+  color: var(--brand-teal, var(--brand));
+  font-weight: 600;
+}
+/* G25.2: 非交易日回退提示条 */
+.fallback-hint {
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--font-sm);
+}
+.reason-tag {
+  margin-right: 4px;
+  margin-bottom: 2px;
 }
 
 .topbar {

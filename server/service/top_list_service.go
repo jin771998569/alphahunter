@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"sort"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -132,6 +135,145 @@ func (s *TopListService) GetByDate(ctx context.Context, tradeDate time.Time) ([]
 		return nil, Wrap(fmt.Sprintf("TopList.GetByDate: %v", err), ErrInternal)
 	}
 	return rows, nil
+}
+
+// GetLatestWithFallback walks back day by day from asOf (inclusive)
+// up to `lookback` days and returns the most recent date that has
+// top_list rows, together with those rows. G25.2: 周末 / 节假日打开
+// 页面时自动落到最近一个交易日的数据（周日 → 周五），前端把展示
+// 日期替换成返回的 actual。lookback 语义为"最多往回看几天"（含
+// asOf 当天），clamped to [1, 14]。
+//
+// 全部日期都无数据时返回 (asOf, empty slice, nil) —— 调用方按
+// "no data" 处理，与 GetByDate 的空语义一致。
+func (s *TopListService) GetLatestWithFallback(ctx context.Context, asOf time.Time, lookback int) (time.Time, []model.TopList, error) {
+	if asOf.IsZero() {
+		return asOf, nil, ErrBadRequest
+	}
+	if lookback < 1 {
+		lookback = 1
+	}
+	if lookback > 14 {
+		lookback = 14
+	}
+	for i := 0; i < lookback; i++ {
+		d := asOf.AddDate(0, 0, -i)
+		rows, err := s.GetByDate(ctx, d)
+		if err != nil {
+			return asOf, nil, err
+		}
+		if len(rows) > 0 {
+			return d, rows, nil
+		}
+	}
+	return asOf, []model.TopList{}, nil
+}
+
+// TopListWeeklyItem is one stock's aggregated top-list footprint in
+// a calendar week (G25.2 周汇总视图).
+type TopListWeeklyItem struct {
+	TSCode         string
+	Name           sql.NullString
+	BoardDays      int             // 上榜交易日数（当周内 distinct trade_date）
+	TotalBuy       decimal.Decimal // 龙虎榜买入额合计
+	TotalSell      decimal.Decimal // 龙虎榜卖出额合计
+	TotalNet       decimal.Decimal // 龙虎榜净额合计
+	TotalAmount    decimal.Decimal // 市场总成交额合计
+	LastClose      decimal.NullDecimal
+	LastPctChange  decimal.NullDecimal
+	LastTradeDate  time.Time
+	Reasons        []string
+}
+
+// GetWeekly aggregates top_list rows over the calendar week
+// (Monday..Sunday) containing `day`, one item per ts_code sorted by
+// 龙虎榜净额 desc. tradeDays is the count of distinct dates with
+// rows inside the week. Week bounds are computed in the server's
+// local timezone and compared via 'YYYY-MM-DD' strings — same
+// DATE-column discipline as GetByDate (G24.6).
+func (s *TopListService) GetWeekly(ctx context.Context, day time.Time) (weekStart, weekEnd time.Time, tradeDays int, items []TopListWeeklyItem, err error) {
+	if day.IsZero() {
+		return weekStart, weekEnd, 0, nil, ErrBadRequest
+	}
+	// Monday of the week: Go weekday Sunday=0..Saturday=6
+	offset := (int(day.Weekday()) + 6) % 7
+	weekStart = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).AddDate(0, 0, -offset)
+	weekEnd = weekStart.AddDate(0, 0, 6)
+
+	start := weekStart.Format("2006-01-02")
+	end := weekEnd.AddDate(0, 0, 1).Format("2006-01-02")
+	var rows []model.TopList
+	if err = s.db.WithContext(ctx).
+		Where("trade_date >= ? AND trade_date < ?", start, end).
+		Order("trade_date asc, ts_code asc").
+		Find(&rows).Error; err != nil {
+		return weekStart, weekEnd, 0, nil, Wrap(fmt.Sprintf("TopList.GetWeekly: %v", err), ErrInternal)
+	}
+
+	type agg struct {
+		item     TopListWeeklyItem
+		dates    map[string]struct{}
+		reasons  map[string]struct{}
+		lastDate time.Time
+	}
+	byCode := make(map[string]*agg)
+	for _, r := range rows {
+		a, ok := byCode[r.TSCode]
+		if !ok {
+			a = &agg{
+				item: TopListWeeklyItem{
+					TSCode: r.TSCode,
+					Name:   r.Name,
+				},
+				dates:   map[string]struct{}{},
+				reasons: map[string]struct{}{},
+			}
+			byCode[r.TSCode] = a
+		}
+		dateKey := r.TradeDate.Format("2006-01-02")
+		a.dates[dateKey] = struct{}{}
+		if r.TradeDate.After(a.lastDate) {
+			a.lastDate = r.TradeDate
+			a.item.LastTradeDate = r.TradeDate
+			a.item.LastClose = r.Close
+			a.item.LastPctChange = r.PctChange
+			// 名字以后一个交易日覆盖的为准（改名 / 停牌复牌）
+			a.item.Name = r.Name
+		}
+		if r.LBuy.Valid {
+			a.item.TotalBuy = a.item.TotalBuy.Add(r.LBuy.Decimal)
+		}
+		if r.LSell.Valid {
+			a.item.TotalSell = a.item.TotalSell.Add(r.LSell.Decimal)
+		}
+		if r.NetAmount.Valid {
+			a.item.TotalNet = a.item.TotalNet.Add(r.NetAmount.Decimal)
+		}
+		if r.Amount.Valid {
+			a.item.TotalAmount = a.item.TotalAmount.Add(r.Amount.Decimal)
+		}
+		if r.Reason.Valid && r.Reason.String != "" {
+			a.reasons[r.Reason.String] = struct{}{}
+		}
+	}
+
+	items = make([]TopListWeeklyItem, 0, len(byCode))
+	seenDays := make(map[string]struct{})
+	for _, a := range byCode {
+		a.item.BoardDays = len(a.dates)
+		for k := range a.dates {
+			seenDays[k] = struct{}{}
+		}
+		for k := range a.reasons {
+			a.item.Reasons = append(a.item.Reasons, k)
+		}
+		items = append(items, a.item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].TotalNet.GreaterThan(items[j].TotalNet)
+	})
+	tradeDays = len(seenDays)
+	return weekStart, weekEnd, tradeDays, items, nil
 }
 
 // GetByCode returns the most recent `days` daily snapshots for

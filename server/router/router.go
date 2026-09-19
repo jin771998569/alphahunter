@@ -181,7 +181,11 @@ func InitRouter() *gin.Engine {
 		// Top list (Phase G17.4) — daily 龙虎榜 snapshot.
 		// /top-list?date= lists the day's snapshot;
 		// /top-list/code/:tsCode?days= returns one stock's history.
+		// G25.2: ?fallback=1 walks back to the latest trading day
+		// with data (weekend/holiday → Friday); /top-list/weekly
+		// aggregates the calendar week per stock.
 		apiV1.GET("/top-list", v1.GetTopListByDateHandler)
+		apiV1.GET("/top-list/weekly", v1.GetTopListWeeklyHandler)
 		apiV1.GET("/top-list/code/:tsCode", v1.GetTopListByCodeHandler)
 
 		// ZT pool (Phase G17.4) — daily 涨停板 snapshot.

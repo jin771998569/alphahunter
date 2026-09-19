@@ -52,8 +52,35 @@ export interface TopListRow {
 
 export interface TopListByDateResp {
   trade_date: string
+  /** G25.2: fallback=1 时，实际数据日期可能早于请求日期（周末→周五） */
+  requested_date?: string
+  fallback?: boolean
   count: number
   items: TopListRow[]
+}
+
+/** G25.2: 周汇总视图的一行（每股聚合） */
+export interface TopListWeeklyItem {
+  TSCode: string
+  Name: { String?: string; Valid?: boolean } | null
+  BoardDays: number
+  TotalBuy: string | null
+  TotalSell: string | null
+  TotalNet: string | null
+  TotalAmount: string | null
+  LastClose: string | null
+  LastPctChange: string | null
+  LastTradeDate: string
+  Reasons: string[]
+}
+
+export interface TopListWeeklyResp {
+  week_start: string
+  week_end: string
+  trade_days: number
+  stock_count: number
+  total_net: string | null
+  items: TopListWeeklyItem[]
 }
 
 export interface TopListByCodeResp {
@@ -83,13 +110,34 @@ export function toNum(v: unknown): number | null {
  * Fetch the full top_list snapshot for a date. 404 → returns
  * null (lets callers render an empty state without throwing).
  *
+ * G25.2: fallback=true 时后端会往回找最近有数据的交易日（≤10 天，
+ * 周末/节假日 → 周五），响应 trade_date 为实际数据日期。
+ *
  * @param date YYYY-MM-DD. Empty / null → null without a request.
  */
-export async function fetchTopListByDate(date: string): Promise<TopListByDateResp | null> {
+export async function fetchTopListByDate(date: string, fallback = false): Promise<TopListByDateResp | null> {
   if (!date) return null
   try {
     const resp = await http.get<TopListByDateResp>('/v1/top-list', {
-      params: { date },
+      params: fallback ? { date, fallback: 1 } : { date },
+    })
+    return resp.data
+  } catch (e) {
+    const status = (e as { response?: { status?: number } })?.response?.status
+    if (status === 404) return null
+    throw e
+  }
+}
+
+/**
+ * G25.2: 周汇总 — aggregate the calendar week (Mon..Sun) containing
+ * `week` per stock. week empty → server defaults to today.
+ * 404 → null.
+ */
+export async function fetchTopListWeekly(week?: string): Promise<TopListWeeklyResp | null> {
+  try {
+    const resp = await http.get<TopListWeeklyResp>('/v1/top-list/weekly', {
+      params: week ? { week } : {},
     })
     return resp.data
   } catch (e) {
