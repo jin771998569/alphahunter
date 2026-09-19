@@ -407,6 +407,55 @@ func (s *MarketService) ListIndustries(ctx context.Context) ([]Industry, error) 
 // the whole call).
 func ValidateTsCode(tsCode string) error { return validateTsCode(tsCode) }
 
+// NormalizeTsCodeInput turns loose user input into the canonical
+// ts_code form where possible. G25.3: 用户在预测框里输入裸 6 位代码
+// （"688432"）会被 validateTsCode 拒成 400——这里补市场后缀：
+// 首位 6/9 → SH、0/3 → SZ、4/8 → BJ（92 开头是北交所新号段，
+// 优先于 9→SH 的 B 股规则）、5 → SH。已有后缀的输入只做
+// trim + 大写。无法识别时原样返回，交给 validateTsCode 兜底。
+// service 不 import source（依赖方向相反），推断规则与
+// source/akshare 的 inferMarketFromPrefix 保持一致——两处若发散，
+// validateTsCode 会拒绝非法形式。
+func NormalizeTsCodeInput(s string) string {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, " ", "")
+	if s == "" {
+		return s
+	}
+	// 已带后缀（"600519.SH"）：规整大小写即可
+	if idx := strings.LastIndex(s, "."); idx == len(s)-3 && idx > 0 {
+		return s
+	}
+	if len(s) == 6 && isAllDigits(s) {
+		return s + "." + inferMarketSuffix(s)
+	}
+	return s
+}
+
+func isAllDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func inferMarketSuffix(code6 string) string {
+	if len(code6) >= 2 && code6[:2] == "92" {
+		// 920xxx：北交所 2024 年起启用的新号段，先于 9→SH 判断
+		return "BJ"
+	}
+	switch code6[0] {
+	case '0', '3':
+		return "SZ"
+	case '4', '8':
+		return "BJ"
+	default: // 6 / 9(B股) / 5(基金) 等 → 沪市
+		return "SH"
+	}
+}
+
 // validateTsCode rejects malformed ts_codes at the service boundary.
 func validateTsCode(tsCode string) error {
 	if tsCode == "" {

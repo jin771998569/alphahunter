@@ -97,6 +97,9 @@ func NewForecastService(db *gorm.DB, engine *forecast.Engine, log *zap.Logger) *
 }
 
 func (s *ForecastService) Predict(ctx context.Context, tsCode string, horizon int) (ForecastResult, error) {
+	// G25.3: 用户直接输入裸 6 位代码（"688432"）也能预测，
+	// 归一化后再走 validate。
+	tsCode = NormalizeTsCodeInput(tsCode)
 	if err := ValidateTsCode(tsCode); err != nil {
 		return ForecastResult{}, err
 	}
