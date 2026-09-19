@@ -14,7 +14,20 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 
 const route = useRoute()
 
-const tsCode = ref(typeof route.params.code === 'string' ? route.params.code : '600519.SH')
+// G25.3: 裸 6 位代码（"688432"）自动补市场后缀；规则与后端
+// NormalizeTsCodeInput 一致（首位 6/9→SH、0/3→SZ、4/8→BJ、92→BJ）。
+function normalizeTsCodeInput(v: string): string {
+  const s = v.trim().toUpperCase().replace(/\s+/g, '')
+  if (!/^\d{6}$/.test(s)) return s
+  const prefix2 = s.slice(0, 2)
+  if (prefix2 === '92') return `${s}.BJ`
+  const c = s[0]
+  if (c === '0' || c === '3') return `${s}.SZ`
+  if (c === '4' || c === '8') return `${s}.BJ`
+  return `${s}.SH`
+}
+
+const tsCode = ref(normalizeTsCodeInput(typeof route.params.code === 'string' ? route.params.code : '600519.SH'))
 
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -44,6 +57,9 @@ const dirClass = computed(() => {
 async function load() {
   loading.value = true
   error.value = null
+  // G25.3: 输入框里敲裸 6 位代码也能预测，归一后回写输入框让用户
+  // 看到实际预测的 ts_code。
+  tsCode.value = normalizeTsCodeInput(tsCode.value)
   try {
     result.value = await fetchForecast(tsCode.value, { horizon: 1 })
   } catch (e) {
@@ -144,7 +160,7 @@ onMounted(() => {
         <div class="single-form">
           <el-input
             v-model="tsCode"
-            placeholder="ts_code e.g. 600519.SH"
+            placeholder="688432 或 600519.SH"
             size="small"
             class="ts-input"
             @keyup.enter="load"

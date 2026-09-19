@@ -684,3 +684,25 @@ func newTestDBHelper() *gorm.DB {
 	_ = db.AutoMigrate(&model.Stock{})
 	return db
 }
+
+// G25.3: 预测框裸 6 位代码归一化。
+func TestNormalizeTsCodeInput(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"688432", "688432.SH"},      // 科创板
+		{"000001", "000001.SZ"},      // 深主板
+		{"300750", "300750.SZ"},      // 创业板
+		{"430047", "430047.BJ"},      // 北交所
+		{"920071", "920071.BJ"},      // 北交所新号段（先于 9→SH）
+		{"600519.SH", "600519.SH"},   // 已带后缀 → 原样
+		{" 600519.sh ", "600519.SH"}, // trim + 大写
+		{"abc", "ABC"},               // 无法识别 → 原样（validate 兜底拒绝）
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := service.NormalizeTsCodeInput(c.in); got != c.want {
+			t.Errorf("NormalizeTsCodeInput(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
