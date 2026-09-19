@@ -260,3 +260,112 @@ func TestTopList_ConcurrentUpsertSameKey(t *testing.T) {
 		t.Errorf("rows = %d, want 1 (ON CONFLICT must dedupe concurrent upserts)", count)
 	}
 }
+
+// G25.2: 周日打开页面 → 自动回退到周五的数据。
+func TestTopList_GetLatestWithFallback(t *testing.T) {
+	db := newTopListTestDB(t)
+	svc := NewTopListService(db, nil)
+	ctx := context.Background()
+
+	friday := time.Date(2026, 7, 24, 0, 0, 0, 0, time.UTC) // 周五
+	sunday := friday.AddDate(0, 0, 2)                      // 周日
+	if err := svc.SyncDaily(ctx, friday, []model.TopList{newTopListRow("600519.SH", friday, "")}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	actual, rows, err := svc.GetLatestWithFallback(ctx, sunday, 10)
+	if err != nil {
+		t.Fatalf("GetLatestWithFallback: %v", err)
+	}
+	if !actual.Equal(friday) {
+		t.Errorf("actual = %v, want %v (Friday)", actual, friday)
+	}
+	if len(rows) != 1 {
+		t.Errorf("rows = %d, want 1", len(rows))
+	}
+
+	// lookback 覆盖不到时返回空，不报错
+	emptyDate := friday.AddDate(0, 0, 30)
+	actual2, rows2, err := svc.GetLatestWithFallback(ctx, emptyDate, 10)
+	if err != nil {
+		t.Fatalf("GetLatestWithFallback(empty): %v", err)
+	}
+	if len(rows2) != 0 {
+		t.Errorf("rows = %d, want 0 (lookback exhausted)", len(rows2))
+	}
+	if !actual2.Equal(emptyDate) {
+		t.Errorf("actual = %v, want the requested date when nothing found", actual2)
+	}
+}
+
+// G25.2: 周汇总按周一..周日聚合，个股合并上榜天数与金额，按净额降序。
+func TestTopList_GetWeekly(t *testing.T) {
+	db := newTopListTestDB(t)
+	svc := NewTopListService(db, nil)
+	ctx := context.Background()
+
+	mon := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)  // 周一
+	fri := mon.AddDate(0, 0, 4)                          // 周五
+	sat := mon.AddDate(0, 0, 5)                          // 周六（同周）
+	nextMon := mon.AddDate(0, 0, 7)                      // 下周一（不在本周）
+
+	// 600519：周内上榜两天，净额合计 +300
+	r1 := newTopListRow("600519.SH", mon, "")
+	r1.NetAmount = decimal.NullDecimal{Decimal: decimal.NewFromInt(100), Valid: true}
+	r2 := newTopListRow("600519.SH", fri, "")
+	r2.NetAmount = decimal.NullDecimal{Decimal: decimal.NewFromInt(200), Valid: true}
+	// 000001：只上一天，净额 +1000（应排第一）
+	r3 := newTopListRow("000001.SZ", fri, "")
+	r3.NetAmount = decimal.NullDecimal{Decimal: decimal.NewFromInt(1000), Valid: true}
+	// 下周一的行不得计入本周
+	r4 := newTopListRow("600519.SH", nextMon, "")
+	r4.NetAmount = decimal.NullDecimal{Decimal: decimal.NewFromInt(99999), Valid: true}
+	if err := svc.SyncDaily(ctx, mon, []model.TopList{r1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SyncDaily(ctx, fri, []model.TopList{r2, r3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SyncDaily(ctx, nextMon, []model.TopList{r4}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 用周六查（同一周内任意一天）
+	weekStart, weekEnd, tradeDays, items, err := svc.GetWeekly(ctx, sat)
+	if err != nil {
+		t.Fatalf("GetWeekly: %v", err)
+	}
+	if got := weekStart.Format("2006-01-02"); got != "2026-07-20" {
+		t.Errorf("week_start = %s, want 2026-07-20 (Monday)", got)
+	}
+	if got := weekEnd.Format("2006-01-02"); got != "2026-07-26" {
+		t.Errorf("week_end = %s, want 2026-07-26 (Sunday)", got)
+	}
+	if tradeDays != 2 {
+		t.Errorf("trade_days = %d, want 2 (Mon + Fri)", tradeDays)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2", len(items))
+	}
+	// 净额降序：000001 在前
+	if items[0].TSCode != "000001.SZ" {
+		t.Errorf("items[0] = %s, want 000001.SZ (higher net)", items[0].TSCode)
+	}
+	if items[0].TotalNet.IntPart() != 1000 {
+		t.Errorf("000001 total_net = %s, want 1000", items[0].TotalNet)
+	}
+	if items[0].BoardDays != 1 {
+		t.Errorf("000001 board_days = %d, want 1", items[0].BoardDays)
+	}
+	// 600519：两天上榜 + 下周一的行不计入
+	byCode := map[string]TopListWeeklyItem{}
+	for _, it := range items {
+		byCode[it.TSCode] = it
+	}
+	if byCode["600519.SH"].BoardDays != 2 {
+		t.Errorf("600519 board_days = %d, want 2", byCode["600519.SH"].BoardDays)
+	}
+	if byCode["600519.SH"].TotalNet.IntPart() != 300 {
+		t.Errorf("600519 total_net = %s, want 300", byCode["600519.SH"].TotalNet)
+	}
+}
