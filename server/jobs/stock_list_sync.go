@@ -38,13 +38,17 @@ func StockListSync(src source.Source, db *gorm.DB, log *zap.Logger) func() (int,
 		if qualityErr != nil {
 			return 0, fmt.Errorf("stock_list_sync: quality gate: %w", qualityErr)
 		}
+		clean, err = preserveExistingIndustry(ctx, db, clean)
+		if err != nil {
+			return 0, fmt.Errorf("stock_list_sync: preserve industry: %w", err)
+		}
 		log.Info("stock_list_sync: fetched", zap.Int("count", len(clean)), zap.Int("rejected", rejected))
 
 		// Upsert in batches of 200 (avoid huge SQL with 12k rows).
 		result := db.WithContext(ctx).Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "ts_code"}},
 			DoUpdates: clause.AssignmentColumns([]string{
-				"symbol", "name", "market", "is_active", "extra", "updated_at",
+				"symbol", "name", "industry", "industry_code", "market", "is_active", "extra", "updated_at",
 			}),
 		}).CreateInBatches(clean, 200)
 
@@ -70,13 +74,72 @@ func StockListSyncOnce(ctx context.Context, src source.Source, db *gorm.DB, log 
 	if qualityErr != nil {
 		return 0, qualityErr
 	}
+	clean, err = preserveExistingIndustry(ctx, db, clean)
+	if err != nil {
+		return 0, err
+	}
 	result := db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "ts_code"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"symbol", "name", "market", "is_active", "extra", "updated_at",
+			"symbol", "name", "industry", "industry_code", "market", "is_active", "extra", "updated_at",
 		}),
 	}).CreateInBatches(clean, 200)
 	return int(result.RowsAffected), result.Error
+}
+
+// BackfillStockIndustry updates only rows with a valid source classification.
+// Missing classifications are counted as warnings and never clear an existing
+// value, which makes a partial upstream response safe to re-run.
+func BackfillStockIndustry(ctx context.Context, db *gorm.DB, rows []model.Stock) (updated, warnings int, err error) {
+	for _, row := range rows {
+		if !row.IndustryCode.Valid || row.IndustryCode.String == "" || !row.Industry.Valid || row.Industry.String == "" {
+			warnings++
+			continue
+		}
+		result := db.WithContext(ctx).Model(&model.Stock{}).
+			Where("ts_code = ?", row.TSCode).
+			Updates(map[string]any{
+				"industry":      row.Industry,
+				"industry_code": row.IndustryCode,
+				"updated_at":    time.Now(),
+			})
+		if result.Error != nil {
+			return updated, warnings, result.Error
+		}
+		if result.RowsAffected == 0 {
+			warnings++
+			continue
+		}
+		updated += int(result.RowsAffected)
+	}
+	return updated, warnings, nil
+}
+
+func preserveExistingIndustry(ctx context.Context, db *gorm.DB, stocks []model.Stock) ([]model.Stock, error) {
+	if len(stocks) == 0 {
+		return stocks, nil
+	}
+	var existing []model.Stock
+	if err := db.WithContext(ctx).Select("ts_code", "industry", "industry_code").Find(&existing).Error; err != nil {
+		return nil, err
+	}
+	byCode := make(map[string]model.Stock, len(existing))
+	for _, row := range existing {
+		byCode[row.TSCode] = row
+	}
+	for i := range stocks {
+		old, ok := byCode[stocks[i].TSCode]
+		if !ok {
+			continue
+		}
+		if !stocks[i].Industry.Valid && old.Industry.Valid {
+			stocks[i].Industry = old.Industry
+		}
+		if !stocks[i].IndustryCode.Valid && old.IndustryCode.Valid {
+			stocks[i].IndustryCode = old.IndustryCode
+		}
+	}
+	return stocks, nil
 }
 
 // _ keeps the model import alive for any future job that references

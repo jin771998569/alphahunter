@@ -2,6 +2,7 @@ package akshare
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -44,6 +45,8 @@ type eastmoneyClistResp struct {
 //	f13 = market code (0=SZ, 1=SH, 2=BJ)
 //	f14 = name (Chinese)
 //	f3  = latest price
+//	f100 = industry code
+//	f101 = industry name
 func stockListPath(page, pageSize int) string {
 	query := url.Values{
 		"pn":     {strconv.Itoa(page)},
@@ -54,7 +57,7 @@ func stockListPath(page, pageSize int) string {
 		"invt":   {"2"},
 		"fid":    {"f3"},
 		"fs":     {"m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"},
-		"fields": {"f12,f13,f14,f3"},
+		"fields": {"f12,f13,f14,f3,f100,f101"},
 	}
 	return "/api/qt/clist/get?" + query.Encode()
 }
@@ -142,6 +145,8 @@ func (s *Source) FetchStockList(ctx context.Context) ([]model.Stock, error) {
 //	f13 -> market code: 0 = SZ, 1 = SH, 2 = BJ
 //	f14 -> name (Chinese)
 //	f3  -> latest price (decimal)
+//	f100 -> industry code
+//	f101 -> industry name
 //
 // Returns ok=false if essential fields (f12 or f14) are missing.
 func mapStockRow(row map[string]any) (model.Stock, bool) {
@@ -161,21 +166,29 @@ func mapStockRow(row map[string]any) (model.Stock, bool) {
 	tsCode := sym + "." + market
 
 	price := decimalFromAny(row["f3"])
+	industryCode := stringFromAny(row["f100"])
+	industryName := stringFromAny(row["f101"])
 
 	now := time.Now()
 	return model.Stock{
-		TSCode:    tsCode,
-		Symbol:    sym,
-		Name:      name,
-		Market:    market,
-		IsActive:  1, // eastmoney clist includes delisted stocks; refine later
-		CreatedAt: now,
-		UpdatedAt: now,
+		TSCode:       tsCode,
+		Symbol:       sym,
+		Name:         name,
+		Market:       market,
+		Industry:     nullString(industryName),
+		IndustryCode: nullString(industryCode),
+		IsActive:     1, // eastmoney clist includes delisted stocks; refine later
+		CreatedAt:    now,
+		UpdatedAt:    now,
 		// Extra: store price so callers can see it without a separate quote call.
 		Extra: marshalExtra(map[string]any{
 			"latest_price": price,
 		}),
 	}, true
+}
+
+func nullString(value string) sql.NullString {
+	return sql.NullString{String: value, Valid: value != ""}
 }
 
 // marketFromCode maps eastmoney's f13 integer to our market string.
