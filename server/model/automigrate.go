@@ -33,6 +33,8 @@ func MigrateAll(db *gorm.DB) error {
 		&Prediction{}, &ModelTraining{},
 		// AI analysis (G10.2)
 		&AnalysisReport{}, &IndustrySnapshot{},
+		// AI stock selection (G26) — industry snapshots are extended
+		// with deterministic factor values and degradation warnings.
 		// Agent chat (G10.9)
 		&AgentConversation{},
 		// Technical analysis (G11.4)
