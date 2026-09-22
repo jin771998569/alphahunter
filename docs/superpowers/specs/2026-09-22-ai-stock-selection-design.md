@@ -1,8 +1,8 @@
 # AI 选股 + 行业逻辑设计（G26）
 
-日期：2026-09-22  
-状态：DRAFT，待 owner review  
-适用范围：alphahunter `server/`（Go）+ `frontend/src/`（Vue）；选股规则阈值对齐 [`docs/strategies/a-share-midterm-trend-v1.yaml`](../../strategies/a-share-midterm-trend-v1.yaml)  
+日期：2026-09-22
+状态：DRAFT，待 owner review
+适用范围：alphahunter `server/`（Go）+ `frontend/src/`（Vue）；选股规则阈值对齐 [`docs/strategies/a-share-midterm-trend-v1.yaml`](../../strategies/a-share-midterm-trend-v1.yaml)
 警告：选股结果为研究辅助，不构成买卖建议。全体系 DRAFT，未回测、未实盘。
 
 ---
