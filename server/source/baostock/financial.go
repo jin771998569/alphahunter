@@ -13,6 +13,7 @@ import (
 	"alphahunter/source"
 )
 
+// FetchFinancialIndicator 获取并合并 BaoStock 的季度盈利、偿债和杜邦指标。
 func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) ([]model.FinancialIndicator, error) {
 	if tsCode == "" || period.IsZero() {
 		return nil, source.Wrap("FetchFinancialIndicator invalid request", source.ErrBadRequest)
@@ -53,6 +54,7 @@ func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, per
 	return mergeBaoIndicatorRows(tsCode, period, profit, balance, dupont)
 }
 
+// mergeBaoIndicatorRows 将多个季度查询结果合并成一条财务指标记录。
 func mergeBaoIndicatorRows(code string, period time.Time, profit, balance, dupont *sdk.QuarterlyDataResponse) ([]model.FinancialIndicator, error) {
 	merged := make(map[string]string)
 	for _, response := range []*sdk.QuarterlyDataResponse{profit, balance, dupont} {
@@ -90,6 +92,7 @@ func mergeBaoIndicatorRows(code string, period time.Time, profit, balance, dupon
 	return []model.FinancialIndicator{row}, nil
 }
 
+// mapBaoQuarterlyRow 按字段名读取季度响应，避免依赖 SDK 返回列顺序。
 func mapBaoQuarterlyRow(response *sdk.QuarterlyDataResponse, period time.Time) (map[string]string, error) {
 	if response == nil || len(response.Fields) == 0 || len(response.Data) == 0 {
 		return nil, source.Wrap("baostock quarterly response empty", source.ErrNoData)

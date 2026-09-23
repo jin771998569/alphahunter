@@ -15,9 +15,8 @@ import (
 	"alphahunter/source"
 )
 
-// financialEndpointBase follows the public Eastmoney endpoints used by the
-// official AkShare three-report adapter. It is a variable so offline tests
-// can point the adapter at an httptest server.
+// financialEndpointBase 对应官方 AkShare 三大报表适配器使用的东方财富公开接口。
+// 使用变量而不是常量，便于离线测试时指向 httptest 服务。
 var financialEndpointBase = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis"
 
 var companyTypePattern = regexp.MustCompile(`(?i)id=["']hidctype["'][^>]*value=["']([^"']+)["']`)
@@ -49,6 +48,7 @@ var cashflowAliases = map[string][]string{
 	"cff": {"NETCASH_FINANCE", "NET_CASH_FINANCE", "NETCASH_FINANCING", "CFF"},
 }
 
+// FetchFinancialBalance 获取指定股票和报告期的资产负债表。
 func (s *Source) FetchFinancialBalance(ctx context.Context, code string, period time.Time) ([]model.FinancialBalance, error) {
 	rows, err := s.fetchFinancialReportRows(ctx, code, period, "zcfzb")
 	if err != nil {
@@ -57,6 +57,7 @@ func (s *Source) FetchFinancialBalance(ctx context.Context, code string, period 
 	return parseAkBalanceRows(code, period, rows)
 }
 
+// FetchFinancialIncome 获取指定股票和报告期的利润表。
 func (s *Source) FetchFinancialIncome(ctx context.Context, code string, period time.Time) ([]model.FinancialIncome, error) {
 	rows, err := s.fetchFinancialReportRows(ctx, code, period, "lrb")
 	if err != nil {
@@ -65,6 +66,7 @@ func (s *Source) FetchFinancialIncome(ctx context.Context, code string, period t
 	return parseAkIncomeRows(code, period, rows)
 }
 
+// FetchFinancialCashflow 获取指定股票和报告期的现金流量表。
 func (s *Source) FetchFinancialCashflow(ctx context.Context, code string, period time.Time) ([]model.FinancialCashflow, error) {
 	rows, err := s.fetchFinancialReportRows(ctx, code, period, "xjllb")
 	if err != nil {
@@ -73,6 +75,7 @@ func (s *Source) FetchFinancialCashflow(ctx context.Context, code string, period
 	return parseAkCashflowRows(code, period, rows)
 }
 
+// fetchFinancialReportRows 先获取报告日期，再请求目标报告的详细字段。
 func (s *Source) fetchFinancialReportRows(ctx context.Context, code string, period time.Time, report string) ([]map[string]any, error) {
 	if code == "" || period.IsZero() {
 		return nil, source.Wrap("financial report invalid request", source.ErrBadRequest)
@@ -106,6 +109,7 @@ func (s *Source) fetchFinancialReportRows(ctx context.Context, code string, peri
 	return s.getFinancialRows(ctx, detailPath)
 }
 
+// fetchCompanyType 从东方财富页面提取公司类型，供后续报表接口使用。
 func (s *Source) fetchCompanyType(ctx context.Context, symbol string) (string, error) {
 	path := financialEndpointBase + "/Index?" + financialQuery(map[string]string{
 		"type": "web",
@@ -125,6 +129,7 @@ func (s *Source) fetchCompanyType(ctx context.Context, symbol string) (string, e
 	return strings.TrimSpace(string(match[1])), nil
 }
 
+// getFinancialRows 解码东方财富返回的 data 数组，并统一处理空响应。
 func (s *Source) getFinancialRows(ctx context.Context, endpoint string) ([]map[string]any, error) {
 	body, err := s.client.GetURL(ctx, endpoint)
 	if err != nil {
@@ -168,6 +173,7 @@ func financialQuery(values map[string]string) string {
 	return query.Encode()
 }
 
+// parseAkBalanceRows 将资产负债表原始字段映射为项目模型。
 func parseAkBalanceRows(code string, period time.Time, rows []map[string]any) ([]model.FinancialBalance, error) {
 	row, err := selectAkReportRow(code, period, rows)
 	if err != nil {
@@ -184,6 +190,7 @@ func parseAkBalanceRows(code string, period time.Time, rows []map[string]any) ([
 	}}, nil
 }
 
+// parseAkIncomeRows 将利润表原始字段映射为项目模型。
 func parseAkIncomeRows(code string, period time.Time, rows []map[string]any) ([]model.FinancialIncome, error) {
 	row, err := selectAkReportRow(code, period, rows)
 	if err != nil {
@@ -204,6 +211,7 @@ func parseAkIncomeRows(code string, period time.Time, rows []map[string]any) ([]
 	}}, nil
 }
 
+// parseAkCashflowRows 将现金流量表原始字段映射为项目模型。
 func parseAkCashflowRows(code string, period time.Time, rows []map[string]any) ([]model.FinancialCashflow, error) {
 	row, err := selectAkReportRow(code, period, rows)
 	if err != nil {
@@ -218,6 +226,7 @@ func parseAkCashflowRows(code string, period time.Time, rows []map[string]any) (
 	}}, nil
 }
 
+// selectAkReportRow 选择股票代码和报告日期都精确匹配且字段最完整的记录。
 func selectAkReportRow(code string, period time.Time, rows []map[string]any) (map[string]any, error) {
 	if code == "" || period.IsZero() {
 		return nil, source.Wrap("financial report missing key", source.ErrInvalidResponse)

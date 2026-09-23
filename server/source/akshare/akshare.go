@@ -10,34 +10,32 @@ import (
 	"alphahunter/source"
 )
 
-// Source implements the alphahunter/source.Source interface by calling
-// eastmoney / sina / cls HTTP endpoints directly (the same ones the
-// Python akshare SDK wraps).
+// Source 通过直接调用东方财富 / 新浪 / 财联社 HTTP 接口实现
+// alphahunter/source.Source 接口，对应 Python akshare SDK 封装的公开接口。
 //
-// Coverage in G4.1:
-//   - FetchStockList    (stock.go)      — full A-share catalog
-//   - FetchKlineDaily   (kline.go)      — EOD bars, fwd-adjusted
-//   - FetchKline30M     (kline.go)      — 30-min intraday bars
-//   - FetchQuoteRealtime(quote.go)      — batch live snapshots
-//   - FetchIndexList    (index.go)      — SH+SZ index catalog
-//   - FetchIndustryList (industry.go)   — 申万一级 industries
+// G4.1 已覆盖：
+//   - FetchStockList    (stock.go)      — A 股股票目录
+//   - FetchKlineDaily   (kline.go)      — 前复权日线行情
+//   - FetchKline30M     (kline.go)      — 30 分钟分时行情
+//   - FetchQuoteRealtime(quote.go)      — 批量实时快照
+//   - FetchIndexList    (index.go)      — 沪深指数目录
+//   - FetchIndustryList (industry.go)   — 申万一级行业
 //
-// Coverage in G17.1:
-//   - FetchTopList      (stock_lhb.go)   — 龙虎榜 daily snapshot
-//   - FetchZtPool       (stock_zt_pool.go) — 涨停板 daily snapshot
+// G17.1 已覆盖：
+//   - FetchTopList      (stock_lhb.go)   — 龙虎榜日快照
+//   - FetchZtPool       (stock_zt_pool.go) — 涨停板日快照
 //
-// FetchFinancialBalance, FetchFinancialCashflow and FetchFinancialIncome
-// are implemented in financial.go. The indicator method remains a
-// capability gap so the Manager can route it to BaoStock.
+// FetchFinancialBalance、FetchFinancialCashflow 和 FetchFinancialIncome
+// 在 financial.go 中实现；财务指标方法仍由 Manager 路由到 BaoStock。
 type Source struct {
 	client *Client
 	log    *zap.Logger
 }
 
-// Compile-time check that Source implements source.Source.
+// 编译期检查 Source 是否完整实现 source.Source 接口。
 var _ source.Source = (*Source)(nil)
 
-// New builds an akshare source. log may be nil (noop).
+// New 创建 AkShare 数据源，log 可以为 nil（此时使用空日志器）。
 func New(cfg ClientConfig, log *zap.Logger) *Source {
 	return &Source{
 		client: NewClient(cfg, log),
@@ -45,46 +43,43 @@ func New(cfg ClientConfig, log *zap.Logger) *Source {
 	}
 }
 
-// Name returns "akshare" for the Source interface.
+// Name 返回 Source 接口要求的数据源名称。
 func (s *Source) Name() string { return "akshare" }
 
-// HealthCheck does a cheap ping (small page size stock list).
+// HealthCheck 使用小页股票列表请求执行低成本连通性检查。
 func (s *Source) HealthCheck(ctx context.Context) error {
 	_, err := s.client.Get(ctx, stockListPath(1, 1))
 	return err
 }
 
-// ---- market Fetch* (implemented in per-domain files) ----
+// ---- 行情 Fetch*（按领域拆分在各文件中实现）----
 
-// FetchStockList     is implemented in stock.go
-// FetchKlineDaily    is implemented in kline.go
-// FetchKline30M      is implemented in kline.go
-// FetchQuoteRealtime is implemented in quote.go
-// FetchIndexList     is implemented in index.go
-// FetchIndustryList  is implemented in industry.go
+// FetchStockList     在 stock.go 中实现。
+// FetchKlineDaily    在 kline.go 中实现。
+// FetchKline30M      在 kline.go 中实现。
+// FetchQuoteRealtime 在 quote.go 中实现。
+// FetchIndexList     在 index.go 中实现。
+// FetchIndustryList  在 industry.go 中实现。
 
-// ---- financial Fetch* (Phase G5+; not yet implemented) ----
+// ---- 财务 Fetch* ----
 //
-// akshare's free HTTP endpoints don't reliably cover all four
-// financial statements; callers should use the free-source fallback
-// chain and treat ErrNotImplemented as an optional capability gap.
+// 三大报表使用免费公开接口；财务指标暂由 BaoStock 提供，
+// 上层调用应通过 source.Manager 使用免费数据源回退链。
 
-// FetchFinancialIndicator is not yet implemented in the Go akshare client.
+// FetchFinancialIndicator 当前未由 Go AkShare 客户端实现。
 func (s *Source) FetchFinancialIndicator(ctx context.Context, tsCode string, period time.Time) (out []model.FinancialIndicator, err error) {
 	return nil, source.Wrap("FetchFinancialIndicator", source.ErrNotImplemented)
 }
 
 // ---- G17.1: 短线快讯 ----
 
-// FetchTopList is implemented in stock_lhb.go (G17.1).
-// FetchZtPool is implemented in stock_zt_pool.go (G17.2a).
-// The method declarations live in those files to keep the
-// endpoint + parser co-located; the compile-time
-// `var _ source.Source = (*Source)(nil)` check at the top of
-// this file enforces that all interface methods are present.
+// FetchTopList 在 stock_lhb.go（G17.1）中实现。
+// FetchZtPool 在 stock_zt_pool.go（G17.2a）中实现。
+// 方法声明与接口解析逻辑放在同一领域文件中，文件顶部的
+// `var _ source.Source = (*Source)(nil)` 会在编译期检查接口是否完整。
 
-// ---- G18.1: 盘口 (market depth) ----
+// ---- G18.1：盘口 ----
 
-// FetchDepth is implemented in depth.go (G18.1).
-// FetchLargeOrder is implemented in large_order.go (G18.1).
-// Same co-location pattern as the G17.1 files above.
+// FetchDepth 在 depth.go（G18.1）中实现。
+// FetchLargeOrder 在 large_order.go（G18.1）中实现。
+// 与上面的 G17.1 一样，接口方法和对应解析逻辑按领域就近放置。

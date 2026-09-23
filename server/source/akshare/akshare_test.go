@@ -19,11 +19,11 @@ import (
 	"alphahunter/source"
 )
 
-// fakeEastmoney mocks the eastmoney push2.clist endpoint with canned JSON.
+// fakeEastmoney 使用固定 JSON 模拟东方财富 push2.clist 接口。
 func fakeEastmoney(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Light request assertions so we catch URL builder regressions.
+		// 做少量请求断言，避免 URL 构造逻辑回归。
 		if !strings.HasPrefix(r.URL.Path, "/api/qt/clist/get") {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
@@ -38,9 +38,8 @@ func fakeEastmoney(t *testing.T, status int, body string) *httptest.Server {
 	}))
 }
 
-// pointClientAtTestServer replaces the client's base URLs with the
-// httptest server, returning a function that restores the original bases
-// after the test. We use a closure pattern to keep tests parallel-safe.
+// pointClientAtTestServer 将客户端的基础 URL 替换为 httptest 服务，
+// 并返回测试结束后恢复原始 URL 的函数。通过闭包避免测试之间互相影响。
 func pointClientAtTestServer(t *testing.T, s *Source, base string) func() {
 	t.Helper()
 	original := s.client.bases
@@ -53,7 +52,7 @@ func pointClientAtTestServer(t *testing.T, s *Source, base string) func() {
 	}
 }
 
-// ---- Client tests ----
+// ---- Client 测试 ----
 
 func TestClient_Get_Success(t *testing.T) {
 	srv := fakeEastmoney(t, 200, `{"rc":0,"rt":6}`)
@@ -146,7 +145,7 @@ func TestClient_Get_EmptyBody(t *testing.T) {
 }
 
 func TestClient_Get_HostRotation(t *testing.T) {
-	// First base returns 500, second succeeds.
+	// 第一个基础地址返回 500，第二个地址成功。
 	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(500)
 	}))
@@ -178,7 +177,7 @@ func TestClient_Get_AllHostsFail(t *testing.T) {
 	}
 }
 
-// ---- Source tests ----
+// ---- Source 测试 ----
 
 func TestSource_FetchStockList_Success(t *testing.T) {
 	body := `{
@@ -355,7 +354,7 @@ func TestMapStockRow_BJPrefixWhenMarketCodeIsZero(t *testing.T) {
 }
 
 func TestSource_FetchStockList_MissingName(t *testing.T) {
-	// Row missing f14 should be skipped silently.
+	// 缺少 f14 的行应静默跳过。
 	body := `{"rc":0,"rt":6,"data":{"total":2,"diff":[
 		{"f12": "000001", "f13": 0, "f14": "OK", "f3": 1.0},
 		{"f12": "000002", "f13": 0, "f3": 2.0}
@@ -439,9 +438,8 @@ func TestSource_StubsReturnErrNotImplemented(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 
-	// Three financial statement methods are backed by the free
-	// Eastmoney/AkShare adapter now. The valuation/ratio indicator
-	// method remains a capability gap and is routed to BaoStock.
+	// 三个财务报表方法已经接入免费东方财富/AkShare 适配器。
+	// 估值/比例指标方法仍由 Manager 路由到 BaoStock。
 	cases := []struct {
 		name string
 		call func() error
@@ -457,8 +455,7 @@ func TestSource_StubsReturnErrNotImplemented(t *testing.T) {
 			if !errors.Is(err, source.ErrNotImplemented) {
 				t.Fatalf("%s should wrap ErrNotImplemented, got %v", c.name, err)
 			}
-			// ErrNotImplemented is transient so Manager can route the
-			// indicator request to BaoStock.
+			// ErrNotImplemented 属于临时能力缺口，Manager 会将指标请求路由到 BaoStock。
 			if !source.IsTransient(err) {
 				t.Fatalf("%s should be TRANSIENT (so Manager falls back), got %v", c.name, err)
 			}
