@@ -82,6 +82,28 @@ facts:
   stale_after_intraday: 15m
   stale_after_daily: 36h
 
+# AI 选股（G26）。先完成行业快照、筛选和纸面评估，再逐项开启调度。
+ai_selection:
+  enabled: false
+  top_industries: 10
+  candidates_max: 50
+  industry:
+    momentum: 0.35
+    theme_heat: 0.20
+    capital: 0.15
+    sentiment: 0.10
+    prosperity: 0.20
+    crowding: 0.15
+    min_coverage: 0.90
+  filter:
+    min_listing_days: 60
+    min_amount_20d: 5000000
+    min_turnover_rate: 0.1
+    max_turnover_rate: 30
+  evaluation:
+    benchmark_code: "000300.SH"
+    min_samples: 30
+
 # 财务披露期增量同步：每次只处理有限股票并对上游请求做保守限速。
 financial_sync:
   max_stocks_per_run: 300
@@ -198,6 +220,13 @@ scheduler:
     - name: "zt_pool_sync"
       spec: "0 0 17 * * 1-5"
       enabled: true
+    # ---- AI 选股行业快照（G26）----
+    - name: "industry_snapshot_sync"
+      spec: "0 30 17 * * 1-5"
+      enabled: false
+    - name: "screen_run_sync"
+      spec: "0 45 17 * * 1-5"
+      enabled: false
     # ---- 盘口 + 大单（G18.3）----
     # Two-tier polling: hot tier at 10s tick (watchlist +
     # config hot codes; computes cancel signals), cold tier
@@ -264,8 +293,11 @@ scheduler:
     # at ~5s/call × 50 hot codes ≈ 250s worst case fits the
     # 10-minute job timeout.
     - name: "ai_pick_sync"
-      spec: "0 30 17 * * 1-5"
+      spec: "0 0 18 * * 1-5"
       enabled: false  # 默认关 — LLM provider 配好 + watchlist 非空才打开
+    - name: "pick_evaluation_sync"
+      spec: "0 30 18 * * 1-5"
+      enabled: false
     # ---- News / 公告流 daily batch (G21.2) ----
     # Post-close news + 公告流 persistence. Runs at 18:00
     # weekdays — AFTER the G10.3 daily_analysis (18:00)

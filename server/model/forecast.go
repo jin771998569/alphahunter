@@ -16,21 +16,21 @@ import (
 // (-1 down, 0 flat, +1 up). `is_actual_filled` flips to 1 once the
 // backtest has compared prediction against the realized return.
 type Prediction struct {
-	ID             int       `gorm:"column:id;primaryKey;autoIncrement"                                                       json:"id"`
-	TSCode         string    `gorm:"column:ts_code;size:16;not null;index:idx_pred_code_predict,priority:1"                  json:"ts_code"`
-	ModelName      string    `gorm:"column:model_name;size:64;not null;index:idx_pred_model_date,priority:1"                 json:"model_name"`
-	PredictDate    time.Time `gorm:"column:predict_date;type:date;not null;index:idx_pred_code_predict,priority:2;index:idx_pred_model_date,priority:2" json:"predict_date"`
-	TargetDate     time.Time `gorm:"column:target_date;type:date;not null"                                                   json:"target_date"`
-	Horizon        int16     `gorm:"column:horizon;not null"                                                                 json:"horizon"`
-	Direction      int16     `gorm:"column:direction;not null"                                                               json:"direction"`
-	ProbUp         *float32  `gorm:"column:prob_up"                                                                          json:"prob_up,omitempty"`
-	ProbDown       *float32  `gorm:"column:prob_down"                                                                        json:"prob_down,omitempty"`
-	PredictedReturn *float32 `gorm:"column:predicted_return"                                                                 json:"predicted_return,omitempty"`
-	Confidence     *float32  `gorm:"column:confidence"                                                                       json:"confidence,omitempty"`
-	Features       []byte    `gorm:"column:features;type:json;serializer:json"                                               json:"features,omitempty"`
-	IsActualFilled int       `gorm:"column:is_actual_filled;not null;default:0"                                              json:"is_actual_filled"`
-	ActualReturn   *float32  `gorm:"column:actual_return"                                                                    json:"actual_return,omitempty"`
-	CreatedAt      time.Time `gorm:"column:created_at;autoCreateTime"                                                        json:"created_at"`
+	ID              int       `gorm:"column:id;primaryKey;autoIncrement"                                                       json:"id"`
+	TSCode          string    `gorm:"column:ts_code;size:16;not null;index:idx_pred_code_predict,priority:1"                  json:"ts_code"`
+	ModelName       string    `gorm:"column:model_name;size:64;not null;index:idx_pred_model_date,priority:1"                 json:"model_name"`
+	PredictDate     time.Time `gorm:"column:predict_date;type:date;not null;index:idx_pred_code_predict,priority:2;index:idx_pred_model_date,priority:2" json:"predict_date"`
+	TargetDate      time.Time `gorm:"column:target_date;type:date;not null"                                                   json:"target_date"`
+	Horizon         int16     `gorm:"column:horizon;not null"                                                                 json:"horizon"`
+	Direction       int16     `gorm:"column:direction;not null"                                                               json:"direction"`
+	ProbUp          *float32  `gorm:"column:prob_up"                                                                          json:"prob_up,omitempty"`
+	ProbDown        *float32  `gorm:"column:prob_down"                                                                        json:"prob_down,omitempty"`
+	PredictedReturn *float32  `gorm:"column:predicted_return"                                                                 json:"predicted_return,omitempty"`
+	Confidence      *float32  `gorm:"column:confidence"                                                                       json:"confidence,omitempty"`
+	Features        []byte    `gorm:"column:features;type:json;serializer:json"                                               json:"features,omitempty"`
+	IsActualFilled  int       `gorm:"column:is_actual_filled;not null;default:0"                                              json:"is_actual_filled"`
+	ActualReturn    *float32  `gorm:"column:actual_return"                                                                    json:"actual_return,omitempty"`
+	CreatedAt       time.Time `gorm:"column:created_at;autoCreateTime"                                                        json:"created_at"`
 }
 
 func (Prediction) TableName() string { return "prediction" }
@@ -56,7 +56,8 @@ type ModelTraining struct {
 
 func (ModelTraining) TableName() string { return "model_training" }
 
-// IndustrySnapshot mirrors `industry_snapshot` (10 columns).
+// IndustrySnapshot mirrors `industry_snapshot` and stores the daily,
+// auditable industry-strength input used by the screening funnel.
 //
 // Periodic snapshot of sector-level aggregates: valuation (pe_avg /
 // pb_avg), momentum (change_pct_{1,5,20}d), capital flow (net_inflow)
@@ -73,6 +74,13 @@ type IndustrySnapshot struct {
 	ChangePct20D  *float32  `gorm:"column:change_pct_20d"                                                                json:"change_pct_20d,omitempty"`
 	NetInflow     *float32  `gorm:"column:net_inflow"                                                                    json:"net_inflow,omitempty"`
 	TopStocks     []byte    `gorm:"column:top_stocks;type:json;serializer:json"                                          json:"top_stocks,omitempty"`
+	ThemeHeat     *float32  `gorm:"column:theme_heat"                                                                    json:"theme_heat,omitempty"`
+	Sentiment     *float32  `gorm:"column:sentiment"                                                                    json:"sentiment,omitempty"`
+	Prosperity    *float32  `gorm:"column:prosperity"                                                                   json:"prosperity,omitempty"`
+	Crowding      *float32  `gorm:"column:crowding"                                                                     json:"crowding,omitempty"`
+	StrengthScore float32   `gorm:"column:strength_score;not null;default:0"                                             json:"strength_score"`
+	Warnings      []byte    `gorm:"column:warnings;type:json;serializer:json"                                           json:"warnings,omitempty"`
+	Extra         []byte    `gorm:"column:extra;type:json;serializer:json"                                              json:"extra,omitempty"`
 }
 
 func (IndustrySnapshot) TableName() string { return "industry_snapshot" }

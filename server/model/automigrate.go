@@ -33,6 +33,8 @@ func MigrateAll(db *gorm.DB) error {
 		&Prediction{}, &ModelTraining{},
 		// AI analysis (G10.2)
 		&AnalysisReport{}, &IndustrySnapshot{},
+		// AI stock selection (G26) — industry snapshots are extended
+		// with deterministic factor values and degradation warnings.
 		// Agent chat (G10.9)
 		&AgentConversation{},
 		// Technical analysis (G11.4)
@@ -49,6 +51,9 @@ func MigrateAll(db *gorm.DB) error {
 		// AI stock picks (G19.0) — LLM-generated buy/sell/hold
 		// signals with confidence + reason + raw response.
 		&AIPick{},
+		// AI stock selection (G26)
+		&ScreenRun{}, &ScreenResult{},
+		&PickEvaluation{},
 		// News / 公告流 (G21.0) — persisted news + announcements
 		// for each stock, with sentiment + category + source. The
 		// natural key is (ts_code, source, title) — re-fetches of

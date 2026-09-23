@@ -149,6 +149,40 @@ type Facts struct {
 	StaleAfterDaily    time.Duration `mapstructure:"stale_after_daily"`
 }
 
+// AISelection controls the deterministic industry-first screening funnel.
+// Jobs remain disabled by default until the paper-trade data quality is
+// reviewed.
+type AISelectionIndustry struct {
+	Momentum    float64 `mapstructure:"momentum"`
+	ThemeHeat   float64 `mapstructure:"theme_heat"`
+	Capital     float64 `mapstructure:"capital"`
+	Sentiment   float64 `mapstructure:"sentiment"`
+	Prosperity  float64 `mapstructure:"prosperity"`
+	Crowding    float64 `mapstructure:"crowding"`
+	MinCoverage float64 `mapstructure:"min_coverage"`
+}
+
+type AISelectionFilter struct {
+	MinListingDays  int     `mapstructure:"min_listing_days"`
+	MinAmount20D    float64 `mapstructure:"min_amount_20d"`
+	MinTurnoverRate float64 `mapstructure:"min_turnover_rate"`
+	MaxTurnoverRate float64 `mapstructure:"max_turnover_rate"`
+}
+
+type AISelectionEvaluation struct {
+	BenchmarkCode string `mapstructure:"benchmark_code"`
+	MinSamples    int    `mapstructure:"min_samples"`
+}
+
+type AISelection struct {
+	Enabled       bool                  `mapstructure:"enabled"`
+	TopIndustries int                   `mapstructure:"top_industries"`
+	CandidatesMax int                   `mapstructure:"candidates_max"`
+	Industry      AISelectionIndustry   `mapstructure:"industry"`
+	Filter        AISelectionFilter     `mapstructure:"filter"`
+	Evaluation    AISelectionEvaluation `mapstructure:"evaluation"`
+}
+
 // DailyAnalysis block (Phase G10.3). Stocks is a comma-separated
 // watchlist used by jobs/daily_analysis.go.
 type DailyAnalysis struct {
@@ -467,6 +501,7 @@ type Config struct {
 	News            News            `mapstructure:"news"`
 	Knowledge       Knowledge       `mapstructure:"knowledge"`
 	Facts           Facts           `mapstructure:"facts"`
+	AISelection     AISelection     `mapstructure:"ai_selection"`
 	Notify          Notify          `mapstructure:"notify"`
 	DailyAnalysis   DailyAnalysis   `mapstructure:"daily_analysis"`
 	WS              WS              `mapstructure:"ws"`

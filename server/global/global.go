@@ -212,6 +212,15 @@ var (
 	// nil when either is unavailable (handler 503 in that case).
 	AH_AI_PICK_SVC *service.AIPickService
 
+	// AH_SCREEN_SVC is the deterministic industry-first AI screening service.
+	AH_SCREEN_SVC *service.ScreenService
+
+	// AH_INDUSTRY_STRENGTH_SVC persists deterministic industry snapshots.
+	AH_INDUSTRY_STRENGTH_SVC *service.IndustryStrengthService
+
+	// AH_PICK_EVAL_SVC backfills paper-pick T+N outcomes.
+	AH_PICK_EVAL_SVC *service.PickEvaluationService
+
 	// AH_NEWS_SVC is the news / 公告流 persistence layer
 	// (Phase G21.0). Depends on db only. nil when db is
 	// unavailable; handler 503s in that case.

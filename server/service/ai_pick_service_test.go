@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +77,34 @@ func TestAIPickService_GeneratePick_Success(t *testing.T) {
 	}
 	if row.ProviderName != "mock" {
 		t.Errorf("provider = %q, want mock", row.ProviderName)
+	}
+}
+
+func TestBuildPickPrompt_ContextIncludesBoundedEvidence(t *testing.T) {
+	in := PickInput{
+		TSCode: "000001.SZ",
+		AsOf:   time.Date(2026, 7, 22, 0, 0, 0, 0, time.UTC),
+		Context: &PickContext{
+			Industry:     IndustryReview{Stage: "加速", Score: 82, Drivers: []string{"资金流入", "盈利改善"}, Risks: []string{"拥挤度上升"}},
+			FactorScores: map[string]float64{"trend": 78, "capital": 65},
+			Evidence:     []PickEvidence{{Kind: "news", Text: "行业订单增长", AsOf: "2026-07-21"}, {Kind: "kline", Text: "20日相对强度领先", AsOf: "2026-07-22"}},
+		},
+	}
+	prompt := buildPickPrompt(in)
+	for _, want := range []string{"加速", "82", "资金流入", "拥挤度上升", "trend", "行业订单增长", "2026-07-22"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "未提供的财务事实") {
+		t.Fatal("prompt invented evidence")
+	}
+}
+
+func TestBuildPickPrompt_EmptyContextKeepsCompatibility(t *testing.T) {
+	prompt := buildPickPrompt(PickInput{TSCode: "600519.SH", AsOf: time.Date(2026, 7, 22, 0, 0, 0, 0, time.UTC)})
+	if prompt != "Stock code: 600519.SH\nTrade date: 2026-07-22" {
+		t.Fatalf("prompt=%q, want legacy two-line prompt", prompt)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,9 +40,9 @@ import (
 // share the LLM manager but have different storage schemas,
 // different read paths, and different consumer UIs.
 type AIPickService struct {
-	db   *gorm.DB
-	llm  *llm.Manager
-	log  *zap.Logger
+	db  *gorm.DB
+	llm *llm.Manager
+	log *zap.Logger
 }
 
 // NewAIPickService wires the service. llm and log may not be nil
@@ -60,8 +61,29 @@ func NewAIPickService(db *gorm.DB, mgr *llm.Manager, log *zap.Logger) *AIPickSer
 // In a future phase this will be enriched with chip / kline
 // summaries; for G19.0 it's just code + date.
 type PickInput struct {
-	TSCode string
-	AsOf   time.Time
+	TSCode  string
+	AsOf    time.Time
+	Context *PickContext
+}
+
+type IndustryReview struct {
+	Stage     string
+	Score     float64
+	Drivers   []string
+	Risks     []string
+	Narrative string
+}
+
+type PickEvidence struct {
+	Kind string
+	Text string
+	AsOf string
+}
+
+type PickContext struct {
+	Industry     IndustryReview
+	FactorScores map[string]float64
+	Evidence     []PickEvidence
 }
 
 // llmPickResponse is the structured JSON we ask the model to
@@ -250,21 +272,89 @@ func (s *AIPickService) GetByDate(ctx context.Context, asOf time.Time) ([]model.
 	return rows, nil
 }
 
-// pickSystemPrompt is the system role message for every
-// GeneratePick call. Concise on purpose — a longer system
-// prompt burns tokens without changing the output structure
-// for our use case. Future G19.x can add "be conservative"
-// or "consider the chip distribution" hints here.
-const pickSystemPrompt = `You are a Chinese A-share stock analyst. Given a stock code and a trade date, decide whether to buy, sell, or hold the stock. Output a JSON object with three fields: action (one of "buy", "sell", "hold"), confidence (a number between 0 and 1), and reason (a concise one-sentence explanation in Chinese). Output JSON only, no markdown, no commentary.`
+// pickSystemPrompt requires evidence-only reasoning so the model cannot
+// silently manufacture financial or market facts absent from PickContext.
+const pickSystemPrompt = `You are a Chinese A-share stock analyst. Given a stock code, trade date, and structured evidence, decide whether to buy, sell, or hold. Use only supplied evidence; if evidence is missing, say so conservatively. Output a JSON object with three fields: action (one of "buy", "sell", "hold"), confidence (a number between 0 and 1), and reason (Chinese text at most 120 characters). Output JSON only, no markdown, no commentary.`
 
-// buildPickPrompt constructs the user message. G19.0 sends
-// only the code + date; future phases append chip / kline /
-// financial context blocks.
+// buildPickPrompt constructs a deterministic, bounded user message. Evidence
+// is sorted by its as-of date and factor keys are sorted for reproducibility.
 func buildPickPrompt(in PickInput) string {
-	return fmt.Sprintf("Stock code: %s\nTrade date: %s",
+	base := fmt.Sprintf("Stock code: %s\nTrade date: %s",
 		in.TSCode,
 		in.AsOf.Format("2006-01-02"),
 	)
+	if in.Context == nil {
+		return base
+	}
+	var builder strings.Builder
+	builder.WriteString(base)
+	builder.WriteString("\nIndustry review: ")
+	builder.WriteString(fmt.Sprintf("stage=%s score=%.2f", trimPromptText(in.Context.Industry.Stage, 80), in.Context.Industry.Score))
+	if len(in.Context.Industry.Drivers) > 0 {
+		builder.WriteString(" drivers=")
+		builder.WriteString(strings.Join(limitPromptTexts(in.Context.Industry.Drivers, 4), "; "))
+	}
+	if len(in.Context.Industry.Risks) > 0 {
+		builder.WriteString(" risks=")
+		builder.WriteString(strings.Join(limitPromptTexts(in.Context.Industry.Risks, 4), "; "))
+	}
+	if narrative := trimPromptText(in.Context.Industry.Narrative, 240); narrative != "" {
+		builder.WriteString(" narrative=")
+		builder.WriteString(narrative)
+	}
+
+	keys := make([]string, 0, len(in.Context.FactorScores))
+	for key := range in.Context.FactorScores {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if len(keys) > 12 {
+		keys = keys[:12]
+	}
+	if len(keys) > 0 {
+		builder.WriteString("\nFactor scores: ")
+		for i, key := range keys {
+			if i > 0 {
+				builder.WriteString(", ")
+			}
+			builder.WriteString(fmt.Sprintf("%s=%.2f", trimPromptText(key, 60), in.Context.FactorScores[key]))
+		}
+	}
+
+	evidence := append([]PickEvidence(nil), in.Context.Evidence...)
+	sort.SliceStable(evidence, func(i, j int) bool { return evidence[i].AsOf < evidence[j].AsOf })
+	if len(evidence) > 8 {
+		evidence = evidence[:8]
+	}
+	if len(evidence) > 0 {
+		builder.WriteString("\nEvidence:")
+		for _, item := range evidence {
+			builder.WriteString(fmt.Sprintf("\n- [%s] %s: %s", trimPromptText(item.AsOf, 32), trimPromptText(item.Kind, 40), trimPromptText(item.Text, 300)))
+		}
+	}
+	return builder.String()
+}
+
+func trimPromptText(value string, maxRunes int) string {
+	value = strings.TrimSpace(value)
+	runes := []rune(value)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return value
+}
+
+func limitPromptTexts(values []string, max int) []string {
+	if len(values) > max {
+		values = values[:max]
+	}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if value = trimPromptText(value, 120); value != "" {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 // codeFenceRE strips a leading ```json ... ``` wrapper if the

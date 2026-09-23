@@ -111,6 +111,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '涨停板' },
   },
   {
+    path: '/screener',
+    name: 'screener',
+    component: () => import('@/views/ScreenerView.vue'),
+    meta: { title: 'AI 筛选' },
+  },
+  {
     // Phase G19.2: AI 选股 dashboard. date query param sets
     // the snapshot; default = today. Per-card "再生成"
     // button POSTs /v1/ai-pick/generate for the ts_code.

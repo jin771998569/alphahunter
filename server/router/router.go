@@ -246,6 +246,13 @@ func InitRouter() *gin.Engine {
 			// per-user endpoints here.
 			authed := apiV1.Group("", middleware.Auth(global.AH_AUTH_SVC))
 			authed.GET("/auth/me", authH.GetMe)
+			// AI screening workbench (G26). The research output is
+			// user-facing and therefore follows the same auth boundary
+			// as the frontend route.
+			authed.GET("/screen/runs", v1.GetScreenRunsHandler)
+			authed.GET("/screen/runs/:id", v1.GetScreenRunHandler)
+			authed.GET("/screen/industries", v1.GetScreenIndustriesHandler)
+			authed.GET("/screen/results", v1.GetScreenResultsHandler)
 			if global.AH_KNOWLEDGE_SVC != nil {
 				knowledgeH := v1.NewKnowledgeHandler(global.AH_KNOWLEDGE_SVC, global.AH_CONFIG.Knowledge.MaxUploadBytes)
 				authed.POST("/knowledge/documents", knowledgeH.PostDocument)

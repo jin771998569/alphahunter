@@ -28,6 +28,8 @@ func aiPickSyncTestDB(t *testing.T) *gorm.DB {
 		&model.Stock{},
 		&model.Watchlist{},
 		&model.AIPick{},
+		&model.ScreenRun{},
+		&model.ScreenResult{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -153,5 +155,37 @@ func TestAIPickSync_TimeBound(t *testing.T) {
 	}
 	if elapsed > 5*time.Second {
 		t.Errorf("AIPickSync took %s, want < 5s (mock is fast)", elapsed)
+	}
+}
+
+func TestAIPickSync_UsesCompletedScreenRunAndLinksResults(t *testing.T) {
+	db := aiPickSyncTestDB(t)
+	mgr := newAIPickTestManager(t, `{"action":"buy","confidence":0.8,"reason":"行业与趋势共振"}`)
+	svc := service.NewAIPickService(db, mgr, zap.NewNop())
+	date := time.Now().UTC().Truncate(24 * time.Hour)
+	run := model.ScreenRun{RunDate: date, Profile: "swing", Status: "done", FilterPassedCount: 2}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatalf("seed screen run: %v", err)
+	}
+	if err := db.Create([]model.ScreenResult{
+		{RunID: run.ID, RunDate: date, TSCode: "000001.SZ", IndustryCode: "BK0001", FactorScores: []byte(`{"trend":80}`), CompositeScore: 80, RankInRun: 1, EnteredAI: 1},
+		{RunID: run.ID, RunDate: date, TSCode: "600000.SH", IndustryCode: "BK0001", FactorScores: []byte(`{"trend":70}`), CompositeScore: 70, RankInRun: 2, EnteredAI: 1},
+	}).Error; err != nil {
+		t.Fatalf("seed screen results: %v", err)
+	}
+
+	n, err := AIPickSync(svc, db, zap.NewNop())()
+	if err != nil {
+		t.Fatalf("AIPickSync: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("records_affected=%d, want 2", n)
+	}
+	var linked int64
+	if err := db.Model(&model.ScreenResult{}).Where("ai_pick_id IS NOT NULL").Count(&linked).Error; err != nil {
+		t.Fatalf("count linked results: %v", err)
+	}
+	if linked != 2 {
+		t.Fatalf("linked screen results=%d, want 2", linked)
 	}
 }

@@ -136,3 +136,22 @@ func TestExtraSignalRoutesBehindAuth(t *testing.T) {
 		assertBehindAuth(t, r, tc.path, tc.marker)
 	}
 }
+
+func TestScreenerRoutesBehindAuth(t *testing.T) {
+	oldScreen := global.AH_SCREEN_SVC
+	t.Cleanup(func() {
+		global.AH_SCREEN_SVC = oldScreen
+	})
+	db := setupAuthedRouterEnv(t)
+	global.AH_SCREEN_SVC = service.NewScreenService(db, service.DefaultSelectionFilterConfig(), service.DefaultStockFactorWeights(), 50, 10, zap.NewNop())
+	r := router.InitRouter()
+
+	for _, path := range []string{
+		"/api/v1/screen/runs?date=2026-09-22",
+		"/api/v1/screen/runs/1",
+		"/api/v1/screen/industries?date=2026-09-22",
+		"/api/v1/screen/results?run_id=1",
+	} {
+		assertBehindAuth(t, r, path, "screen service not initialized")
+	}
+}

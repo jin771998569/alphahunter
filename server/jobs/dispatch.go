@@ -64,6 +64,9 @@ var knownJobNames = map[string]struct{}{
 	"pertick_poll":           {},
 	"pankou_housekeep":       {},
 	"ai_pick_sync":           {},
+	"industry_snapshot_sync": {},
+	"screen_run_sync":        {},
+	"pick_evaluation_sync":   {},
 	"news_sync":              {},
 	"auto_trade_sync":        {},
 	"extra_signals_sync":     {},
@@ -303,6 +306,30 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		}
 		return RunWithLogging(deps.DB, name,
 			AIPickSync(global.AH_AI_PICK_SVC, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "industry_snapshot_sync":
+		if global.AH_INDUSTRY_STRENGTH_SVC == nil {
+			global.AH_LOG.Warn("industry_snapshot_sync: service nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			IndustrySnapshotSync(global.AH_INDUSTRY_STRENGTH_SVC, deps.DB, global.AH_LOG), lock, lockTTL), true
+
+	case "screen_run_sync":
+		if global.AH_SCREEN_SVC == nil {
+			global.AH_LOG.Warn("screen_run_sync: service nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			ScreenRunSync(global.AH_SCREEN_SVC, global.AH_LOG), lock, lockTTL), true
+
+	case "pick_evaluation_sync":
+		if global.AH_PICK_EVAL_SVC == nil {
+			global.AH_LOG.Warn("pick_evaluation_sync: service nil, skipping registration")
+			return nil, false
+		}
+		return RunWithLogging(deps.DB, name,
+			PickEvaluationSync(global.AH_PICK_EVAL_SVC, global.AH_LOG), lock, lockTTL), true
 
 	case "news_sync":
 		// Phase G21.2: post-close daily news + 公告流
