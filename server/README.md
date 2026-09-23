@@ -144,7 +144,7 @@ server/
 ├── source/                      # 外部数据源（HTTP 调用，不绑 SDK）
 │   ├── source.go + manager.go   # 抽象接口 + provider registry
 │   ├── akshare/                 # 主数据源（kline/quote/index/industry/stock）
-│   ├── tushare/                 # 备数据源（token 鉴权版）
+│   ├── baostock/                # 免费基础数据源（目录 / 行业 / 日线）
 │   ├── llm/                     # Mock + OpenAI-compatible + Manager
 │   ├── news/                    # eastmoney + mock
 │   └── notify/                  # 6 通道（wechat/feishu/telegram/discord/slack/email）
@@ -279,7 +279,7 @@ go test $(go list ./... | grep -vE 'alphahunter/(model|jobs)$') -count=1
 | `service/` | 10 | market + analysis + tech + backtest + news + tech_payload |
 | `service/agent/` | 1 | 多轮持久化 + 6 策略 |
 | `service/prompt/` | 1 | builder 模板 |
-| `source/` | 1 + 5 个子包 | akshare / tushare / llm / news / notify + manager |
+| `source/` | 1 + 6 个子包 | tencent / baostock / akshare / llm / news / notify + manager |
 
 > MySQL 集成测试默认 skip（env-tunable `ALPHAHUNTER_TEST_MYSQL_HOST` / `USER` / `PASS`，默认 `root:smurf@127.0.0.1:3306`）。
 

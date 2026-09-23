@@ -43,7 +43,7 @@
 | 用户       | 项目 owner 本人（个人研究）+ 后续可对外开放                          |
 
 **核心功能（首期）**：
-1. A 股全市场行情采集（实时 + 历史，akshare 主 / tushare 备）
+1. A 股全市场行情采集（腾讯实时与日线，BaoStock / AkShare 免费回退）
 2. 个股技术面 + 基本面综合分析
 3. 行业 / 板块分析
 4. LLM 驱动的 AI 决策仪表盘（评分 / 建议 / 趋势 / 风险 / 催化 / 操作清单）
@@ -286,7 +286,7 @@ alphahunter/
 │   ├── source/                    # 外部数据源（HTTP 调用，不绑 SDK）
 │   │   ├── source.go + manager.go # 抽象接口 + provider registry
 │   │   ├── akshare/               # kline/quote/index/industry/stock/large_order/chip
-│   │   ├── tushare/               # token 鉴权版
+│   │   ├── baostock/              # 免费目录 / 行业 / 日线适配器
 │   │   ├── tencent/               # 腾讯财经备用源
 │   │   ├── llm/                   # Mock + OpenAI-compatible + Manager
 │   │   ├── news/                  # eastmoney 实时新闻 + mock
@@ -518,9 +518,9 @@ type Source interface {
     // ...
 }
 
-// Provider 注册
+// Provider 注册（按能力路由，全部为免费数据源）
+source.Register("baostock", baostock.New(...))
 source.Register("akshare", akshare.New(...))
-source.Register("tushare", tushare.New(token))
 
 // 使用（业务层不感知 provider）
 rows, err := global.AH_SOURCE_MGR.FetchKlineDaily(ctx, "akshare", "600519.SH", start, end)
@@ -528,7 +528,7 @@ perFill, err := global.AH_SOURCE_MGR.FetchPerFill(ctx, "akshare", "600519.SH", s
 ```
 
 **G22.1 per-fill source**（详见 PHASES.md G22.1）：在 `Source` 接口加 `FetchPerFill` 方法
-（`tushare` / `tencent` stub 返 `ErrNotImplemented`），akshare 实现走 `push2his kline/get klt=1` 1-min kline，
+（`baostock` / `tencent` stub 返 `ErrNotImplemented`），akshare 实现走 `push2his kline/get klt=1` 1-min kline，
 ~240 rows/code/day（vs daily 4 rows）。输出 `LargeOrder` 表，`order_type="1min_kline"` 跟 daily
 的 `"主力"/"大单"/"中单"/"小单"` 共存同表（同 `(ts_code, trade_time, order_type)` 唯一索引）。
 G22.1.d 拆 retention：daily 30d + per-fill 7d，两条 service method 互不干扰。
@@ -545,8 +545,9 @@ Bounded cardinality：3 sources × 12 methods × 5 status = 180 max series + 144
 不引 ts_code label（避免 18k series 爆炸）。
 
 **已实现的 provider**：
-- `akshare`（主）：免费中文活跃，HTTP 调用 akshare 的 REST endpoint
-- `tushare`（备）：pro token 鉴权版，财务数据更全
+- `tencent`（主）：实时行情与日线
+- `baostock`（免费基础源）：股票目录、行业、历史日线及可扩展季度数据
+- `akshare`（免费增强源）：行业回退、盘口、逐笔与资金流等公开端点
 - `llm`（Mock + OpenAI-compatible）：任何兼容 `/chat/completions` 协议的 backend
 - `news`（eastmoney + mock）：实时财经新闻 + 简单中文情绪打分
 - `notify`（6 通道）：wechat / feishu / telegram / discord / slack / email
@@ -989,7 +990,7 @@ status UPDATE 后）/ `success`（transaction commit 后）/ `failed`（markAsyn
 1. ✅ **项目代号**：`alphahunter`
 2. ✅ **包名**：`alphahunter`（go module path）
 3. ✅ **数据库**：`MySQL 8.0`（utf8mb4 / utf8mb4_unicode_ci，无分区）
-4. ✅ **数据源主选**：`akshare` 主 + `tushare` 备；**per-fill 数据源（东财资金明细）已接入**（G22.1）
+4. ✅ **数据源主选**：`tencent` + `baostock` + `akshare` 免费能力路由；**per-fill 数据源（东财资金明细）已接入**（G22.1）
 5. ✅ **LLM**：OpenAI-compatible 协议（Mock + 真实 provider 都走同一抽象）
 6. ✅ **UI 库**：`Element Plus`
 7. ✅ **G13-G22.1.d 全部完成**（230+ commit）；🟡 **G23.0 知识底座已在 branch 完成**（38 张表，70 端点）
