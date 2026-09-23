@@ -100,6 +100,9 @@ ai_selection:
     min_amount_20d: 5000000
     min_turnover_rate: 0.1
     max_turnover_rate: 30
+  evaluation:
+    benchmark_code: "000300.SH"
+    min_samples: 30
 
 # 财务披露期增量同步：每次只处理有限股票并对上游请求做保守限速。
 financial_sync:

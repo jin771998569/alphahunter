@@ -169,12 +169,18 @@ type AISelectionFilter struct {
 	MaxTurnoverRate float64 `mapstructure:"max_turnover_rate"`
 }
 
+type AISelectionEvaluation struct {
+	BenchmarkCode string `mapstructure:"benchmark_code"`
+	MinSamples    int    `mapstructure:"min_samples"`
+}
+
 type AISelection struct {
-	Enabled       bool                `mapstructure:"enabled"`
-	TopIndustries int                 `mapstructure:"top_industries"`
-	CandidatesMax int                 `mapstructure:"candidates_max"`
-	Industry      AISelectionIndustry `mapstructure:"industry"`
-	Filter        AISelectionFilter   `mapstructure:"filter"`
+	Enabled       bool                  `mapstructure:"enabled"`
+	TopIndustries int                   `mapstructure:"top_industries"`
+	CandidatesMax int                   `mapstructure:"candidates_max"`
+	Industry      AISelectionIndustry   `mapstructure:"industry"`
+	Filter        AISelectionFilter     `mapstructure:"filter"`
+	Evaluation    AISelectionEvaluation `mapstructure:"evaluation"`
 }
 
 // DailyAnalysis block (Phase G10.3). Stocks is a comma-separated
