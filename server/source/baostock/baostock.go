@@ -239,9 +239,6 @@ func (s *Source) FetchFinancialCashflow(context.Context, string, time.Time) ([]m
 func (s *Source) FetchFinancialIncome(context.Context, string, time.Time) ([]model.FinancialIncome, error) {
 	return nil, notImplemented("FetchFinancialIncome")
 }
-func (s *Source) FetchFinancialIndicator(context.Context, string, time.Time) ([]model.FinancialIndicator, error) {
-	return nil, notImplemented("FetchFinancialIndicator")
-}
 func (s *Source) FetchTopList(context.Context, time.Time) ([]model.TopList, error) {
 	return nil, notImplemented("FetchTopList")
 }
