@@ -2,7 +2,7 @@
 const stack = [
   { layer: '前端', items: 'Vue 3.5 + TypeScript 5 + Vite 6 + Pinia + Element Plus + ECharts' },
   { layer: '后端', items: 'Go 1.22+ + Gin + GORM + Viper + Zap + robfig/cron' },
-  { layer: '数据源', items: 'akshare / tushare / openai_compatible LLM' },
+  { layer: '数据源', items: 'Tencent / BaoStock / AkShare / openai_compatible LLM' },
   { layer: '基础设施', items: 'MySQL 8 / Redis 7 / Prometheus / Alertmanager / Grafana' },
   { layer: '部署', items: 'docker compose (Go era) · TLS · 多副本 backend' },
 ]
