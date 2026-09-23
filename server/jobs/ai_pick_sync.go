@@ -2,12 +2,15 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"alphahunter/model"
 	"alphahunter/service"
 )
 
@@ -53,22 +56,35 @@ func AIPickSync(svc *service.AIPickService, db *gorm.DB, log *zap.Logger) func()
 		ctx, cancel := context.WithTimeout(context.Background(), aiPickSyncTimeout)
 		defer cancel()
 
-		codes, err := aiPickSyncCodes(db)
+		asOf := time.Now()
+		screenResults, err := aiPickScreenResults(db, asOf)
 		if err != nil {
 			return 0, err
+		}
+		codes := make([]string, 0, len(screenResults))
+		contexts := make(map[string]*service.PickContext, len(screenResults))
+		for _, result := range screenResults {
+			codes = append(codes, result.TSCode)
+			contexts[result.TSCode] = pickContextFromScreenResult(result)
+		}
+		if len(codes) == 0 {
+			codes, err = aiPickSyncCodes(db)
+			if err != nil {
+				return 0, err
+			}
 		}
 		if len(codes) == 0 {
 			log.Debug("ai_pick_sync: no codes to pick, skipping tick")
 			return 0, nil
 		}
 
-		asOf := time.Now()
 		successes := 0
 		failures := 0
 		for _, code := range codes {
-			_, err := svc.GeneratePick(ctx, service.PickInput{
-				TSCode: code,
-				AsOf:   asOf,
+			row, err := svc.GeneratePick(ctx, service.PickInput{
+				TSCode:  code,
+				AsOf:    asOf,
+				Context: contexts[code],
 			})
 			if err != nil {
 				// Single-code failure is non-fatal — log
@@ -82,6 +98,12 @@ func AIPickSync(svc *service.AIPickService, db *gorm.DB, log *zap.Logger) func()
 				)
 				continue
 			}
+			for _, result := range screenResults {
+				if result.TSCode == code {
+					_ = db.WithContext(ctx).Model(&model.ScreenResult{}).Where("id = ?", result.ID).Update("ai_pick_id", row.ID).Error
+					break
+				}
+			}
 			successes++
 		}
 		log.Info("ai_pick_sync: complete",
@@ -91,6 +113,46 @@ func AIPickSync(svc *service.AIPickService, db *gorm.DB, log *zap.Logger) func()
 		)
 		return successes, nil
 	}
+}
+
+func aiPickScreenResults(db *gorm.DB, asOf time.Time) ([]model.ScreenResult, error) {
+	if db == nil {
+		return nil, errors.New("ai_pick_sync: database is nil")
+	}
+	start := asOf.Format("2006-01-02")
+	end := asOf.AddDate(0, 0, 1).Format("2006-01-02")
+	var run model.ScreenRun
+	query := db.Where("run_date >= ? AND run_date < ? AND profile = ? AND status = ?", start, end, "swing", "done").Order("id desc").First(&run)
+	if query.Error == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if query.Error != nil {
+		return nil, fmt.Errorf("ai_pick_sync: load screen run: %w", query.Error)
+	}
+	var rows []model.ScreenResult
+	if err := db.Where("run_id = ? AND entered_ai = ?", run.ID, 1).Order("rank_in_run asc, ts_code asc").Limit(50).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ai_pick_sync: load screen results: %w", err)
+	}
+	return rows, nil
+}
+
+func pickContextFromScreenResult(result model.ScreenResult) *service.PickContext {
+	context := &service.PickContext{FactorScores: map[string]float64{}}
+	var factors map[string]float64
+	if err := json.Unmarshal(result.FactorScores, &factors); err == nil {
+		context.FactorScores = factors
+	}
+	for key, value := range context.FactorScores {
+		context.Evidence = append(context.Evidence, service.PickEvidence{
+			Kind: "screen_factor",
+			Text: fmt.Sprintf("%s=%.2f", key, value),
+			AsOf: result.RunDate.Format("2006-01-02"),
+		})
+	}
+	if len(context.FactorScores) == 0 {
+		context.Evidence = append(context.Evidence, service.PickEvidence{Kind: "screen", Text: "筛选因子未提供", AsOf: result.RunDate.Format("2006-01-02")})
+	}
+	return context
 }
 
 // aiPickSyncCodes returns the watchlist ∪ config hot_codes
