@@ -1,9 +1,9 @@
 // Package source defines the data-source abstraction for alphahunter.
 //
 // A Source is anything that can serve market + financial data for A 股:
-// akshare (HTTP scraping of eastmoney / sina), tushare (paid REST API),
-// or a deterministic mock for tests. All implementations live under
-// subpackages (source/akshare, source/tushare, source/mock).
+// Tencent, BaoStock, AkShare, or a deterministic mock for tests. All
+// implementations live under subpackages (source/tencent, source/baostock,
+// source/akshare, source/mock).
 //
 // Higher layers (service/, jobs/, api/) depend on this interface, never
 // on a concrete source — that lets us swap providers without touching
@@ -27,7 +27,7 @@ import (
 // Implementations should be safe for concurrent use — a single Source
 // may be called from many API handlers and cron jobs in parallel.
 type Source interface {
-	// Name returns a short identifier (e.g. "akshare", "tushare", "mock").
+	// Name returns a short identifier (e.g. "tencent", "baostock", "mock").
 	Name() string
 
 	// HealthCheck pings the upstream and returns nil if reachable.
@@ -133,7 +133,7 @@ type Source interface {
 	//
 	// If the underlying provider has no per-tick source, return
 	// source.ErrNotImplemented. akshare's eastmoney adapter is the
-	// only one with a public per-tick endpoint today; tushare
-	// requires a paid tier and tencent only exposes daily.
+	// only one with a public per-tick endpoint today; tencent and
+	// baostock only expose daily or slower-granularity data.
 	FetchPerTick(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error)
 }

@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -123,8 +122,8 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 
 	case "kline_sync":
 		// G15.1: see StockListSync comment — kline_sync
-		// also benefits from fallback (tencent → akshare →
-		// tushare) when the primary is rate-limited.
+		// also benefits from fallback (tencent → baostock → akshare)
+		// when the primary is rate-limited.
 		return RunWithLogging(deps.DB, name,
 			KlineSync(deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
@@ -140,8 +139,8 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		// G15.1: tencent does not implement FetchIndexList
 		// — passing the primary (tencent) used to fail
 		// with "not implemented" before G15.1 and bypass
-		// the akshare fallback. Now goes tencent (NI) →
-		// akshare (ok) → tushare.
+		// the free-source fallback. Now goes tencent (NI) →
+		// baostock (NI) → akshare (ok).
 		return RunWithLogging(deps.DB, name,
 			IndexListSync(deps.Mgr, deps.DB, global.AH_LOG), lock, lockTTL), true
 
@@ -155,9 +154,8 @@ func ResolveJobFunc(name string, deps DispatchDeps, lock *RedisJobLock, lockTTL 
 		cfg := global.AH_CONFIG.FinancialSync
 		return RunWithLogging(deps.DB, name,
 			FinancialSync(deps.Mgr, deps.DB, global.AH_LOG, FinancialSyncOptions{
-				MaxStocksPerRun:    cfg.MaxStocksPerRun,
-				RequestInterval:    cfg.RequestInterval,
-				CredentialsPresent: strings.TrimSpace(global.AH_CONFIG.DataSource.TushareToken) != "",
+				MaxStocksPerRun: cfg.MaxStocksPerRun,
+				RequestInterval: cfg.RequestInterval,
 			}), lock, lockTTL), true
 
 	case "market_facts_sync":

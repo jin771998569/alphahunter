@@ -6,14 +6,14 @@ import (
 
 // Source-level metrics (G22.5.a).
 //
-// Every Source.Fetch* call (akshare / tushare / tencent) goes
+// Every Source.Fetch* call (akshare / baostock / tencent) goes
 // through source.Manager.trySources which is the single
 // interception point. We wrap each attempt (primary + each
 // fallback) with metrics so one wire point covers all 12
 // Fetch* methods.
 //
 // Cardinality:
-//   - "source"  — 3 values: akshare, tushare, tencent
+//   - "source"  — 3 values: akshare, baostock, tencent
 //   - "method"  — ~12 values: FetchStockList, FetchKlineDaily,
 //                 FetchDepth, FetchLargeOrder, FetchPerFill (G22.1),
 //                 FetchTopList, FetchZtPool, ... (one per Source

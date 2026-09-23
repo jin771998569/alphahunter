@@ -208,9 +208,8 @@ func successfulFinancialSource() *financialMockSource {
 func runFinancialJob(t *testing.T, src source.Source, db *gorm.DB) (int, error) {
 	t.Helper()
 	return jobs.FinancialSync(src, db, zap.NewNop(), jobs.FinancialSyncOptions{
-		MaxStocksPerRun:    300,
-		RequestInterval:    0,
-		CredentialsPresent: true,
+		MaxStocksPerRun: 300,
+		RequestInterval: 0,
 		Now: func() time.Time {
 			return time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC)
 		},
@@ -242,9 +241,8 @@ func TestFinancialSync_SkipsCompleteDatasetsAndBoundsStocks(t *testing.T) {
 
 	mock := successfulFinancialSource()
 	records, err := jobs.FinancialSync(mock, db, zap.NewNop(), jobs.FinancialSyncOptions{
-		MaxStocksPerRun:    2,
-		RequestInterval:    0,
-		CredentialsPresent: true,
+		MaxStocksPerRun: 2,
+		RequestInterval: 0,
 		Now: func() time.Time {
 			return time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC)
 		},
@@ -351,8 +349,7 @@ func TestFinancialSync_PartialFailureWritesFailedJobLog(t *testing.T) {
 		db,
 		zap.NewNop(),
 		jobs.FinancialSyncOptions{
-			MaxStocksPerRun:    1,
-			CredentialsPresent: true,
+			MaxStocksPerRun: 1,
 			Now: func() time.Time {
 				return time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC)
 			},
@@ -374,7 +371,7 @@ func TestFinancialSync_PartialFailureWritesFailedJobLog(t *testing.T) {
 	}
 }
 
-func TestFinancialSync_MissingCredentialsFailsBeforeSourceCalls(t *testing.T) {
+func TestFinancialSync_WithoutPaidCredentialsUsesSource(t *testing.T) {
 	db := newTestDB(t)
 	seedFinancialStocks(t, db, "000001.SZ")
 	mock := successfulFinancialSource()
@@ -385,11 +382,11 @@ func TestFinancialSync_MissingCredentialsFailsBeforeSourceCalls(t *testing.T) {
 			return time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC)
 		},
 	})()
-	if err == nil {
-		t.Fatal("expected missing-credentials error")
+	if err != nil {
+		t.Fatalf("financial sync should not require paid-source credentials: %v", err)
 	}
-	if records != 0 || len(mock.calls) != 0 {
-		t.Fatalf("records=%d calls=%v, want no work", records, mock.calls)
+	if records != 4 || len(mock.calls) != 4 {
+		t.Fatalf("records=%d calls=%v, want four free-source writes", records, mock.calls)
 	}
 }
 

@@ -28,8 +28,9 @@ import (
 //
 // FetchFinancial* (balance / cashflow / income / indicator) still
 // return source.ErrNotImplemented — they're Phase G5's concern and
-// akshare's free HTTP endpoints don't have all four; tushare will
-// fill the gap.
+// akshare's free HTTP endpoints don't reliably expose all four. The
+// BaoStock adapter is the optional free-source implementation for the
+// statement datasets it supports.
 type Source struct {
 	client *Client
 	log    *zap.Logger
@@ -66,9 +67,9 @@ func (s *Source) HealthCheck(ctx context.Context) error {
 
 // ---- financial Fetch* (Phase G5+; not yet implemented) ----
 //
-// akshare's free HTTP endpoints don't reliably cover all 4
-// financial statements; tushare (via Manager fallback) is the
-// expected source for these in G5.
+// akshare's free HTTP endpoints don't reliably cover all four
+// financial statements; callers should use the free-source fallback
+// chain and treat ErrNotImplemented as an optional capability gap.
 
 // FetchFinancialBalance is not yet implemented in the Go akshare client.
 func (s *Source) FetchFinancialBalance(ctx context.Context, tsCode string, period time.Time) (out []model.FinancialBalance, err error) {

@@ -22,8 +22,8 @@ import (
 // network" health check.
 //
 // Cardinality:
-//   - "source"     — 3 values (akshare / tushare / tencent).
-//                    tushare + tencent return ErrNotImplemented
+//   - "source"     — 3 values (akshare / baostock / tencent).
+//                    baostock + tencent return ErrNotImplemented
 //                    for FetchPerFill, so they'll never emit
 //                    any of these; kept as a label for uniform
 //                    panel queries.
