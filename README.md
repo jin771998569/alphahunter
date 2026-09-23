@@ -150,7 +150,7 @@ alphahunter/
 │   ├── api/v1/             # HTTP handlers
 │   ├── service/            # 业务逻辑（含 prompt/ + agent/）
 │   ├── jobs/               # 定时任务（robfig/cron）
-│   ├── source/             # 数据源（akshare / tushare / llm / news / notify）
+│   ├── source/             # 数据源（tencent / baostock / akshare / llm / news / notify）
 │   ├── model/              # GORM 模型
 │   ├── initialize/         # 启动初始化
 │   ├── global/             # 全局单例
@@ -194,7 +194,7 @@ alphahunter/
 | Frontend | Vue 3.5 · TypeScript 5 · Vite 6 · Pinia · Vue Router 4 · Element Plus · ECharts 5 · vue-echarts |
 | Database | MySQL 8（生产 / docker）/ SQLite（本地 dev / 测试） |
 | Cache | Redis 7（生产 / docker） |
-| 数据源 | akshare（主）· tushare pro（备）· eastmoney news search |
+| 数据源 | tencent + baostock + akshare（免费能力路由）· eastmoney news search |
 | LLM | OpenAI-compatible（OpenAI / Anspire / DeepSeek / 通义千问 / Ollama-openai-shim / 等） |
 | 推送 | 企微 / 飞书 / Telegram / Discord / Slack / Email webhook |
 | 部署 | Docker + docker-compose · GitHub Actions（零成本定时） |

@@ -18,14 +18,11 @@ const (
 	financialSyncTimeout      = 45 * time.Minute
 )
 
-var errFinancialCredentialsMissing = errors.New("financial_sync: Tushare token is not configured")
-
 // FinancialSyncOptions controls one bounded financial backfill run.
 type FinancialSyncOptions struct {
-	MaxStocksPerRun    int
-	RequestInterval    time.Duration
-	CredentialsPresent bool
-	Now                func() time.Time
+	MaxStocksPerRun int
+	RequestInterval time.Duration
+	Now             func() time.Time
 }
 
 type financialDataset uint8
@@ -94,9 +91,6 @@ func FinancialSync(src source.Source, db *gorm.DB, log *zap.Logger, opts Financi
 		if db == nil {
 			return 0, errors.New("financial_sync: database is nil")
 		}
-		if !opts.CredentialsPresent {
-			return 0, errFinancialCredentialsMissing
-		}
 		if log == nil {
 			log = zap.NewNop()
 		}
@@ -140,7 +134,7 @@ func FinancialSync(src source.Source, db *gorm.DB, log *zap.Logger, opts Financi
 			zap.Duration("request_interval", interval),
 		)
 
-		rows, runErr := fetchFinancialWork(ctx, src, db, work, interval)
+		rows, runErr := fetchFinancialWork(ctx, src, db, work, interval, log)
 		failureCount := 0
 		if runErr != nil {
 			failureCount = len(flattenJoinedErrors(runErr))
@@ -253,6 +247,7 @@ func fetchFinancialWork(
 	db *gorm.DB,
 	work []financialWork,
 	interval time.Duration,
+	log *zap.Logger,
 ) (int, error) {
 	rowsAffected := 0
 	errs := make([]error, 0)
@@ -277,7 +272,14 @@ func fetchFinancialWork(
 	}
 
 	recordFailure := func(code string, period time.Time, dataset string, err error) error {
-		if errors.Is(err, source.ErrNoData) {
+		if errors.Is(err, source.ErrNoData) || errors.Is(err, source.ErrNotImplemented) {
+			log.Debug("financial_sync: optional dataset unavailable",
+				zap.String("source", src.Name()),
+				zap.String("ts_code", code),
+				zap.String("period", period.Format("2006-01-02")),
+				zap.String("dataset", dataset),
+				zap.Error(err),
+			)
 			return nil
 		}
 		wrapped := fmt.Errorf("%s %s %s: %w",

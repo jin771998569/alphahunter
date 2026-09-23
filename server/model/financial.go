@@ -15,7 +15,7 @@ import (
 
 // FinancialBalance mirrors `financial_balance` (8 columns).
 //
-// Tushare field mapping (tushare pro / balance sheet):
+// Normalized balance-sheet field mapping:
 //   total_assets -> total_assets
 //   total_liab   -> total_liab
 //   total_equity -> total_hldr_eqy_exc_min_int

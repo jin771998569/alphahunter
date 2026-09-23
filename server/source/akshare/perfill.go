@@ -219,8 +219,8 @@ func (s *Source) FetchPerFill(ctx context.Context, tsCode string, since time.Tim
 //     or unparseable date)
 //
 // `sourceName` is the upstream's display name (akshare /
-// tushare / tencent) used as the `source` label on the
-// counter; tushare/tencent return ErrNotImplemented before
+// baostock / tencent) used as the `source` label on the
+// counter; baostock/tencent return ErrNotImplemented before
 // reaching this function so they never emit any of these.
 //
 // Returns (nil, nil) if the input has zero usable rows (caller

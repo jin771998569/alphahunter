@@ -19,7 +19,7 @@ import (
 // Stock mirrors the `stock` table.
 //
 // 13 columns per the Phase 1-10 alembic migration. JSON `extra` is a
-// free-form bag for source-specific metadata (e.g. tushare fields not
+// free-form bag for source-specific metadata (e.g. upstream fields not
 // modeled explicitly).
 type Stock struct {
 	ID           int            `gorm:"column:id;primaryKey;autoIncrement"                       json:"id"`

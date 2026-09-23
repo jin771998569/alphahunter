@@ -185,7 +185,7 @@ func attemptSource[T any](
 // that ACTUALLY tried to serve the request — not a stub that
 // always returns ErrNotImplemented. This prevents the 21:40
 // perfill scenario where akshare transiently failed and the
-// log claimed "last err from tushare: not implemented", which
+// log claimed "last err from a capability stub: not implemented", which
 // was misleading (the real failure was the upstream).
 func trySources[T any](
 	ctx context.Context,
@@ -457,8 +457,8 @@ func (m *Manager) FetchPerFill(ctx context.Context, tsCode string, since time.Ti
 
 // FetchPerTick forwards to Source.FetchPerTick with fallback (G22.10).
 // Mirrors the FetchPerFill forwarding pattern — primary first, then
-// each fallback in order. tushare + tencent return ErrNotImplemented
-// today; only akshare has the public realtime per-tick endpoint.
+// each fallback in order. Tencent and BaoStock return ErrNotImplemented
+// today; only AkShare has the public realtime per-tick endpoint.
 func (m *Manager) FetchPerTick(ctx context.Context, tsCode string, since time.Time) ([]model.LargeOrder, error) {
 	return trySources(ctx, "FetchPerTick", m.primary, m.fallback, m.log,
 		func(ctx context.Context, s Source) ([]model.LargeOrder, error) {

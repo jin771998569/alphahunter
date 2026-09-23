@@ -60,11 +60,6 @@ auth:
   seed_username: "admin"
   seed_password: "admin123"
 
-# 数据源 token（tushare 等）
-data_source:
-  tushare_token: ""
-  # akshare 无需 token；tushare 需要
-
 # 私有研究资料知识库（G23.0）
 knowledge:
   enabled: true
@@ -260,8 +255,8 @@ scheduler:
     #     historical pattern mining. Use the per-fill or
     #     daily path for backfill.
     # Source: only akshare's eastmoney `details/get` is a
-    # public per-tick endpoint today. tushare requires a
-    # paid tier; tencent only exposes daily. The source
+    # public per-tick endpoint today. tencent and baostock
+    # only expose daily or slower-granularity data. The source
     # manager (deps.Mgr) routes through primary → fallback
     # transparently so the poller stays source-agnostic.
     # Default-disabled because the upstream is a 公开 endpoint

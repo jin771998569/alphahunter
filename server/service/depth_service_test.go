@@ -365,7 +365,9 @@ func TestDepth_Aggregate_PartialCurrentBucketExcluded(t *testing.T) {
 	// A snapshot at 10:12 should be excluded; a snapshot
 	// at 10:08 should be included (lands in 10:05-10:10).
 	db := newDepthTestDB(t)
-	now := time.Now().Add(30 * time.Second)
+	// Anchor now near the end of a 5-minute bucket so the -2m and -6m
+	// fixtures always land in different buckets, regardless of wall time.
+	now := time.Now().Truncate(5 * time.Minute).Add(4*time.Minute + 30*time.Second)
 	bidPrices := []decimal.Decimal{
 		decimal.NewFromFloat(99.95), decimal.NewFromFloat(99.90),
 		decimal.NewFromFloat(99.85), decimal.NewFromFloat(99.80),

@@ -8,7 +8,7 @@ import (
 )
 
 // TopList mirrors the `top_list` table — daily 龙虎榜 (top-list) records
-// from tushare.top_list (free endpoints: 东方财富 / 同花顺 / 申万).
+// from public market-data endpoints (东方财富 / 同花顺 / 申万).
 //
 // Phase G17.0 ships the schema only. The fetch + persist path
 // (G17.1 source adapters, G17.2 nightly job) will populate it.

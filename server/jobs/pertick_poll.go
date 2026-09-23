@@ -76,7 +76,7 @@ const (
 type PerTickPollConfig struct {
 	HotTimeout     time.Duration
 	RequestTimeout time.Duration
-	Interval        time.Duration
+	Interval       time.Duration
 }
 
 // resolvedPerTickTimeouts applies the documented defaults
@@ -111,7 +111,7 @@ var perTickNow = time.Now
 //
 // `src` may be the source.Manager (preferred) or a single
 // source — Manager.FetchPerTick walks primary → fallback
-// internally (G22.10.a), and tushare / tencent return
+// internally (G22.10.a), and baostock / tencent return
 // ErrNotImplemented so the manager short-circuits to akshare
 // without a wasted wire call.
 //

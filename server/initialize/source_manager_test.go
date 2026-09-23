@@ -20,8 +20,13 @@ func TestBuildSourceManagerTopology(t *testing.T) {
 	for i, fallback := range fallbacks {
 		got[i] = fallback.Name()
 	}
-	want := []string{"akshare", "tushare"}
+	want := []string{"baostock", "akshare"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("fallbacks=%v, want %v", got, want)
+	}
+	for _, name := range got {
+		if name == "tushare" {
+			t.Fatal("paid Tushare provider must not be registered")
+		}
 	}
 }

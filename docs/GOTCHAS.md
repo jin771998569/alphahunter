@@ -2546,13 +2546,13 @@ barTime, err := time.Parse("2006-01-02 15:04", parts[0])
 
 ## Source 接口加 1 方法 = 12+ test mock 加 stub
 
-**陷阱**：`source.Source` 接口被 3 个 prod 实现（akshare / tushare / tencent）+ 1 个 source 包自带 mock + 12+ test mock 实现，跨 jobs/api/service/initialize 4 个 package。任何接口方法新增都要更新 12+ mock 让编译通过，漏 1 个 = `*fakeXxxSource does not implement source.Source (missing method Yyy)` 编译错。
+**陷阱**：`source.Source` 接口被 3 个 prod 实现（akshare / baostock / tencent）+ 1 个 source 包自带 mock + 12+ test mock 实现，跨 jobs/api/service/initialize 4 个 package。任何接口方法新增都要更新 12+ mock 让编译通过，漏 1 个 = `*fakeXxxSource does not implement source.Source (missing method Yyy)` 编译错。
 
 **alphahunter G22.1 真实情况**：
 - G22.1.a 加 `FetchPerFill` 接口方法 = 12+ mock 加 stub：
   - `server/source/source_test.go`（source 包自带 mock）
   - `server/source/tencent/tencent.go` + `tencent_test.go`
-  - `server/source/tushare/tushare.go` + `tushare_test.go`
+  - `server/source/baostock/baostock.go` + `baostock` tests
   - 9 个 jobs test mock：`depth_poll_test.go` / `financial_sync_test.go` / `index_list_sync_test.go` / `industry_sync_test.go` / `kline_sync_test.go` / `large_order_poll_test.go` / `quote_push_test.go` / `quote_sync_test.go` / `top_list_sync_test.go` / `zt_pool_sync_test.go`
   - 2 个跨包 mock：`api/v1/market_test.go` / `service/market_service_test.go`
 
@@ -2576,7 +2576,7 @@ for fpath in files:
 ```
 
 **关键细节**：
-- **stub 返 `source.ErrNotImplemented`** — 跟 tushare / tencent prod 实现一致（"this source doesn't support this method"），不会被 caller 误以为真数据
+- **stub 返 `source.ErrNotImplemented`** — 跟 baostock / tencent prod 实现一致（"this source doesn't support this method"），不会被 caller 误以为真数据
 - **用 regex 找 `func (RECV) FetchLargeOrder(... { ... }` 整段**，插 stub 在 `}` 后，避免破坏方法体（有些 mock 内有 if-else 分支）
 - **re.sub + re.finditer + reverse insert** — 一次 pass 多文件，10x speedup vs 手改
 - **写完跑 `go vet ./...` 验证编译** — 漏 1 个 mock 立刻暴露
@@ -2676,7 +2676,7 @@ if err == nil {
 - `perfill_last_bar_timestamp_seconds{source}` — 3 series
 
 **关键规则**：
-- **每个 label 的取值集合在 schema 阶段就要 bounded** — `source` 是 3 个 fixed string（akshare / tushare / tencent），`method` 是固定的 12 个接口方法名，`status` 是 5 个稳定 enum 值
+- **每个 label 的取值集合在 schema 阶段就要 bounded** — `source` 是 3 个 fixed string（akshare / baostock / tencent），`method` 是固定的 12 个接口方法名，`status` 是 5 个稳定 enum 值
 - **不要把业务实体 ID 加 label**（ts_code / user_id / order_id / symbol）— 走 SQL / job_logs 查，不要走 metrics
 - **加新 status / kind 值要改 label enum + alert 规则 + dashboard 表达式** — 三处必须同步，breaking change
 - **per-ts_code 错误率走 job_logs 表** — 想看 "600519.SH 这次 fetch 失败原因" 直接 SQL `SELECT * FROM job_log WHERE error LIKE '%600519%'`

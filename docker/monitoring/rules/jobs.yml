@@ -28,7 +28,7 @@ groups:
           description: |
             job={{ $labels.job }} 连续失败次数 = {{ $value }}
             下一次成功执行会自动清零（gauge 性质）。
-            看 server log + akshare / tushare 是否被风控。
+            看 server log + baostock / akshare / tencent 是否被限流或不可达。
 
       # warning: 连续失败 1 次（提前给信号）
       - alert: JobTransientFailure

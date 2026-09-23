@@ -27,7 +27,7 @@ groups:
     rules:
 
       # warning: 单一 source 错误率 > 50% 持续 5m
-      # 例如 akshare 公开端点被风控 / tushare 401 持续 → 大半 fetch 失败
+      # 例如 akshare / baostock 公开端点被限流 → 大半 fetch 失败
       # ratio 公式：(errors / total) > 0.5 over 5m
       - alert: SourceFetchErrorRateHigh
         expr: |
@@ -47,7 +47,7 @@ groups:
           description: |
             source={{ $labels.source }} method={{ $labels.method }}
             过去 5min 错误率 {{ $value | humanizePercentage }} (> 50%)
-            常见：akshare 公开端点被风控 / tushare 401 持续 / 网络问题
+            常见：akshare / baostock 公开端点被限流 / 网络问题
             看 server log + docker compose ps 看 backend 是否在跑。
 
       # warning: source error rate > 20% 持续 5m
@@ -110,7 +110,7 @@ groups:
           description: |
             method={{ $labels.method }} 过去 1min 持续 error_exhausted
             表示 primary + 所有 fallback 都 transient 失败
-            几乎肯定是：akshare 被风控 + tushare 没 token + tencent 数据缺失
+            可能是：akshare / baostock 不可用 + tencent 数据缺失
             业务会全停（无新 quote / depth / large_order）。
             看 server log + 公开端点可达性。
 

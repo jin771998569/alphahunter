@@ -8,8 +8,8 @@ import (
 	"alphahunter/service"
 	"alphahunter/source"
 	"alphahunter/source/akshare"
+	"alphahunter/source/baostock"
 	"alphahunter/source/tencent"
-	"alphahunter/source/tushare"
 )
 
 // InitSourceManager wires up the data-source layer AND the read-side
@@ -18,7 +18,7 @@ import (
 // Default topology (G18):
 //
 //	primary  = tencent            (realtime quote + daily kline)
-//	fallback = akshare, tushare   (catalog/intraday + financial)
+//	fallback = baostock, akshare   (catalog/industry/financial + enhancements)
 //
 // Each side implements source.Source fully, but most methods return
 // ErrNotImplemented on the side that doesn't own the domain. The
@@ -27,16 +27,16 @@ import (
 //
 //	mgr.FetchQuoteRealtime(ctx)     → tencent returns rows
 //	mgr.FetchStockList(ctx)         → tencent returns ErrNotImplemented
-//	                               → Manager falls back to akshare
-//	mgr.FetchFinancialBalance(...)  → tencent + akshare return ErrNotImplemented
-//	                               → Manager falls back to tushare
+//	                               → Manager falls back to baostock
+//	mgr.FetchFinancialBalance(...)  → tencent returns ErrNotImplemented
+//	                               → Manager falls back to baostock
 //
 // G22.11 refines the final "exhausted" error: a source that returned
 // ErrNotImplemented is treated as a capability skip (not a real
 // failure) and does NOT pollute the lastErr / lastSource. So when
 // akshare (the only real implementer of FetchPerFill) fails
-// transiently, the error points at akshare — not at the trailing
-// tushare stub. See server/source/manager.go:trySources doc comment
+// transiently, the error points at akshare. See
+// server/source/manager.go:trySources doc comment
 // for the full three-state attempt outcome model.
 //
 // Returns a Manager; the result is also stashed in global.AH_SOURCE_MGR
@@ -62,11 +62,11 @@ func InitSourceManager() *source.Manager {
 	return mgr
 }
 
-func buildSourceManager(cfg appconfig.Config, log *zap.Logger) *source.Manager {
+func buildSourceManager(_ appconfig.Config, log *zap.Logger) *source.Manager {
 	tx := tencent.New(tencent.DefaultClientConfig(), log)
+	bao := baostock.New(baostock.DefaultClientConfig(), log)
 	ak := akshare.New(akshare.DefaultClientConfig(), log)
-	ts := tushare.New(cfg.DataSource.TushareToken, log)
-	return source.NewManager(tx, []source.Source{ak, ts}, log)
+	return source.NewManager(tx, []source.Source{bao, ak}, log)
 }
 
 func sourceNames(sources []source.Source) []string {

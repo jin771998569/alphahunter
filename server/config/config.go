@@ -56,11 +56,6 @@ type Auth struct {
 	SeedPassword     string `mapstructure:"seed_password"`
 }
 
-// DataSource block — tushare token etc.
-type DataSource struct {
-	TushareToken string `mapstructure:"tushare_token"`
-}
-
 // FinancialSync tunes the bounded financial-statement backfill job.
 type FinancialSync struct {
 	MaxStocksPerRun int           `mapstructure:"max_stocks_per_run"`
@@ -494,7 +489,6 @@ type Config struct {
 	Redis           Redis           `mapstructure:"redis"`
 	JWT             JWT             `mapstructure:"jwt"`
 	Auth            Auth            `mapstructure:"auth"`
-	DataSource      DataSource      `mapstructure:"data_source"`
 	FinancialSync   FinancialSync   `mapstructure:"financial_sync"`
 	LLM             LLM             `mapstructure:"llm"`
 	Scheduler       Scheduler       `mapstructure:"scheduler"`
