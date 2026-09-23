@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
@@ -276,6 +277,69 @@ func TestFinancialSync_UpsertIsIdempotent(t *testing.T) {
 		t.Fatalf("second run: %v", err)
 	}
 
+	assertTableCounts(t, db, map[string]int64{
+		"financial_balance":   1,
+		"financial_cashflow":  1,
+		"financial_income":    1,
+		"financial_indicator": 1,
+	})
+}
+
+func TestFinancialSync_PersistsFreeFinancialValuesAndNulls(t *testing.T) {
+	db := newTestDB(t)
+	seedFinancialStocks(t, db, "600519.SH")
+	period := time.Date(2026, 6, 30, 0, 0, 0, 0, time.UTC)
+	mock := &financialMockSource{
+		balance: func(_ context.Context, code string, period time.Time) ([]model.FinancialBalance, error) {
+			return []model.FinancialBalance{{
+				TSCode: code, ReportDate: period,
+				TotalAssets: decimal.NewNullDecimal(decimal.NewFromInt(2345)),
+				TotalLiab:   decimal.NewNullDecimal(decimal.NewFromInt(900)),
+			}}, nil
+		},
+		cashflow: func(_ context.Context, code string, period time.Time) ([]model.FinancialCashflow, error) {
+			return []model.FinancialCashflow{{
+				TSCode: code, ReportDate: period,
+				CFO: decimal.NewNullDecimal(decimal.NewFromInt(-100)),
+			}}, nil
+		},
+		income: func(_ context.Context, code string, period time.Time) ([]model.FinancialIncome, error) {
+			return []model.FinancialIncome{{
+				TSCode: code, ReportDate: period,
+				Revenue: decimal.NewNullDecimal(decimal.NewFromInt(1000)),
+				EPS:     decimal.NewNullDecimal(decimal.NewFromFloat(0.5)),
+			}}, nil
+		},
+		indicator: func(_ context.Context, code string, period time.Time) ([]model.FinancialIndicator, error) {
+			return []model.FinancialIndicator{{
+				TSCode: code, ReportDate: period,
+				ROE:         decimal.NewNullDecimal(decimal.NewFromFloat(18.2)),
+				GrossMargin: decimal.NewNullDecimal(decimal.NewFromFloat(91.4)),
+			}}, nil
+		},
+	}
+
+	if _, err := runFinancialJob(t, mock, db); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	var balance model.FinancialBalance
+	if err := db.Where("ts_code = ? AND report_date = ?", "600519.SH", period).First(&balance).Error; err != nil {
+		t.Fatalf("load balance: %v", err)
+	}
+	if balance.TotalAssets.Decimal.String() != "2345" || balance.TotalLiab.Decimal.String() != "900" {
+		t.Fatalf("unexpected balance values: %#v", balance)
+	}
+	var indicator model.FinancialIndicator
+	if err := db.Where("ts_code = ? AND report_date = ?", "600519.SH", period).First(&indicator).Error; err != nil {
+		t.Fatalf("load indicator: %v", err)
+	}
+	if !indicator.ROE.Valid || indicator.ROE.Decimal.String() != "18.2" || indicator.PeTTM.Valid {
+		t.Fatalf("unexpected indicator values: %#v", indicator)
+	}
+
+	if _, err := runFinancialJob(t, mock, db); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
 	assertTableCounts(t, db, map[string]int64{
 		"financial_balance":   1,
 		"financial_cashflow":  1,
