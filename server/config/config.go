@@ -162,11 +162,19 @@ type AISelectionIndustry struct {
 	MinCoverage float64 `mapstructure:"min_coverage"`
 }
 
+type AISelectionFilter struct {
+	MinListingDays  int     `mapstructure:"min_listing_days"`
+	MinAmount20D    float64 `mapstructure:"min_amount_20d"`
+	MinTurnoverRate float64 `mapstructure:"min_turnover_rate"`
+	MaxTurnoverRate float64 `mapstructure:"max_turnover_rate"`
+}
+
 type AISelection struct {
 	Enabled       bool                `mapstructure:"enabled"`
 	TopIndustries int                 `mapstructure:"top_industries"`
 	CandidatesMax int                 `mapstructure:"candidates_max"`
 	Industry      AISelectionIndustry `mapstructure:"industry"`
+	Filter        AISelectionFilter   `mapstructure:"filter"`
 }
 
 // DailyAnalysis block (Phase G10.3). Stocks is a comma-separated

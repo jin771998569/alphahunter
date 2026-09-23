@@ -51,6 +51,8 @@ func MigrateAll(db *gorm.DB) error {
 		// AI stock picks (G19.0) — LLM-generated buy/sell/hold
 		// signals with confidence + reason + raw response.
 		&AIPick{},
+		// AI stock selection (G26)
+		&ScreenRun{}, &ScreenResult{},
 		// News / 公告流 (G21.0) — persisted news + announcements
 		// for each stock, with sentiment + category + source. The
 		// natural key is (ts_code, source, title) — re-fetches of
