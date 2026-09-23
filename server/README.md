@@ -91,7 +91,19 @@ Viper 加载；env var 覆盖（`SERVER__PORT=8888` 等双下划线嵌套）；`
 | `daily_analysis.stocks` | `"600519.SH,000001.SZ"` | 工作日 18:00 cron 跑的目标股 |
 | `notify.channels[].enabled` | `false` | 6 个通道（wechat/feishu/telegram/discord/slack/email）默认全关 |
 
-### 3.2 LLM 真模型接入（10 分钟）
+### 3.2 免费财务数据源
+
+财务同步使用免费公开数据源，并通过 `source.Manager` 自动按能力回退：
+
+- 资产负债表、利润表、现金流量表：优先从 AkShare 对应的公开 Eastmoney 报表接口获取；
+- 季度财务比例指标：从 BaoStock 查询利润、偿债和杜邦指标后合并；
+- 缺失的报告或指标保持数据库 NULL，不用 0 或大模型推断补齐；
+- AkShare、BaoStock 都可能因无数据、限流或上游暂时不可用而失败，任务会记录具体原因并继续处理其他股票；
+- 第一版不接入收费数据源，也不强行补齐 PE、PB、PS 和股息率。
+
+财务数据同步仍由 `financial_sync` 任务负责。运行前不需要配置 Tushare token；只需保证网络可以访问公开数据源。首次接入建议先用少量股票运行，确认报告日期和字段质量后再扩大范围。
+
+### 3.3 LLM 真模型接入（10 分钟）
 
 ```yaml
 # config.local.yaml
@@ -143,8 +155,8 @@ server/
 │   └── job_log.go               # JobLog 落库 + 失败重试
 ├── source/                      # 外部数据源（HTTP 调用，不绑 SDK）
 │   ├── source.go + manager.go   # 抽象接口 + provider registry
-│   ├── akshare/                 # 主数据源（kline/quote/index/industry/stock）
-│   ├── baostock/                # 免费基础数据源（目录 / 行业 / 日线）
+│   ├── akshare/                 # 主数据源（kline/quote/index/industry/stock/财务报表）
+│   ├── baostock/                # 免费基础数据源（目录 / 行业 / 日线 / 季度财务指标）
 │   ├── llm/                     # Mock + OpenAI-compatible + Manager
 │   ├── news/                    # eastmoney + mock
 │   └── notify/                  # 6 通道（wechat/feishu/telegram/discord/slack/email）

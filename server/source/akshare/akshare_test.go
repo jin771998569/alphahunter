@@ -439,17 +439,13 @@ func TestSource_StubsReturnErrNotImplemented(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 
-	// As of Phase G4.1 only the four financial_* methods remain
-	// unimplemented (tushare is the expected fallback for those in
-	// Phase G5). The five market-data fetches (kline/quote/index/
-	// industry/stock list) are all real implementations.
+	// Three financial statement methods are backed by the free
+	// Eastmoney/AkShare adapter now. The valuation/ratio indicator
+	// method remains a capability gap and is routed to BaoStock.
 	cases := []struct {
 		name string
 		call func() error
 	}{
-		{"FetchFinancialBalance", func() error { _, e := s.FetchFinancialBalance(ctx, "x", now); return e }},
-		{"FetchFinancialCashflow", func() error { _, e := s.FetchFinancialCashflow(ctx, "x", now); return e }},
-		{"FetchFinancialIncome", func() error { _, e := s.FetchFinancialIncome(ctx, "x", now); return e }},
 		{"FetchFinancialIndicator", func() error { _, e := s.FetchFinancialIndicator(ctx, "x", now); return e }},
 	}
 	for _, c := range cases {
@@ -461,9 +457,8 @@ func TestSource_StubsReturnErrNotImplemented(t *testing.T) {
 			if !errors.Is(err, source.ErrNotImplemented) {
 				t.Fatalf("%s should wrap ErrNotImplemented, got %v", c.name, err)
 			}
-			// G3.1: ErrNotImplemented is transient (Manager falls back to
-			// tushare when akshare can't do a method). So these stubs
-			// should now trigger fallback behavior.
+			// ErrNotImplemented is transient so Manager can route the
+			// indicator request to BaoStock.
 			if !source.IsTransient(err) {
 				t.Fatalf("%s should be TRANSIENT (so Manager falls back), got %v", c.name, err)
 			}
