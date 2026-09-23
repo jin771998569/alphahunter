@@ -28,6 +28,7 @@ const navGroups = [
       { path: '/tech', label: '技术分析', icon: '⌁' },
       { path: '/forecast', label: '预测', icon: '◈' },
       { path: '/ai-pick', label: 'AI 选股', icon: '✦' },
+      { path: '/screener', label: '筛选工作台', icon: '◎' },
       { path: '/analyses', label: '分析报告', icon: '▧' },
       { path: '/agent', label: '策略问股', icon: '◊' },
     ],

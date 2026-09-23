@@ -150,6 +150,29 @@ func main() {
 			zap.String("phase", "G19.0"),
 		)
 	}
+	// G26 AI screening funnel. The services are wired even while their
+	// scheduler entries remain disabled, so the read-only research
+	// workbench can inspect manually-created runs.
+	if global.AH_DB != nil {
+		industryWeights := service.IndustryStrengthWeights{
+			Momentum:   global.AH_CONFIG.AISelection.Industry.Momentum,
+			ThemeHeat:  global.AH_CONFIG.AISelection.Industry.ThemeHeat,
+			Capital:    global.AH_CONFIG.AISelection.Industry.Capital,
+			Sentiment:  global.AH_CONFIG.AISelection.Industry.Sentiment,
+			Prosperity: global.AH_CONFIG.AISelection.Industry.Prosperity,
+			Crowding:   global.AH_CONFIG.AISelection.Industry.Crowding,
+		}
+		global.AH_INDUSTRY_STRENGTH_SVC = service.NewIndustryStrengthService(global.AH_DB, industryWeights, global.AH_LOG)
+		filter := service.SelectionFilterConfig{
+			MinListingDays:  global.AH_CONFIG.AISelection.Filter.MinListingDays,
+			MinAmount20D:    global.AH_CONFIG.AISelection.Filter.MinAmount20D,
+			MinTurnoverRate: global.AH_CONFIG.AISelection.Filter.MinTurnoverRate,
+			MaxTurnoverRate: global.AH_CONFIG.AISelection.Filter.MaxTurnoverRate,
+		}
+		global.AH_SCREEN_SVC = service.NewScreenService(global.AH_DB, filter, service.DefaultStockFactorWeights(), global.AH_CONFIG.AISelection.CandidatesMax, global.AH_CONFIG.AISelection.TopIndustries, global.AH_LOG)
+		global.AH_PICK_EVAL_SVC = service.NewPickEvaluationService(global.AH_DB, global.AH_CONFIG.AISelection.Evaluation.BenchmarkCode, global.AH_LOG)
+		global.AH_LOG.Info("G26 AI screening services wired")
+	}
 	// G21.0 news / 公告流 persistence layer. Depends on
 	// db only (the news.Provider dependencies are injected
 	// by the G21.2 sync job, not at boot — the news

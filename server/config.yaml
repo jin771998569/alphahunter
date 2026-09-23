@@ -224,6 +224,9 @@ scheduler:
     - name: "industry_snapshot_sync"
       spec: "0 30 17 * * 1-5"
       enabled: false
+    - name: "screen_run_sync"
+      spec: "0 45 17 * * 1-5"
+      enabled: false
     # ---- 盘口 + 大单（G18.3）----
     # Two-tier polling: hot tier at 10s tick (watchlist +
     # config hot codes; computes cancel signals), cold tier
@@ -290,8 +293,11 @@ scheduler:
     # at ~5s/call × 50 hot codes ≈ 250s worst case fits the
     # 10-minute job timeout.
     - name: "ai_pick_sync"
-      spec: "0 30 17 * * 1-5"
+      spec: "0 0 18 * * 1-5"
       enabled: false  # 默认关 — LLM provider 配好 + watchlist 非空才打开
+    - name: "pick_evaluation_sync"
+      spec: "0 30 18 * * 1-5"
+      enabled: false
     # ---- News / 公告流 daily batch (G21.2) ----
     # Post-close news + 公告流 persistence. Runs at 18:00
     # weekdays — AFTER the G10.3 daily_analysis (18:00)

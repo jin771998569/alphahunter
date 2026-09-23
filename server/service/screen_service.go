@@ -34,6 +34,7 @@ type StockScreenInput struct {
 	TSCode           string
 	Name             string
 	ListedAt         time.Time
+	AsOf             time.Time
 	AvgAmount20D     float64
 	TurnoverRate     float64
 	FinancialRedFlag bool
@@ -44,7 +45,11 @@ func ApplyStockFilter(stock StockScreenInput, cfg SelectionFilterConfig) (bool, 
 	if strings.Contains(name, "ST") || strings.Contains(name, "*ST") {
 		return false, "st"
 	}
-	if !stock.ListedAt.IsZero() && time.Since(stock.ListedAt) < time.Duration(cfg.MinListingDays)*24*time.Hour {
+	referenceDate := time.Now()
+	if !stock.AsOf.IsZero() {
+		referenceDate = stock.AsOf
+	}
+	if !stock.ListedAt.IsZero() && referenceDate.Sub(stock.ListedAt) < time.Duration(cfg.MinListingDays)*24*time.Hour {
 		return false, "new_listing"
 	}
 	if stock.AvgAmount20D < cfg.MinAmount20D {
@@ -183,6 +188,51 @@ func (s *ScreenService) Run(ctx context.Context, runDate time.Time, profile stri
 	return run, nil
 }
 
+func (s *ScreenService) ListRuns(ctx context.Context, date time.Time) ([]model.ScreenRun, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("screen service: nil database")
+	}
+	start := normalizeDate(date).Format("2006-01-02")
+	end := normalizeDate(date).AddDate(0, 0, 1).Format("2006-01-02")
+	var rows []model.ScreenRun
+	err := s.db.WithContext(ctx).Where("run_date >= ? AND run_date < ?", start, end).Order("profile asc, id desc").Find(&rows).Error
+	return rows, err
+}
+
+func (s *ScreenService) GetRun(ctx context.Context, id uint64) (model.ScreenRun, error) {
+	if s == nil || s.db == nil {
+		return model.ScreenRun{}, fmt.Errorf("screen service: nil database")
+	}
+	var row model.ScreenRun
+	if err := s.db.WithContext(ctx).First(&row, id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return model.ScreenRun{}, ErrNotFound
+		}
+		return model.ScreenRun{}, err
+	}
+	return row, nil
+}
+
+func (s *ScreenService) ListResults(ctx context.Context, runID uint64) ([]model.ScreenResult, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("screen service: nil database")
+	}
+	var rows []model.ScreenResult
+	err := s.db.WithContext(ctx).Where("run_id = ?", runID).Order("rank_in_run asc, ts_code asc").Limit(200).Find(&rows).Error
+	return rows, err
+}
+
+func (s *ScreenService) ListIndustries(ctx context.Context, date time.Time) ([]model.IndustrySnapshot, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("screen service: nil database")
+	}
+	start := normalizeDate(date).Format("2006-01-02")
+	end := normalizeDate(date).AddDate(0, 0, 1).Format("2006-01-02")
+	var rows []model.IndustrySnapshot
+	err := s.db.WithContext(ctx).Where("snapshot_date >= ? AND snapshot_date < ?", start, end).Order("strength_score desc, industry_code asc").Limit(100).Find(&rows).Error
+	return rows, err
+}
+
 type screenCandidate struct {
 	model.ScreenResult
 	name       string
@@ -254,7 +304,7 @@ func (s *ScreenService) buildResults(ctx context.Context, date time.Time) ([]mod
 		if value, ok := fundByCode[stock.TSCode]; ok && value < -30 {
 			financialRedFlag = true
 		}
-		ok, reason := ApplyStockFilter(StockScreenInput{TSCode: stock.TSCode, Name: stock.Name, ListedAt: nullTimeValue(stock.ListDate), AvgAmount20D: metric.amount20, TurnoverRate: metric.turnover, FinancialRedFlag: financialRedFlag}, s.filter)
+		ok, reason := ApplyStockFilter(StockScreenInput{TSCode: stock.TSCode, Name: stock.Name, ListedAt: nullTimeValue(stock.ListDate), AsOf: date, AvgAmount20D: metric.amount20, TurnoverRate: metric.turnover, FinancialRedFlag: financialRedFlag}, s.filter)
 		if !ok {
 			warnings = append(warnings, "filtered:"+reason)
 			continue

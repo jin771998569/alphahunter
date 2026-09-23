@@ -31,6 +31,22 @@ func TestScreen_ApplyStockFilterReturnsReasonCodes(t *testing.T) {
 	}
 }
 
+func TestScreen_ApplyStockFilterUsesRunDateForListingAge(t *testing.T) {
+	cfg := DefaultSelectionFilterConfig()
+	listed := time.Date(2025, 12, 15, 0, 0, 0, 0, time.UTC)
+	asOf := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	ok, reason := ApplyStockFilter(StockScreenInput{
+		Name:         "正常",
+		ListedAt:     listed,
+		AsOf:         asOf,
+		AvgAmount20D: 1e8,
+		TurnoverRate: 5,
+	}, cfg)
+	if ok || reason != "new_listing" {
+		t.Fatalf("got ok=%v reason=%q, want false/new_listing", ok, reason)
+	}
+}
+
 func TestScreen_ScoreStockFactorsClampsAndPenalizesChaseHigh(t *testing.T) {
 	withoutChase := ScoreStockFactors(StockFactorInput{
 		Trend: 80, RelativeStrength: 70, Chip: 60, Capital: 50, Fund: 40,
